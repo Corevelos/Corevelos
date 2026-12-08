@@ -36,7 +36,7 @@ const healthRoutes: FastifyPluginAsyncZod<HealthRoutesOptions> = async (fastify,
   const cubeHealth = coalesce(() => fastify.sandboxes.checkCubeHealth())
   const dependencies = coalesce(() => Promise.allSettled([
     opts.databaseReady(), fastify.sandboxes.checkCubeReadiness(),
-    opts.checkEgressHealth ? opts.checkEgressHealth() : Promise.resolve(true),
+    opts.checkEgressHealth ? opts.checkEgressHealth() : Promise.resolve(undefined),
     opts.rateLimitReady?.() ?? Promise.resolve(),
   ]))
   fastify.get('/ready', {
@@ -52,7 +52,9 @@ const healthRoutes: FastifyPluginAsyncZod<HealthRoutesOptions> = async (fastify,
       // A throttle/unknown probe cannot prove the authenticated guest path.
       // Liveness below intentionally retains its existing degraded semantics.
       canary: canary === undefined || canary.state === 'ok',
-      ...(opts.checkEgressHealth ? { egress: egress.status === 'fulfilled' && egress.value === true } : {}),
+      ...(opts.checkEgressHealth && !(egress.status === 'fulfilled' && egress.value === undefined)
+        ? { egress: egress.status === 'fulfilled' && egress.value === true }
+        : {}),
     }
     const ready = Object.values(checks).every(Boolean)
     reply.header('cache-control', 'no-store')
