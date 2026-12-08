@@ -1,0 +1,13 @@
+node_modules/
+dist/
+console-dist/
+*.tsbuildinfo
+.env
+.env.local
+.env.*.local
+data/
+coverage/
+*.log
+.DS_Store
+packages/control-plane/deploy/hosted-env-exec-*
+packages/control-plane/deploy/hosting-websockets.whl

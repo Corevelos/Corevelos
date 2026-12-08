@@ -1,0 +1,61 @@
+# Corevelos Open-Source All-in-One Control Plane + Console Image
+# Build from the repository root:
+#   docker build -f Dockerfile -t corevelos/corevelos:local .
+FROM node:24.22.1-bookworm-slim@sha256:55fb5f5a527ea2c5c4a95f963e48ef90aa38c7b346054fdc8ee9957a2b55d205 AS build
+RUN npm install --global pnpm@11.25.0
+WORKDIR /source
+
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY scripts/check-workspace.mjs ./scripts/check-workspace.mjs
+COPY patches ./patches
+COPY packages/contract/package.json ./packages/contract/package.json
+COPY packages/control-plane/package.json ./packages/control-plane/package.json
+COPY packages/console-core/package.json ./packages/console-core/package.json
+COPY apps/api/package.json ./apps/api/package.json
+COPY apps/console/package.json ./apps/console/package.json
+
+RUN pnpm install --frozen-lockfile --filter @corevelos/oss-api... --filter @corevelos/oss-console...
+
+COPY tsconfig.base.json tsconfig.json ./
+COPY packages/contract ./packages/contract
+COPY packages/control-plane ./packages/control-plane
+COPY packages/console-core ./packages/console-core
+COPY apps/api ./apps/api
+COPY apps/console ./apps/console
+
+# Fetch verified pure-Python websockets wheel and compile static hosted-env-exec from C source
+RUN case "$(dpkg --print-architecture)" in \
+      amd64) host=amd64; other=arm64; cross_package=gcc-aarch64-linux-gnu; cross_compiler=aarch64-linux-gnu-gcc ;; \
+      arm64) host=arm64; other=amd64; cross_package=gcc-x86-64-linux-gnu; cross_compiler=x86_64-linux-gnu-gcc ;; \
+      *) exit 1 ;; \
+    esac \
+ && apt-get update && apt-get install -y --no-install-recommends ca-certificates curl gcc libc6-dev "$cross_package" "libc6-dev-$other-cross" \
+ && mkdir -p /source/packages/control-plane/deploy \
+ && curl --fail --silent --show-error -L \
+      https://files.pythonhosted.org/packages/d7/b0/3f01fcb3406662f6deb1e3e72b34dd0979e993991c0b7435a9e12bc14f02/websockets-17.3-py3-none-any.whl \
+      -o /source/packages/control-plane/deploy/hosting-websockets.whl \
+ && echo "dc2b495a92b3971966bf102e73589f950db3ec1ca6713265355ce7771d97b199  /source/packages/control-plane/deploy/hosting-websockets.whl" | sha256sum -c - \
+ && cc -O2 -Wall -Wextra -Werror -static -s packages/control-plane/native/hosted-env-exec.c -o "packages/control-plane/deploy/hosted-env-exec-$host" \
+ && "$cross_compiler" -O2 -Wall -Wextra -Werror -static -s packages/control-plane/native/hosted-env-exec.c -o "packages/control-plane/deploy/hosted-env-exec-$other" \
+ && rm -rf /var/lib/apt/lists/*
+
+# Build OSS API + OSS Console SPA
+RUN pnpm --filter @corevelos/oss-api run build \
+ && pnpm --filter @corevelos/oss-console run build \
+ && pnpm --config.allowUnusedPatches=true --filter @corevelos/oss-api --prod deploy --legacy /runtime
+
+FROM node:24.22.1-bookworm-slim@sha256:55fb5f5a527ea2c5c4a95f963e48ef90aa38c7b346054fdc8ee9957a2b55d205 AS runtime
+ENV NODE_ENV=production \
+    HOST=0.0.0.0 \
+    PORT=8787 \
+    COREVELOS_SERVE_CONSOLE=true \
+    COREVELOS_DATA_DIR=/data
+WORKDIR /app
+RUN mkdir -p /data && chown -R node:node /app /data
+COPY --from=build --chown=node:node /runtime/ ./
+COPY --from=build --chown=node:node /source/apps/console/dist ./console-dist
+USER node
+EXPOSE 8787
+HEALTHCHECK --interval=30s --timeout=10s --start-period=20s --retries=3 \
+  CMD ["node", "dist/container-health.js"]
+CMD ["node", "dist/server.js"]

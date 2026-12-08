@@ -1,0 +1,90 @@
+/* Scoped overrides keep every calendar on the console's semantic theme. */
+.corevelos-calendar.rdp-root {
+  --rdp-accent-color: var(--tone-brand);
+  --rdp-accent-background-color: var(--surface-selected);
+  --rdp-day-height: 2.25rem;
+  --rdp-day-width: 2.25rem;
+  --rdp-day_button-height: 2.25rem;
+  --rdp-day_button-width: 2.25rem;
+  --rdp-day_button-border-radius: var(--radius-sm);
+  --rdp-day_button-border: 1px solid transparent;
+  --rdp-selected-border: 1px solid transparent;
+  --rdp-nav_button-height: 2rem;
+  --rdp-nav_button-width: 2rem;
+  --rdp-nav-height: 2.25rem;
+  --rdp-today-color: var(--tone-brand);
+  --rdp-range_middle-background-color: var(--surface-selected);
+  --rdp-range_middle-color: var(--text-primary);
+  --rdp-range_start-date-background-color: var(--color-primary);
+  --rdp-range_end-date-background-color: var(--color-primary);
+  --rdp-range_start-color: var(--text-on-brand);
+  --rdp-range_end-color: var(--text-on-brand);
+  --rdp-outside-opacity: 0.4;
+  --rdp-weekday-opacity: 1;
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.corevelos-calendar .rdp-month_caption {
+  align-items: center;
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.corevelos-calendar .rdp-weekday {
+  color: var(--text-muted);
+  font-size: 0.75rem;
+}
+
+/* Replace DayPicker's native accent-colored dropdown focus outline. */
+.corevelos-calendar .rdp-dropdown:focus-visible ~ .rdp-caption_label {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+  border-radius: var(--radius-xs);
+}
+
+.corevelos-calendar .rdp-selected {
+  font-size: inherit;
+  font-weight: 600;
+}
+
+.corevelos-calendar .rdp-selected:not(.rdp-range_middle) .rdp-day_button {
+  background-color: var(--color-primary);
+  color: var(--text-on-brand);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.corevelos-calendar .rdp-outside.rdp-selected {
+  opacity: 1;
+}
+
+.corevelos-calendar .rdp-today:not(.rdp-selected) .rdp-day_button {
+  border-color: var(--border-brand);
+}
+
+.corevelos-calendar .rdp-day_button:not(:disabled):hover,
+.corevelos-calendar .rdp-button_previous:not(:disabled):hover,
+.corevelos-calendar .rdp-button_next:not(:disabled):hover {
+  background-color: var(--surface-hover);
+}
+
+.corevelos-calendar .rdp-selected:not(.rdp-range_middle) .rdp-day_button:not(:disabled):hover {
+  background-color: var(--color-primary-hover);
+}
+
+.corevelos-calendar .rdp-button_previous,
+.corevelos-calendar .rdp-button_next {
+  border-radius: var(--radius-sm);
+}
+
+.corevelos-calendar .rdp-chevron {
+  width: 1rem;
+  height: 1rem;
+}
+
+.corevelos-calendar .rdp-selected:not(.rdp-range_middle) .rdp-day_button:not(:disabled):active {
+  background-color: var(--color-primary-active);
+}

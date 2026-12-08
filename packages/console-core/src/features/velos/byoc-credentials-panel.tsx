@@ -1,0 +1,296 @@
+import {
+  CreateVelosCredentialBodySchema,
+  VELOS_BYOC_PROVIDERS,
+  type VelosByocProviderId,
+} from '@corevelos/contract'
+import { KeyRound, Plus, Trash2 } from 'lucide-react'
+import { useRef, useState } from 'react'
+import { toast } from 'sonner'
+
+import { Alert } from '../../components/ui/alert'
+import { Badge } from '../../components/ui/badge'
+import { Button } from '../../components/ui/button'
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../../components/ui/card'
+import { Field } from '../../components/ui/field'
+import { Input } from '../../components/ui/input'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '../../components/ui/select'
+import { Skeleton } from '../../components/ui/skeleton'
+import { describeError } from '../../lib/api/errors'
+import {
+  useCreateVelosCredential,
+  useDeleteVelosCredential,
+  useVelosCredentials,
+} from '../../lib/api/core-hooks'
+import { formatRelative } from '../../lib/format'
+
+const PROVIDER_LABELS: Readonly<Record<VelosByocProviderId, string>> = {
+  anthropic: 'Anthropic (Claude)',
+  openai: 'OpenAI (GPT / o-series)',
+  google: 'Google Gemini',
+  openrouter: 'OpenRouter',
+  'openai-compatible': 'OpenAI-Compatible (Ollama / vLLM / LiteLLM)',
+}
+
+/**
+ * Bring-Your-Own-Credentials (BYOC) LLM key management panel for Velos AI Agent.
+ *
+ * Keys are encrypted at rest with AES-256-GCM on the control plane and are never
+ * echoed back after save. Used in OSS self-hosted mode (zero managed AI gateway).
+ */
+export function VelosByocCredentialsPanel() {
+  const credentials = useVelosCredentials()
+  const createCredential = useCreateVelosCredential()
+  const deleteCredential = useDeleteVelosCredential()
+
+  const [providerId, setProviderId] = useState<VelosByocProviderId>('anthropic')
+  const [label, setLabel] = useState('')
+  const [apiKey, setApiKey] = useState('')
+  const [baseUrl, setBaseUrl] = useState('')
+  const [errors, setErrors] = useState<Record<string, string>>({})
+  const [submitError, setSubmitError] = useState<string | null>(null)
+
+  const labelRef = useRef<HTMLInputElement>(null)
+  const apiKeyRef = useRef<HTMLInputElement>(null)
+  const baseUrlRef = useRef<HTMLInputElement>(null)
+
+  const requiresBaseUrl = providerId === 'openai-compatible'
+
+  const handleSubmit = async (event: React.FormEvent) => {
+    event.preventDefault()
+    setSubmitError(null)
+
+    const payload = {
+      providerId,
+      label: label.trim(),
+      apiKey: apiKey.trim(),
+      ...(baseUrl.trim() !== '' ? { baseUrl: baseUrl.trim() } : {}),
+    }
+    const parsed = CreateVelosCredentialBodySchema.safeParse(payload)
+    const fieldErrors: Record<string, string> = {}
+
+    if (!parsed.success) {
+      for (const issue of parsed.error.issues) {
+        const key = String(issue.path[0] ?? '')
+        if (key && !(key in fieldErrors)) fieldErrors[key] = issue.message
+      }
+    }
+    if (requiresBaseUrl && !payload.baseUrl) {
+      fieldErrors.baseUrl = 'A base URL (e.g. http://127.0.0.1:11434/v1) is required for OpenAI-compatible providers.'
+    }
+
+    if (Object.keys(fieldErrors).length > 0) {
+      setErrors(fieldErrors)
+      if (fieldErrors.label) labelRef.current?.focus()
+      else if (fieldErrors.apiKey) apiKeyRef.current?.focus()
+      else if (fieldErrors.baseUrl) baseUrlRef.current?.focus()
+      return
+    }
+
+    setErrors({})
+    try {
+      const created = await createCredential.mutateAsync(parsed.data!)
+      setLabel('')
+      setApiKey('')
+      setBaseUrl('')
+      toast.success(`Saved ${PROVIDER_LABELS[providerId]} credential "${created.label}"`)
+    } catch (error) {
+      const desc = describeError(error)
+      setSubmitError(desc.hint ?? desc.title)
+    }
+  }
+
+  const handleDelete = async (credentialId: string, credLabel: string) => {
+    try {
+      await deleteCredential.mutateAsync(credentialId)
+      toast.success(`Removed credential "${credLabel}"`)
+    } catch (error) {
+      const desc = describeError(error)
+      toast.error(desc.hint ?? desc.title)
+    }
+  }
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2 text-base">
+          <KeyRound className="size-4 text-text-muted" aria-hidden />
+          Velos Agent LLM Credentials (BYOC)
+        </CardTitle>
+        <CardDescription>
+          Connect your own Anthropic, OpenAI, Google Gemini, OpenRouter, or self-hosted
+          OpenAI-compatible endpoint. Keys are encrypted at rest with AES-256-GCM and injected
+          only into your agent sandbox runtime.
+        </CardDescription>
+      </CardHeader>
+
+      <CardContent className="space-y-6">
+        <form onSubmit={(e) => void handleSubmit(e)} noValidate className="space-y-4">
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Provider">
+              {(control) => (
+                <Select
+                  value={providerId}
+                  onValueChange={(next) => {
+                    setProviderId(next as VelosByocProviderId)
+                    setErrors((prev) => ({ ...prev, baseUrl: '' }))
+                  }}
+                >
+                  <SelectTrigger {...control}>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {VELOS_BYOC_PROVIDERS.map((id) => (
+                      <SelectItem key={id} value={id}>
+                        {PROVIDER_LABELS[id]}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              )}
+            </Field>
+
+            <Field
+              label="Label"
+              hint="A friendly name shown in the model picker."
+              error={errors.label || undefined}
+            >
+              {(control) => (
+                <Input
+                  {...control}
+                  ref={labelRef}
+                  value={label}
+                  autoComplete="off"
+                  placeholder="Personal key"
+                  aria-invalid={Boolean(errors.label)}
+                  onChange={(e) => {
+                    setLabel(e.target.value)
+                    if (errors.label) setErrors((prev) => ({ ...prev, label: '' }))
+                  }}
+                />
+              )}
+            </Field>
+          </div>
+
+          <Field
+            label="API Key"
+            hint="Stored encrypted; never displayed again after saving."
+            error={errors.apiKey || undefined}
+          >
+            {(control) => (
+              <Input
+                {...control}
+                ref={apiKeyRef}
+                type="password"
+                value={apiKey}
+                autoComplete="new-password"
+                spellCheck={false}
+                placeholder="sk-..."
+                aria-invalid={Boolean(errors.apiKey)}
+                onChange={(e) => {
+                  setApiKey(e.target.value)
+                  if (errors.apiKey) setErrors((prev) => ({ ...prev, apiKey: '' }))
+                }}
+              />
+            )}
+          </Field>
+
+          <Field
+            label={requiresBaseUrl ? 'Base URL' : 'Custom Base URL (optional)'}
+            hint={
+              requiresBaseUrl
+                ? 'Required for Ollama, vLLM, LiteLLM, or custom proxies (e.g. http://127.0.0.1:11434/v1).'
+                : 'Leave blank to use the provider’s official endpoint.'
+            }
+            error={errors.baseUrl || undefined}
+          >
+            {(control) => (
+              <Input
+                {...control}
+                ref={baseUrlRef}
+                type="url"
+                value={baseUrl}
+                autoComplete="off"
+                spellCheck={false}
+                placeholder={requiresBaseUrl ? 'http://127.0.0.1:11434/v1' : 'https://...'}
+                aria-invalid={Boolean(errors.baseUrl)}
+                onChange={(e) => {
+                  setBaseUrl(e.target.value)
+                  if (errors.baseUrl) setErrors((prev) => ({ ...prev, baseUrl: '' }))
+                }}
+              />
+            )}
+          </Field>
+
+          {submitError ? (
+            <Alert variant="danger" title="Could not save credential">
+              {submitError}
+            </Alert>
+          ) : null}
+
+          <div className="flex justify-end">
+            <Button type="submit" size="sm" loading={createCredential.isPending}>
+              <Plus className="size-3.5" aria-hidden />
+              Save credential
+            </Button>
+          </div>
+        </form>
+
+        <div className="space-y-2 border-t border-border-subtle pt-4">
+          <h3 className="text-xs font-medium uppercase tracking-wide text-text-muted">
+            Saved credentials
+          </h3>
+
+          {credentials.isPending ? (
+            <Skeleton className="h-12 w-full" />
+          ) : credentials.isError ? (
+            <Alert variant="danger" title="Could not load saved credentials">
+              {describeError(credentials.error).hint ?? describeError(credentials.error).title}
+            </Alert>
+          ) : credentials.data.length === 0 ? (
+            <p className="text-xs text-text-muted">
+              No credentials saved yet. Add one above or configure provider API keys via server
+              environment variables (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, etc.).
+            </p>
+          ) : (
+            <ul className="divide-y divide-border-subtle rounded-lg border border-border-subtle">
+              {credentials.data.map((cred) => (
+                <li
+                  key={cred.id}
+                  className="flex items-center justify-between gap-3 px-3 py-2.5 text-xs"
+                >
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-medium text-text-primary">{cred.label}</span>
+                      <Badge variant="neutral">{cred.providerId}</Badge>
+                    </div>
+                    <p className="truncate text-text-muted">
+                      {cred.baseUrl ? `${cred.baseUrl} · ` : ''}
+                      Added {formatRelative(cred.createdAt)}
+                      {cred.lastUsedAt ? ` · Last used ${formatRelative(cred.lastUsedAt)}` : ''}
+                    </p>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    disabled={deleteCredential.isPending}
+                    aria-label={`Delete ${cred.label}`}
+                    onClick={() => void handleDelete(cred.id, cred.label)}
+                  >
+                    <Trash2 className="size-3.5 text-text-muted" aria-hidden />
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </CardContent>
+    </Card>
+  )
+}

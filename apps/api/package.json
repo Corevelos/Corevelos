@@ -1,0 +1,45 @@
+{
+  "name": "@corevelos/oss-api",
+  "version": "1.0.0",
+  "description": "Corevelos self-hosted open-source control plane server",
+  "author": "Corevelos",
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "dist/server.js",
+  "scripts": {
+    "dev": "tsx watch src/server.ts",
+    "build": "tsc -b",
+    "start": "node dist/server.js",
+    "migrate": "node dist/migrate-cli.js",
+    "typecheck": "tsc -b && tsc --noEmit -p tsconfig.test.json",
+    "test": "node --import tsx --test --test-reporter=${COREVELOS_TEST_REPORTER:-spec} test/*.test.ts"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "@corevelos/contract": "workspace:*",
+    "@corevelos/control-plane": "workspace:*",
+    "@fastify/cookie": "11.1.2",
+    "@fastify/cors": "11.3.0",
+    "@fastify/rate-limit": "11.2.0",
+    "@fastify/sensible": "6.0.5",
+    "dotenv": "17.4.2",
+    "fastify": "5.12.7",
+    "fastify-plugin": "6.0.0",
+    "fastify-type-provider-zod": "7.0.0",
+    "pg": "8.23.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "2.3.1",
+    "@types/node": "26.4.1",
+    "@types/pg": "8.23.0",
+    "tsx": "4.23.13",
+    "typescript": "7.0.2"
+  },
+  "files": [
+    "dist",
+    "migrations"
+  ]
+}

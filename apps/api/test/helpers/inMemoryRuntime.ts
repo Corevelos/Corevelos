@@ -1,0 +1,377 @@
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import { once } from 'node:events'
+import type { AddressInfo } from 'node:net'
+import { notFound, sandboxNotFound } from '@corevelos/control-plane/errors.js'
+import { CubeApiClient } from '@corevelos/control-plane/services/cubeApiClient.js'
+import type {
+  DriverCommandResult,
+  DriverCreateOptions,
+  DriverExecution,
+  DriverFileEntry,
+  DriverProcessInfo,
+  DriverProcessOutput,
+  DriverPtyOptions,
+  DriverPtySession,
+  DriverRunCodeOptions,
+  DriverRunCommandOptions,
+  DriverSandboxInfo,
+  DriverStartCommandOptions,
+  DriverStartedProcess,
+  DriverWriteResult,
+  SandboxDriver,
+} from '@corevelos/control-plane/services/sandboxDriver.js'
+
+interface MemSandbox {
+  info: DriverSandboxInfo
+  files: Map<string, Buffer>
+}
+
+export class InMemorySandboxDriver implements SandboxDriver {
+  readonly sandboxes = new Map<string, MemSandbox>()
+  private seq = 0
+
+  async getCodeLanguages(sandboxId: string) {
+    this.require(sandboxId)
+    return { languages: ['python' as const] }
+  }
+
+  async create(options: DriverCreateOptions): Promise<DriverSandboxInfo> {
+    this.seq += 1
+    const sandboxId = `sbx_oss_${this.seq}`
+    const now = Date.now()
+    const info: DriverSandboxInfo = {
+      sandboxId,
+      templateId: options.template,
+      state: 'running',
+      metadata: { ...options.metadata },
+      startedAt: new Date(now).toISOString(),
+      endAt: new Date(now + options.timeoutMs).toISOString(),
+      cpuCount: options.cpu ?? 2,
+      memoryMB: options.memory ?? 1024,
+      autoPause: options.autoPause,
+      autoResume: options.autoResume,
+      exposure: options.exposure ?? 'public',
+      ...(options.exposure === 'restricted' ? { trafficAccessToken: `tt_oss_${this.seq}` } : {}),
+    }
+    this.sandboxes.set(sandboxId, { info, files: new Map() })
+    return { ...info, metadata: { ...info.metadata } }
+  }
+
+  async getInfo(sandboxId: string): Promise<DriverSandboxInfo> {
+    const entry = this.require(sandboxId)
+    return { ...entry.info, metadata: { ...entry.info.metadata } }
+  }
+
+  async list(): Promise<DriverSandboxInfo[]> {
+    return [...this.sandboxes.values()].map((s) => ({ ...s.info, metadata: { ...s.info.metadata } }))
+  }
+
+  async kill(sandboxId: string): Promise<boolean> {
+    return this.sandboxes.delete(sandboxId)
+  }
+
+  async setTimeout(sandboxId: string, timeoutMs: number): Promise<void> {
+    const entry = this.require(sandboxId)
+    entry.info.endAt = new Date(Date.now() + timeoutMs).toISOString()
+  }
+
+  async runCommand(sandboxId: string, options: DriverRunCommandOptions): Promise<DriverCommandResult> {
+    this.require(sandboxId)
+    const stdout = options.command.startsWith('echo ') ? `${options.command.slice(5)}\n` : `ok:${options.command}\n`
+    return { exitCode: 0, stdout, stderr: '' }
+  }
+
+  async runCode(sandboxId: string, options: DriverRunCodeOptions): Promise<DriverExecution> {
+    this.require(sandboxId)
+    return {
+      text: `ran:${options.code.slice(0, 32)}`,
+      logs: { stdout: ['ok\n'], stderr: [] },
+      results: [],
+    }
+  }
+
+  async writeFile(sandboxId: string, path: string, content: string): Promise<DriverWriteResult> {
+    const entry = this.require(sandboxId)
+    const buf = Buffer.from(content, 'utf8')
+    entry.files.set(path, buf)
+    const name = path.split('/').pop() || path
+    return { path, name, bytesWritten: buf.byteLength }
+  }
+
+  async writeFiles(sandboxId: string, files: readonly { path: string; content: string }[]): Promise<void> {
+    for (const f of files) await this.writeFile(sandboxId, f.path, f.content)
+  }
+
+  async readFile(sandboxId: string, path: string): Promise<string> {
+    const entry = this.require(sandboxId)
+    const buf = entry.files.get(path)
+    if (!buf) throw notFound(`File not found: ${path}`)
+    return buf.toString('utf8')
+  }
+
+  async writeFileBytes(sandboxId: string, path: string, content: Uint8Array): Promise<DriverWriteResult> {
+    const entry = this.require(sandboxId)
+    const buf = Buffer.from(content)
+    entry.files.set(path, buf)
+    const name = path.split('/').pop() || path
+    return { path, name, bytesWritten: buf.byteLength }
+  }
+
+  async readFileBytes(sandboxId: string, path: string): Promise<Uint8Array> {
+    const entry = this.require(sandboxId)
+    const buf = entry.files.get(path)
+    if (!buf) throw notFound(`File not found: ${path}`)
+    return new Uint8Array(buf)
+  }
+
+  async listFiles(sandboxId: string, path: string): Promise<DriverFileEntry[]> {
+    const entry = this.require(sandboxId)
+    const prefix = path.endsWith('/') ? path : `${path}/`
+    const out: DriverFileEntry[] = []
+    for (const [filePath, buf] of entry.files.entries()) {
+      if (!filePath.startsWith(prefix)) continue
+      const name = filePath.slice(prefix.length)
+      if (!name || name.includes('/')) continue
+      out.push({
+        name,
+        path: filePath,
+        type: 'file',
+        size: buf.byteLength,
+        mode: 0o644,
+        permissions: '-rw-r--r--',
+        owner: 'root',
+        group: 'root',
+        modifiedTime: '2026-01-01T00:00:00.000Z',
+      })
+    }
+    return out
+  }
+
+  async statFile(sandboxId: string, path: string): Promise<DriverFileEntry> {
+    const entry = this.require(sandboxId)
+    const buf = entry.files.get(path)
+    if (!buf) throw notFound(`File not found: ${path}`)
+    return {
+      name: path.split('/').pop() || path,
+      path,
+      type: 'file',
+      size: buf.byteLength,
+      mode: 0o644,
+      permissions: '-rw-r--r--',
+      owner: 'root',
+      group: 'root',
+      modifiedTime: '2026-01-01T00:00:00.000Z',
+    }
+  }
+
+  async fileExists(sandboxId: string, path: string): Promise<boolean> {
+    return this.require(sandboxId).files.has(path)
+  }
+
+  async makeDir(sandboxId: string): Promise<boolean> {
+    this.require(sandboxId)
+    return true
+  }
+
+  async moveFile(sandboxId: string, from: string, to: string): Promise<DriverFileEntry> {
+    const entry = this.require(sandboxId)
+    const buf = entry.files.get(from)
+    if (!buf) throw notFound(`File not found: ${from}`)
+    entry.files.delete(from)
+    entry.files.set(to, buf)
+    return this.statFile(sandboxId, to)
+  }
+
+  async removeFile(sandboxId: string, path: string): Promise<void> {
+    this.require(sandboxId).files.delete(path)
+  }
+
+  async startCommand(sandboxId: string, _options: DriverStartCommandOptions): Promise<DriverStartedProcess> {
+    this.require(sandboxId)
+    return { pid: 101, stdinOpen: false, captured: false }
+  }
+
+  async listProcesses(sandboxId: string): Promise<DriverProcessInfo[]> {
+    this.require(sandboxId)
+    return []
+  }
+
+  async processOutput(sandboxId: string): Promise<DriverProcessOutput | undefined> {
+    this.require(sandboxId)
+    return undefined
+  }
+
+  async killProcess(sandboxId: string): Promise<boolean> {
+    this.require(sandboxId)
+    return true
+  }
+
+  async sendStdin(sandboxId: string): Promise<void> {
+    this.require(sandboxId)
+  }
+
+  async openPty(sandboxId: string, _options: DriverPtyOptions): Promise<DriverPtySession> {
+    this.require(sandboxId)
+    return {
+      pid: 201,
+      reattached: false,
+      sendInput: async () => {},
+      resize: async () => {},
+      kill: async () => true,
+      exit: Promise.resolve({ exitCode: 0 }),
+      dispose: () => {},
+    }
+  }
+
+  forget(): void {}
+  forgetAll(): void {}
+
+  private require(sandboxId: string): MemSandbox {
+    const entry = this.sandboxes.get(sandboxId)
+    if (!entry) throw sandboxNotFound(sandboxId)
+    return entry
+  }
+}
+
+export interface InMemoryCubeDouble {
+  baseUrl: string
+  client: CubeApiClient
+  pauseCalls: string[]
+  resumeCalls: string[]
+  close: () => Promise<void>
+}
+
+async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+  const chunks: Buffer[] = []
+  for await (const chunk of req) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
+  if (chunks.length === 0) return {}
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>
+  } catch {
+    return {}
+  }
+}
+
+export async function startInMemoryCubeDouble(driver: InMemorySandboxDriver): Promise<InMemoryCubeDouble> {
+  const pauseCalls: string[] = []
+  const resumeCalls: string[] = []
+  const snapshots = new Map<string, { snapshotID: string; sandboxID: string; createdAt: string }>()
+  const volumes = new Map<string, { volumeID: string; name: string; driver: string; createdAt: string }>()
+  let snapSeq = 0
+  let volSeq = 0
+
+  const sendJson = (res: ServerResponse, status: number, body: unknown) => {
+    res.writeHead(status, { 'content-type': 'application/json' })
+    res.end(JSON.stringify(body))
+  }
+
+  const server = createServer(async (req, res) => {
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+    const path = url.pathname
+    const method = (req.method ?? 'GET').toUpperCase()
+
+    // Health
+    if (method === 'GET' && path === '/health') {
+      return sendJson(res, 200, { status: 'ok' })
+    }
+
+    // Pause / Resume sandbox
+    const pauseMatch = /^\/sandboxes\/([^/]+)\/pause$/.exec(path)
+    if (method === 'POST' && pauseMatch) {
+      const id = decodeURIComponent(pauseMatch[1]!)
+      const entry = driver.sandboxes.get(id)
+      if (!entry) return sendJson(res, 404, { message: 'sandbox not found' })
+      entry.info.state = 'paused'
+      pauseCalls.push(id)
+      res.writeHead(204)
+      return res.end()
+    }
+
+    const resumeMatch = /^\/sandboxes\/([^/]+)\/resume$/.exec(path)
+    if (method === 'POST' && resumeMatch) {
+      const id = decodeURIComponent(resumeMatch[1]!)
+      const entry = driver.sandboxes.get(id)
+      if (!entry) return sendJson(res, 404, { message: 'sandbox not found' })
+      entry.info.state = 'running'
+      resumeCalls.push(id)
+      return sendJson(res, 200, {
+        sandboxID: id,
+        templateID: entry.info.templateId,
+        clientID: 'oss-client',
+        startedAt: entry.info.startedAt,
+        endAt: entry.info.endAt,
+      })
+    }
+
+    // Snapshots
+    const createSnapMatch = /^\/sandboxes\/([^/]+)\/snapshots$/.exec(path)
+    if (method === 'POST' && createSnapMatch) {
+      const sandboxID = decodeURIComponent(createSnapMatch[1]!)
+      snapSeq += 1
+      const snapshotID = `snap_oss_${snapSeq}`
+      const rec = { snapshotID, sandboxID, createdAt: new Date().toISOString() }
+      snapshots.set(snapshotID, rec)
+      return sendJson(res, 201, rec)
+    }
+    if (method === 'GET' && path === '/snapshots') {
+      return sendJson(res, 200, [...snapshots.values()])
+    }
+    const delSnapMatch = /^\/snapshots\/([^/]+)$/.exec(path)
+    if (method === 'DELETE' && delSnapMatch) {
+      snapshots.delete(decodeURIComponent(delSnapMatch[1]!))
+      res.writeHead(204)
+      return res.end()
+    }
+
+    // Volumes
+    if (method === 'POST' && path === '/volumes') {
+      const body = await readJsonBody(req)
+      volSeq += 1
+      const volumeID = `vol_oss_${volSeq}`
+      const rec = {
+        volumeID,
+        name: typeof body.name === 'string' ? body.name : `vol-${volSeq}`,
+        driver: typeof body.driver === 'string' ? body.driver : 'local',
+        createdAt: new Date().toISOString(),
+      }
+      volumes.set(volumeID, rec)
+      return sendJson(res, 201, rec)
+    }
+    if (method === 'GET' && path === '/volumes') {
+      return sendJson(res, 200, [...volumes.values()])
+    }
+    const delVolMatch = /^\/volumes\/([^/]+)$/.exec(path)
+    if (method === 'DELETE' && delVolMatch) {
+      volumes.delete(decodeURIComponent(delVolMatch[1]!))
+      res.writeHead(204)
+      return res.end()
+    }
+
+    // Templates
+    if (method === 'GET' && path === '/templates') {
+      return sendJson(res, 200, [])
+    }
+
+    return sendJson(res, 404, { message: `Unhandled cube double route: ${method} ${path}` })
+  })
+
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const { port } = server.address() as AddressInfo
+  const baseUrl = `http://127.0.0.1:${port}`
+  const client = new CubeApiClient({
+    baseUrl,
+    apiKey: 'oss-test-cube-key',
+    requestTimeoutMs: 5_000,
+    lifecycleTimeoutMs: 5_000,
+    snapshotTimeoutMs: 5_000,
+  })
+
+  return {
+    baseUrl,
+    client,
+    pauseCalls,
+    resumeCalls,
+    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+  }
+}

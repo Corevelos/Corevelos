@@ -1,0 +1,268 @@
+import { setTimeout as delay } from 'node:timers/promises'
+import { AppError, SandboxPlacementRefused } from '../errors.js'
+import { measureProvisioning } from '../requestContext.js'
+import type { NodeCapacityReport } from './nodeCapacity.js'
+
+export type SandboxStartClass = 'free' | 'paid'
+
+type HostSample = Pick<NodeCapacityReport, 'memoryBytes' | 'memoryUsedBytes' | 'storageFreeBytes' | 'nodesMeasured' | 'measuredAt' | 'measurementTimeKnown'>
+  & Partial<Pick<NodeCapacityReport, 'storageTotalBytes' | 'rootStorageTotalBytes' | 'rootStorageFreeBytes'>>
+export type SandboxStartDemand = { memoryMib?: number | undefined; storageMib?: number | undefined; resume?: boolean }
+type WaitReason = 'start_queue' | 'memory_pressure' | 'disk_pressure' | 'placement' | 'host_metrics_unavailable' | 'template_too_large'
+
+type Waiter = {
+  tier: SandboxStartClass
+  demand: SandboxStartDemand
+  reason: WaitReason
+  timer: ReturnType<typeof setTimeout>
+  resolve: () => void
+  reject: (error: AppError) => void
+}
+
+const MiB = 1024 ** 2
+const HOST_RAM_RESERVE_MIB = 512
+const HOST_DISK_RESERVE_MIB = 1024
+const MAX_FREE_PROJECTED_USED = 0.75
+
+/** CubeMaster stores guest resources in createRequest.containers[].resources. */
+export function templateMemoryMib(request: { [key: string]: unknown } | null | undefined): number | undefined {
+  const containers = request?.containers
+  if (!Array.isArray(containers) || containers.length === 0) return undefined
+  const units: Record<string, number> = { '': 1, Ki: 1024, Mi: MiB, Gi: 1024 * MiB, K: 1000, M: 1e6, G: 1e9 }
+  const bytes = (quantity: unknown): number => {
+    if (typeof quantity !== 'string') return NaN
+    const match = /^(\d+(?:\.\d+)?)(Ki|Mi|Gi|K|M|G)?$/.exec(quantity)
+    return match ? Number(match[1]) * units[match[2] ?? '']! : NaN
+  }
+  let total = 0
+  for (const entry of containers) {
+    const requestBytes = bytes(entry?.resources?.mem)
+    const limitBytes = bytes(entry?.resources?.limit?.mem)
+    const memory = Math.max(requestBytes || 0, limitBytes || 0)
+    if (!Number.isSafeInteger(Math.ceil(memory)) || memory <= 0) return undefined
+    total += memory
+  }
+  return Math.ceil(total / MiB)
+}
+
+/** CubeMaster stores guest CPU in createRequest.containers[].resources.cpu (e.g. "2000m" or "2"). */
+export function templateCpuMilli(request: { [key: string]: unknown } | null | undefined): number | undefined {
+  const containers = request?.containers
+  if (!Array.isArray(containers) || containers.length === 0) return undefined
+  const parseMilli = (quantity: unknown): number => {
+    if (typeof quantity === 'number' && Number.isFinite(quantity) && quantity > 0) {
+      return Math.ceil(quantity * 1000)
+    }
+    if (typeof quantity !== 'string') return NaN
+    const match = /^(\d+(?:\.\d+)?)(m)?$/.exec(quantity.trim())
+    if (!match) return NaN
+    const value = Number(match[1])
+    return match[2] === 'm' ? Math.ceil(value) : Math.ceil(value * 1000)
+  }
+  let total = 0
+  for (const entry of containers) {
+    const reqMilli = parseMilli(entry?.resources?.cpu)
+    const limMilli = parseMilli(entry?.resources?.limit?.cpu)
+    const cpu = Math.max(reqMilli || 0, limMilli || 0)
+    if (!Number.isSafeInteger(cpu) || cpu <= 0) return undefined
+    total += cpu
+  }
+  return total
+}
+
+function busy(tier: SandboxStartClass, reason: WaitReason, saturateStatus: 429 | 503 = 503): AppError {
+  const messages: Record<WaitReason, string> = {
+    start_queue: 'Other sandboxes are starting. Try again shortly.',
+    memory_pressure: 'There is temporarily not enough memory to start this sandbox. Try again shortly.',
+    disk_pressure: 'There is temporarily not enough storage to start this sandbox. Try again shortly.',
+    placement: 'No compute node could start this sandbox right now. Try again shortly.',
+    host_metrics_unavailable: 'Compute capacity could not be checked. Try again shortly.',
+    template_too_large: 'This sandbox needs more memory than the compute node can provide. Choose a smaller template.',
+  }
+  const status = reason === 'start_queue' ? saturateStatus : 503
+  const code =
+    reason === 'host_metrics_unavailable'
+      ? 'upstream_unavailable'
+      : status === 429
+        ? 'rate_limited'
+        : 'cluster_at_capacity'
+  return new AppError(status, code, messages[reason], {
+    details: { reason, admissionClass: tier, retryable: reason !== 'template_too_large' },
+    ...(reason === 'template_too_large' ? {} : { retryAfterSeconds: reason === 'placement' ? 5 : 3 }),
+  })
+}
+
+export interface SandboxStartAdmissionOptions {
+  /** Max concurrent boots in flight simultaneously (defaults to 1 for unit-test fairness; prod uses SANDBOX_START_CONCURRENCY). */
+  maxConcurrentStarts?: number
+  /** Total queued + active start ceiling (defaults to 48; prod uses SANDBOX_START_QUEUE_MAX). */
+  maxQueue?: number
+  /** Free-tier ceiling within maxQueue (defaults to 36). */
+  maxFreeQueue?: number
+  /** HTTP status emitted on start_queue saturation (defaults to 503 for unit compat; prod sets 429). */
+  saturateStatus?: 429 | 503
+}
+
+/** A bounded parallel-burst admission queue for the compute fleet. */
+export class SandboxStartAdmission {
+  private readonly waiting: Waiter[] = []
+  private activeCount = 0
+  private checking = false
+  private poll?: ReturnType<typeof setTimeout> | undefined
+  private paidBurst = 0
+  private inFlightSample: Promise<HostSample | null> | undefined
+  private outstanding = 0
+  private outstandingFree = 0
+  private readonly maxConcurrentStarts: number
+  private readonly maxQueue: number
+  private readonly maxFreeQueue: number
+  private readonly saturateStatus: 429 | 503
+
+  constructor(
+    private readonly sample: () => Promise<HostSample | null>,
+    private readonly waitMs = 15_000,
+    private readonly pollMs = 750,
+    options: SandboxStartAdmissionOptions = {},
+  ) {
+    this.maxConcurrentStarts = Math.max(1, options.maxConcurrentStarts ?? 1)
+    this.maxQueue = Math.max(1, options.maxQueue ?? 48)
+    this.maxFreeQueue = Math.max(1, options.maxFreeQueue ?? Math.min(36, this.maxQueue))
+    this.saturateStatus = options.saturateStatus ?? 503
+  }
+
+  async start<T>(tier: SandboxStartClass, boot: () => Promise<T>, demand: SandboxStartDemand = {}): Promise<T> {
+    if (this.outstanding >= this.maxQueue || (tier === 'free' && this.outstandingFree >= this.maxFreeQueue)) {
+      throw busy(tier, 'start_queue', this.saturateStatus)
+    }
+    this.outstanding++
+    if (tier === 'free') this.outstandingFree++
+    try {
+      return await this.dispatchStart(tier, boot, demand)
+    } finally {
+      this.outstanding--
+      if (tier === 'free') this.outstandingFree--
+    }
+  }
+
+  private async dispatchStart<T>(tier: SandboxStartClass, boot: () => Promise<T>, demand: SandboxStartDemand): Promise<T> {
+    const deadline = performance.now() + this.waitMs
+    for (let attempt = 0; ; attempt++) {
+      await measureProvisioning('start_queue', () => this.acquire(tier, deadline, demand))
+      const retryDelay = this.pollMs * 2 ** (attempt + 1)
+      try {
+        if (performance.now() >= deadline) throw busy(tier, 'start_queue', this.saturateStatus)
+        return await boot()
+      } catch (error) {
+        // Only a definite native placement refusal is safe to replay. A
+        // timeout or transport failure may have created an unreported guest.
+        if (!(error instanceof SandboxPlacementRefused)) throw error
+        if (attempt >= 3 || performance.now() + retryDelay >= deadline) throw busy(tier, 'placement', this.saturateStatus)
+      } finally {
+        this.activeCount = Math.max(0, this.activeCount - 1)
+        void this.dispatch()
+      }
+      await delay(retryDelay)
+    }
+  }
+
+  private acquire(tier: SandboxStartClass, deadline: number, demand: SandboxStartDemand): Promise<void> {
+    const remaining = deadline - performance.now()
+    if (remaining <= 0) {
+      return Promise.reject(busy(tier, 'start_queue', this.saturateStatus))
+    }
+    return new Promise<void>((resolve, reject) => {
+      const waiter: Waiter = {
+        tier, demand, reason: 'start_queue', resolve, reject,
+        timer: setTimeout(() => {
+          this.remove(waiter)
+          reject(busy(tier, waiter.reason, this.saturateStatus))
+        }, remaining),
+      }
+      this.waiting.push(waiter)
+      if (!this.poll) void this.dispatch()
+    })
+  }
+
+  private remove(waiter: Waiter): void {
+    const index = this.waiting.indexOf(waiter)
+    if (index !== -1) this.waiting.splice(index, 1)
+    clearTimeout(waiter.timer)
+    if (this.waiting.length === 0 && this.poll) {
+      clearTimeout(this.poll)
+      this.poll = undefined
+    }
+  }
+
+  private async dispatch(): Promise<void> {
+    if (this.activeCount >= this.maxConcurrentStarts || this.checking || this.waiting.length === 0) return
+    this.checking = true
+    let report: HostSample | null = null
+    // Without fresh telemetry there is no safe basis for admitting starts
+    // after the vendor's aggregate allocation gate is disabled.
+    const timer = new AbortController()
+    try {
+      report = await Promise.race([
+        this.inFlightSample ??= Promise.resolve().then(this.sample).finally(() => { this.inFlightSample = undefined }),
+        delay(1_000, null, { signal: timer.signal }),
+      ])
+    } catch { /* Treat missing data as telemetry unavailable. */ }
+    finally {
+      timer.abort()
+      this.checking = false
+    }
+    const fresh = report?.nodesMeasured === 1 && report.measurementTimeKnown !== false &&
+      Math.abs(Date.now() - report.measuredAt) <= 5_000 ? report : null
+    const available = fresh && fresh.memoryUsedBytes !== null ? fresh.memoryBytes - fresh.memoryUsedBytes : null
+    const disk = fresh?.storageFreeBytes
+    for (const entry of [...this.waiting]) {
+      const needed = ((entry.demand.memoryMib ?? 0) + HOST_RAM_RESERVE_MIB) * MiB
+      if (fresh && needed > fresh.memoryBytes) {
+        this.remove(entry)
+        entry.reject(busy(entry.tier, 'template_too_large'))
+        continue
+      }
+      if (available === null || disk == null || (entry.demand.resume && entry.demand.memoryMib === undefined)) {
+        entry.reason = 'host_metrics_unavailable'
+      } else if (disk < (HOST_DISK_RESERVE_MIB + (entry.demand.storageMib ?? 0)) * MiB ||
+        (entry.tier === 'free' && fresh && (
+          (fresh.storageTotalBytes != null &&
+            disk - (entry.demand.storageMib ?? 0) * MiB < fresh.storageTotalBytes * (1 - MAX_FREE_PROJECTED_USED)) ||
+          (fresh.rootStorageFreeBytes != null && fresh.rootStorageTotalBytes != null &&
+            fresh.rootStorageFreeBytes < fresh.rootStorageTotalBytes * (1 - MAX_FREE_PROJECTED_USED))))) {
+        entry.reason = 'disk_pressure'
+      } else if (available < needed) {
+        entry.reason = 'memory_pressure'
+      } else {
+        entry.reason = 'start_queue'
+      }
+    }
+    // Unknown create sizes still pass CubeMaster's per-template live RAM
+    // check. Resumes have no equivalent upstream check and must be sized here.
+    const fits = (entry: Waiter): boolean => entry.reason === 'start_queue'
+    let dispatchedAny = false
+    let projectedAvailable = available
+    while (this.activeCount < this.maxConcurrentStarts && this.waiting.length > 0) {
+      const paid = this.waiting.find(entry => entry.tier === 'paid' && fits(entry))
+      const free = this.waiting.find(entry => entry.tier === 'free' && fits(entry))
+      const next = this.paidBurst >= 3 ? free ?? paid : paid ?? free
+      if (!next) break
+      const needed = ((next.demand.memoryMib ?? 0) + HOST_RAM_RESERVE_MIB) * MiB
+      if (projectedAvailable !== null && dispatchedAny && projectedAvailable < needed) break
+      if (projectedAvailable !== null) {
+        projectedAvailable = Math.max(0, projectedAvailable - (next.demand.memoryMib ?? 0) * MiB)
+      }
+      this.activeCount++
+      dispatchedAny = true
+      this.paidBurst = next.tier === 'paid' && free ? this.paidBurst + 1 : 0
+      this.remove(next)
+      next.resolve()
+    }
+    if (!dispatchedAny && this.waiting.length > 0) {
+      this.paidBurst = 0
+      this.poll = setTimeout(() => {
+        this.poll = undefined
+        void this.dispatch()
+      }, this.pollMs)
+    }
+  }
+}

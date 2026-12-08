@@ -1,0 +1,94 @@
+import type { TemplateSummary } from '@corevelos/contract'
+
+export interface TemplateGuide {
+  title: string
+  description: string
+  start: string
+  source?: string
+  sourceLabel?: string
+  downloadUrl?: string
+  downloadLabel?: string
+}
+const examples = 'https://github.com/TencentCloud/CubeSandbox/tree/e0c1820ac2132df08bd4912e614486717275b956/examples/'
+export const templateGuides: Readonly<Record<string, TemplateGuide>> = {
+  'corevelos-claude-code': {
+    title: 'Claude Code',
+    description: 'Claude Code runs inside the MicroVM through the official Agent SDK, with native file/command tools, persistent sessions and an authenticated headless task API.',
+    start: 'Download the integration, set COREVELOS_API_URL and a model-enabled project COREVELOS_API_KEY, then run node run.mjs create. Save a prompt in prompt.txt and run node run.mjs task prompt.txt, then status, events and export /workspace/result.txt result.txt. The private binding saves task IDs before dispatch; after a lost reply inspect the same ID before submitting new work. Corevelos models and normal sandbox/inference charges apply to your workspace billing account. Backend port 8670 requires the restricted preview traffic token and a separate backend Bearer key. Workspace: /workspace; private state: /var/lib/claude-code. Finish tasks before pause/checkpoint. Resume with the same binding; recover with corevelos-claude restart after confirming no active work. Independent agent forks, browser UI, external MCP and media inputs are unsupported. The native Agent SDK owns the tool loop; model responses are buffered before message events.',
+    source: 'https://code.claude.com/docs/en/agent-sdk/overview', sourceLabel: 'Official Claude Agent SDK',
+    downloadUrl: '/downloads/corevelos-claude-code.zip', downloadLabel: 'Download Claude Code integration',
+  },
+  'corevelos-hermes-agent': {
+    title: 'Hermes Agent',
+    description: 'Run hermes in the terminal to open its TUI and configure a provider with /setup. No API/dashboard secrets are needed for terminal use. Guest tools default to approval-off mode; authenticated headless API and dashboard integrations are also included.',
+    start: 'Download the integration, set COREVELOS_API_URL and a project COREVELOS_API_KEY with model access enabled, then run node run.mjs create. It creates a restricted machine, saves a private binding and uses Corevelos platform models on your workspace billing account. HERMES_MODEL optionally selects an available model; external providers are optional. The launcher corevelos-hermes start requires HERMES_READY after authenticated checks (130-second timeout). Use hermes --cli chat --query-file /workspace/prompt.txt, or hermes --tui in the terminal. API: port 8642 with the preview traffic token and Hermes Bearer key. Dashboard: port 9119 through the included authenticated relay, then sign in as hermes. Files: /workspace; private state: /var/lib/hermes. Export with Files, pause to retain work, resume with the same binding. Recover with corevelos-hermes restart; reconcile unknown tasks before resubmitting. Independent agent forks require a fresh machine and credentials. Normal compute/storage and inference costs apply.',
+    source: 'https://hermes-agent.nousresearch.com/docs',
+    sourceLabel: 'Hermes documentation',
+    downloadUrl: '/downloads/corevelos-hermes-agent.zip',
+    downloadLabel: 'Download Hermes integration',
+  },
+  'corevelos-base': {
+    title: 'Base',
+    description: 'A general-purpose workspace for running code, commands, and files in an isolated MicroVM.',
+    start: 'Create a machine with this template, then open its workspace. Use Commands or the terminal to run your tools, Files to upload and download files, and the code runner for Python cells. Pause the machine to preserve its state between sessions.',
+  },
+  'corevelos-docker': {
+    title: 'Docker',
+    description: 'Run nested containers and container-based build tools inside an isolated workspace.',
+    start: 'Create a machine, then start Docker from its terminal:\n\nmkdir -p /tmp/cgroup && mount -t cgroup2 none /tmp/cgroup\ndockerd --storage-driver=vfs --data-root=/tmp/docker --iptables=false --exec-opt native.cgroupdriver=cgroupfs &\n\nUse the vfs storage driver. Port publishing with -p is unavailable with this configuration. Container images share the machine writable disk.',
+  },
+  'corevelos-chromium': {
+    title: 'Chromium',
+    description: 'Headless Chromium for browser automation, screenshots, and Chrome DevTools Protocol.',
+    start: 'Create a machine, then use the terminal or Commands to launch Chromium:\n\nchromium --headless=new --no-sandbox --remote-debugging-address=0.0.0.0 --remote-debugging-port=9222 about:blank\n\nConnect your browser tools to port 9222 through an authenticated machine preview. Keep exposure restricted. Save screenshots to the workspace and download them from Files.',
+  },
+  'corevelos-pi-agent': {
+    title: 'Pi Agent',
+    description: 'An interactive and headless coding workspace with Pi Agent preinstalled.',
+    start: 'Create a machine and open its terminal. Supply your model provider credentials at runtime, then run pi for the interactive agent or pi --print --mode json for a headless task. Work in /workspace. Pi state under /root/.pi/agent and your workspace persist through pause and resume. No provider key is included in the template.',
+  },
+  'corevelos-openhands': {
+    title: 'OpenHands',
+    description: 'OpenHands Agent Server and CLI inside the MicroVM. Connect an externally hosted Agent Canvas or use the authenticated host SDK.',
+    start: 'Create through the API or SDK with independent, host-stored OH_SESSION_API_KEYS_0 and OH_SECRET_KEY values. Keep exposure restricted and enable autoPause. Then run /opt/openhands/server/bin/python /opt/openhands/launch-backend.py through Commands and wait for port 8000 /ready. No backend starts before credentials are injected.\n\nAgent Canvas is hosted outside the machine. Connect it through your authenticated same-origin relay; a browser cannot supply the restricted Cube traffic header on WebSocket handshakes.\n\nWorking directory: /workspace\nBackend state: /var/lib/openhands\nCLI: openhands --headless --override-with-envs -t "Your task" --json\n\nProvider keys belong in conversation settings or command-scoped CLI environment. Export files and git diff before pausing or terminating. Resume with the same OH_SECRET_KEY. Download the setup guide for the full request and authentication contract.',
+    source: 'https://docs.openhands.dev/sdk/arch/agent-server',
+    sourceLabel: 'Official OpenHands documentation',
+    downloadUrl: '/downloads/corevelos-openhands.md',
+    downloadLabel: 'Download OpenHands setup guide',
+  },
+  'corevelos-data-science': {
+    title: 'Python Data Science / Code Interpreter',
+    description: 'Analyze CSV files and create charts with pandas, NumPy, matplotlib, and scikit-learn. Python variables persist between cells.',
+    start: 'Use the Python runner for individual cells, or run corevelos-data-science --input ./data.csv --stream on your client. Add --code-file ./analysis.py for your own analysis. Artifacts are exported before cleanup; --keep-sandbox and --sandbox-id retain and reuse state.\n\nIn the Python runner, start with:\n\nimport pandas as pd\nsales = pd.read_csv("/workspace/sales.csv")\nsales.head()\n\nSave charts under /workspace/output and download them from Files.',
+    source: examples + 'openai-agents-code-interpreter',
+  },
+  'corevelos-swe-bench': {
+    title: 'SWE-bench / mini-swe-agent',
+    description: 'Prepared Django repository and Python environment for django__django-13447. Runs with the customer-side mini-swe-agent integration.',
+    start: 'Repository: /testbed\nPython: /opt/miniconda3/envs/testbed/bin/python\n\nRun corevelos-swe-agent on your client using examples/template-integrations. This image supports the documented Django case. A generated patch must be evaluated with the official SWE-bench harness.',
+    source: examples + 'mini-rl-training',
+  },
+  'corevelos-langchain': {
+    title: 'LangChain',
+    description: 'A stateful Python workspace for LangChain, with remote Python and file tools. The agent and provider key stay on your client.',
+    start: 'Run corevelos-langchain --input ./data.csv --question "Analyze this file and save a chart" --stream on your client. Python and file tools execute remotely. Artifacts are downloaded before cleanup. Use --keep-sandbox to retain a VM and --sandbox-id to reuse it.\n\nOptional sample: /workspace/sales.csv\nArtifacts: /workspace/output',
+    source: examples + 'langchain-integration',
+  },
+  'corevelos-openai-agents': {
+    title: 'OpenAI Agents SDK',
+    description: 'An isolated Bash and Python workspace for Agents SDK shell tools. The agent loop runs on your client.',
+    start: 'Run corevelos-openai-agent --input ./data.json --question "Inspect this file and save the results" on your client. Shell and file tools execute remotely. Artifacts under /workspace/output are downloaded before cleanup. Use --keep-sandbox or --sandbox-id for retention and reuse.\n\nUse --pause-resume to exercise state preservation. No agent starts automatically when you create this machine.',
+    source: examples + 'openai-agents-example',
+  },
+}
+
+export function templateGuide(template: Pick<TemplateSummary, 'source' | 'aliases' | 'name'>): TemplateGuide | undefined {
+  if (template.source !== 'platform') return undefined
+  return template.aliases.map(alias => templateGuides[alias]).find(Boolean) ??
+    (template.name === 'Base' && template.aliases.length === 0 ? templateGuides['corevelos-base'] : undefined)
+}
+
+export function selectedTemplateGuide(templates: readonly TemplateSummary[], value: string): TemplateGuide | undefined {
+  const selected = templates.find(template => template.status === 'READY' && (template.templateId === value || template.aliases.includes(value)))
+  return selected ? templateGuide(selected) : undefined
+}

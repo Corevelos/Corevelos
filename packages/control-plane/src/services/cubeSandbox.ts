@@ -1,0 +1,4952 @@
+import { MemoryStorageResourceStore, type StorageResourceStore, type VolumeRecord, type SnapshotRecord } from '../storage/store.js'
+import { hostedBuildActor, hostedCatalogVolume, hostedReleaseActor, hostedSandboxStart, type HostedSandboxStart } from '../hosting/releases.js'
+import { MemoryTemplateStore, type TemplateStore, type TemplateRecord } from '../templates/store.js'
+/**
+ * Sandbox lifecycle and execution orchestration.
+ *
+ * This is the only layer that knows both halves of the Cube integration: the
+ * E2B-compatible SDK for execution/files/commands, and native CubeAPI for the
+ * Tencent hardware primitives (snapshot, rollback, pause, resume). It also owns
+ * ownership isolation: a sandbox belongs to the authenticated `sub` that created it, and
+ * nothing else can name it.
+ */
+import type { FastifyBaseLogger } from 'fastify'
+import { randomUUID } from 'node:crypto'
+import { templateCpuMilli, templateMemoryMib, type SandboxStartAdmission, type SandboxStartClass } from './sandboxStartAdmission.js'
+import type { TemplateCapture } from './templateCapture.js'
+import type { OciGuestAgentInjector } from './ociGuestAgentInjector.js'
+import { prepareDockerTemplate, getDockerTemplatePreparation } from './dockerTemplate.js'
+import type { TenantPolicyHooks, TenantLiveCounts } from '../ports/policy.js'
+import type { IdleSweepResult } from './idleLifecycleReaper.js'
+import { mintPreviewToken, mintSandboxScopedToken } from './sandboxScopedTokens.js'
+import type {
+  BulkKillSandboxesBody,
+  BulkKillSandboxesResponse,
+  CreatePreviewTokenBody,
+  CreatePreviewTokenResponse,
+  CreateSandboxTokenBody,
+  CreateSandboxTokenResponse,
+  CreateTemplateFromSandboxBody,
+  ListSandboxGroupsQuery,
+  ListSandboxGroupsResponse,
+  PrepareDockerTemplateBody,
+  SandboxGroupSummary,
+  SandboxQuotaSummaryResponse,
+  SandboxStateDto,
+} from '@corevelos/contract'
+
+import { DEFAULT_LIMITS, DEFAULT_LOG_LIMIT } from '@corevelos/contract'
+
+import { HARD_MAX_LIFETIME_METADATA_KEY, OWNER_METADATA_KEY, SUBJECT_METADATA_KEY, PROJECT_METADATA_KEY, noopResourcePolicyHooks, type ResourcePolicyHooks } from '../ports/policy.js'
+import { AppError, badRequest, conflict, notFound, quotaExceeded, sandboxNotFound, upstreamUnavailable } from '../errors.js'
+import { noopProjectResolver, type ProjectResolver } from '../projects/service.js'
+
+import { MemorySandboxTokenStore, type SandboxTokenStore, type SandboxExposureRecord, type SandboxConfiguration } from '../sandboxTokens/store.js'
+import { noopAudit, type AuditRecorder } from '../audit/service.js'
+import { noopLifecycleEvents, type LifecycleEventPublisher } from '../webhooks/events.js'
+import { registerSandboxTrafficToken, unregisterSandboxTrafficToken } from '../sandboxEnvdAuth.js'
+import type {
+  AttachSandboxVolumeBody,
+  CreateSandboxBody,
+  CreateSandboxResponse,
+  CreateSnapshotBody,
+  PreviewUrlsResponse,
+  ForkSandboxBody,
+  ForkSandboxResponse,
+  DeleteSnapshotResponse,
+  FileEntry,
+  FileExistsResponse,
+  CreateSnapshotResponse,
+  ListFilesQuery,
+  ListFilesResponse,
+  ListSandboxesQuery,
+  ListSandboxesResponse,
+  SandboxActivity,
+  SandboxActivityCounts,
+  ListProcessesResponse,
+  ListSnapshotsQuery,
+  ListSnapshotsResponse,
+  LogLevel,
+  LogsQuery,
+  ListTemplatesQuery,
+  ListTemplatesResponse,
+  MakeDirBody,
+  MakeDirResponse,
+  MoveFileBody,
+  MoveFileResponse,
+  KillProcessResponse,
+  PauseResponse,
+  ProcessOutputResponse,
+  ReadFileResponse,
+  RefreshBody,
+  RemoveFileResponse,
+  ResumeBody,
+  ResumeResponse,
+  RollbackBody,
+  RollbackResponse,
+  RunCodeBody,
+  RunCodeResponse,
+  RunCommandBody,
+  RunCommandResponse,
+  SandboxDetailDto,
+  SandboxDto,
+  SandboxLogEntry,
+  SandboxLogsResponse,
+  SandboxRefreshResponse,
+  SandboxMetrics,
+  SandboxNetworkPolicy,
+  SandboxNetworkPolicyView,
+  SandboxNetworkState,
+  SendStdinBody,
+  SendStdinResponse,
+  StartCommandResponse,
+  TemplateBuildJob,
+  TemplateBuildLogs,
+  TemplateBuildState,
+  TemplateBuildStatus,
+  TemplateDetail,
+  TemplateSummary,
+  CreateTemplateBody,
+  DeleteTemplateResponse,
+  CreateVolumeBody,
+  DeleteVolumeResponse,
+  ListVolumesResponse,
+  Volume,
+  VolumeDetail,
+  VolumeMountInput,
+  WriteFileBody,
+  WriteFileResponse,
+} from '../schemas.js'
+import type { AuthActor as AuthenticatedUser } from '../ports/auth.js'
+import type {
+  CreateTemplateRequest,
+  CubeApiClient,
+  CubeSandboxDetail,
+  CubeSandboxLogEntry,
+  CubeTemplateBuildJob,
+  CubeTemplateDetail,
+  CubeTemplateSummary,
+} from './cubeApiClient.js'
+import type {
+  DriverPtyOptions,
+  DriverPtySession,
+  DriverSandboxInfo,
+  SandboxDriver,
+} from './sandboxDriver.js'
+import {
+  probeVerdict,
+  withDeadline,
+  witnessGuestContact,
+  type OrphanSweepResult,
+} from './orphanReaper.js'
+import {
+  GUEST_METRICS_SCRIPT,
+  GUEST_METRICS_TIMEOUT_MS,
+  parseGuestMetrics,
+} from './guestMetrics.js'
+import { CubeletScraper, CpuRateTracker } from './cubeletMetrics.js'
+import { ANTI_MINING_DENY_TARGETS, mergeAntiMiningDenyOut, SustainedCpuAbuseTracker } from './miningGuard.js'
+import {
+  collectPolicySecrets,
+  isEmptyPolicy,
+  toPolicyView,
+  toUpstreamNetworkRequest,
+} from './networkPolicy.js'
+
+/**
+ * Every requested pair must be present and equal. An absent filter matches all.
+ *
+ * Subset, not equality: a sandbox tagged `{env: ci, run: 42}` matches `?metadata=env=ci`,
+ * which is what makes the filter useful for finding a fleet rather than one row.
+ */
+function matchesMetadata(
+  metadata: Record<string, string>,
+  filter: Record<string, string> | undefined,
+): boolean {
+  if (filter === undefined) return true
+  for (const [key, value] of Object.entries(filter)) {
+    if (metadata[key] !== value) return false
+  }
+  return true
+}
+
+/**
+ * Did upstream refuse a template delete because a live sandbox still boots from it?
+ *
+ * CubeMaster answers this as `130409: template ... still has 1 active runtime ref(s)`,
+ * and the HTTP status it wraps that in is not one this service can rely on, so the
+ * upstream message is what identifies the case. Matching on text is unpleasant, but
+ * the alternative is telling the caller "upstream error" for the one reclaim failure
+ * that is both expected and entirely their own to resolve.
+ */
+function isSnapshotInUse(error: unknown): boolean {
+  const parts: string[] = []
+  if (error instanceof Error) parts.push(error.message)
+  if (error instanceof AppError) {
+    const detail = error.details
+    if (detail !== null && typeof detail === 'object' && 'upstreamMessage' in detail) {
+      parts.push(String((detail as { upstreamMessage?: unknown }).upstreamMessage))
+    }
+  }
+  return /active runtime ref|130409/i.test(parts.join(' '))
+}
+
+/** The four levels upstream documents. Anything else is not relabelled — see below. */
+const LOG_LEVELS = new Set<LogLevel>(['debug', 'info', 'warn', 'error'])
+
+/**
+ * The guest-agent ports every template this service builds must expose.
+ *
+ * Measured on the host, not guessed: the deployment's own base template carries
+ * `com.exposed_ports = "49983:49999"`, and that colon is a list separator rather
+ * than a range — a build asking for the seventeen ports in between came back
+ * annotated `49983:49984:…:49999`. So these two are the set, and a template built
+ * without them reaches `READY`, boots a sandbox, and then fails every command and
+ * file call at the transport because nothing routes to envd.
+ */
+const ENVD_PORTS = [49983, 49999] as const
+
+/** Stable catalog key for the template whose PTY has had a cold-start race. */
+const PI_AGENT_TEMPLATE_ALIAS = 'corevelos-pi-agent'
+const PI_AGENT_PTY_READY_MARKER = 'COREVELOS_PI_PTY_READY'
+// Octal escapes keep the marker out of the echoed command. Seeing it therefore
+// proves the shell received and executed keyboard input, rather than just echoing it.
+const PI_AGENT_PTY_PROBE = "printf '\\103\\117\\122\\105\\126\\105\\114\\117\\123\\137\\120\\111\\137\\120\\124\\131\\137\\122\\105\\101\\104\\131\\n'\n"
+
+function retryableSandboxStartupError(error: unknown): boolean {
+  return error instanceof AppError && [408, 429, 500, 502, 503, 504].includes(error.statusCode)
+}
+
+const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
+
+/**
+ * One upstream log line, narrowed to what the wire promises.
+ *
+ * `level` survives only if it is one of the four documented values. An unrecognised
+ * severity is dropped rather than mapped to `info`, because these lines are read when
+ * something has already gone wrong and a mislabelled error is worse than an unlabelled
+ * one. Empty `fields` is omitted: `{}` and "nothing attached" are the same fact, and
+ * one of the two spellings costs the caller a branch.
+ */
+function toLogEntry(entry: CubeSandboxLogEntry): SandboxLogEntry {
+  const level = entry.level as LogLevel | null | undefined
+  const fields = entry.fields ?? undefined
+  return {
+    timestamp: entry.timestamp,
+    message: entry.message,
+    ...(level != null && LOG_LEVELS.has(level) ? { level } : {}),
+    ...(fields !== undefined && Object.keys(fields).length > 0 ? { fields } : {}),
+  }
+}
+
+/** Newest first, with the id as a tie-break so equal timestamps still order stably. */
+function byNewest(a: SandboxDto, b: SandboxDto): number {
+  if (a.startedAt !== b.startedAt) return a.startedAt < b.startedAt ? 1 : -1
+  return a.sandboxId < b.sandboxId ? 1 : -1
+}
+
+function encodeCursor(last: SandboxDto): string {
+  return Buffer.from(`${last.startedAt}|${last.sandboxId}`, 'utf8').toString('base64url')
+}
+
+/**
+ * Keyset pagination over the caller's own sandboxes, applied here rather than
+ * forwarded upstream.
+ *
+ * Upstream pages over *every* tenant's sandboxes, and this service then
+ * intersects that page with its ownership registry — so an upstream page of ten
+ * can contain zero rows the caller may see. Cursoring the filtered set is the
+ * only spelling where `limit` means what a client assumes it means.
+ *
+ * Keyset rather than offset because the underlying list mutates constantly:
+ * an offset would silently skip a sandbox whenever one above it timed out
+ * mid-walk, while a `(startedAt, sandboxId)` cursor cannot.
+ */
+function paginate(
+  all: SandboxDto[],
+  limit: number,
+  cursor: string | undefined,
+): ListSandboxesResponse {
+  const sorted = [...all].sort(byNewest)
+
+  let start = 0
+  if (cursor !== undefined) {
+    const decoded = Buffer.from(cursor, 'base64url').toString('utf8')
+    const separator = decoded.lastIndexOf('|')
+    if (separator <= 0) {
+      throw new AppError(400, 'validation_failed', 'nextToken is not a cursor this service issued.')
+    }
+    const after: Pick<SandboxDto, 'startedAt' | 'sandboxId'> = {
+      startedAt: decoded.slice(0, separator),
+      sandboxId: decoded.slice(separator + 1),
+    }
+    // `findIndex` on the sort key, not on the id: the sandbox the cursor names may
+    // itself have been reclaimed since the previous page, and the walk must still
+    // resume at the right place instead of restarting from the top.
+    start = sorted.findIndex((dto) => byNewest(dto, after as SandboxDto) > 0)
+    if (start === -1) return { sandboxes: [] }
+  }
+
+  const page = sorted.slice(start, start + limit)
+  const response: ListSandboxesResponse = { sandboxes: page }
+  if (start + limit < sorted.length && page.length > 0) {
+    response.nextToken = encodeCursor(page[page.length - 1]!)
+  }
+  return response
+}
+
+/**
+ * The egress policy this process last installed on a sandbox, already redacted.
+ *
+ * Only the view is kept. The credentials in the submitted policy live as long as
+ * the request that carried them and no longer — there is nothing to be gained by
+ * holding them, and a registry that did would be a credential store nobody asked
+ * for.
+ */
+interface AppliedNetworkPolicy {
+  policy: SandboxNetworkPolicyView
+  /** ISO-8601, this process's clock. */
+  appliedAt: string
+}
+
+/** What we remember about a sandbox between requests. */
+interface SandboxRecord {
+  sandboxId: string
+  ownerSub: string
+  /**
+   * The creating session's organization, when it had one. Read by exactly one
+   * gate — `assertSandboxVisible`, for preview URLs — because a preview
+   * credential is a team's, not a person's. `null` is recorded for org-less
+   * sessions so an absent field can only mean pre-feature, never "maybe".
+   */
+  organizationId: string | null
+  /**
+   * The project this sandbox belongs to. `null` is a pre-feature or foreign
+   * sandbox, which every resource gate resolves to its workspace's Default
+   * project. Also stamped into Cube metadata (`PROJECT_METADATA_KEY`) so the
+   * reconciler can re-attribute it after a restart, when this registry is gone.
+   */
+  projectId: string | null
+  template: string
+  createdAt: string
+  /** Temporary GitHub source-build VM — excluded from regular active-machine count. */
+  isBuilder?: boolean
+  /** Absent until a policy is applied through this process. See `getNetwork`. */
+  network?: AppliedNetworkPolicy
+  /**
+   * What the create (or the last resume) asked the idle timeout to do.
+   *
+   * Recorded because CubeAPI reports no lifecycle on any read, so this is the only
+   * place the answer exists. Absent means the caller expressed no preference and
+   * the deployment's own default applied — which this process did not observe and
+   * therefore does not claim to know.
+   */
+  autoPause?: boolean
+  autoResume?: boolean
+  /**
+   * Port exposure, as the create asked for.
+   *
+   * Recorded for the same reason as `autoPause` — upstream echoes no exposure on
+   * any read — with one difference: the durable token store is the *authoritative*
+   * copy (it survives a restart), and this field is the in-process view. Absent
+   * means pre-feature or foreign, which the store resolves as public by
+   * construction; the registry alone must never be read as an exposure answer
+   * after a restart.
+   */
+  exposure?: 'public' | 'restricted'
+  /**
+   * When a guest call to this sandbox first succeeded, and when one last did.
+   *
+   * The distinction the orphan reaper turns on: `firstGuestContactAt` being absent is
+   * the only state in which its meters may be voided, because it is the only state in
+   * which the customer provably never got anything. Both are stamped by the witness
+   * around the driver, so every guest method is covered without any of them saying so.
+   */
+  firstGuestContactAt?: string
+  lastGuestContactAt?: string
+  /**
+   * The lifetime, in seconds, this sandbox was last given.
+   *
+   * Upstream reports `endAt` — the projected *instant* — on every read, and the
+   * configured duration on none of them (`timeout` appears only on request bodies:
+   * `NewSandbox`, `ResumedSandbox`, `SetTimeoutRequest`). So this is the only place
+   * the answer to "how long was it asked for?" exists, which is what lets a bare
+   * refresh reset the clock without the caller having to remember its own TTL.
+   *
+   * Kept current by create, resume, `setSandboxTimeout` and refresh, so it means
+   * *last applied* rather than *chosen at create*.
+   */
+  timeoutSeconds?: number
+  /** Last known lifecycle state (used to separate active running slots from paused workspaces). */
+  state?: SandboxStateDto
+  /** User-supplied neutral key-value metadata (e.g. run_id, tenant_id). */
+  metadata?: Record<string, string>
+  /** ISO timestamp when this sandbox transitioned to paused (for Phase 2 idle TTL reclaim). */
+  pausedAt?: string
+  /** Optional inactivity auto-pause threshold in seconds. */
+  idleTimeoutSeconds?: number
+  /** Optional idle auto-delete TTL in seconds once paused. */
+  pausedTtlSeconds?: number
+  /** ISO timestamp of the last recorded exec/PTY/files/preview activity. */
+  lastActivityAt?: string
+  /** Measured wake latency in ms of the most recent transparent auto-wake/resume. */
+  lastWakeLatencyMs?: number
+}
+
+const RESERVED_INTERNAL_METADATA_KEYS = new Set([
+  OWNER_METADATA_KEY,
+  SUBJECT_METADATA_KEY,
+  PROJECT_METADATA_KEY,
+  HARD_MAX_LIFETIME_METADATA_KEY,
+  'corevelos.canary',
+])
+
+const TEMPLATE_SPEC_CACHE_TTL_MS = 30_000
+const BULK_KILL_CONCURRENCY = 25
+
+function isInternalMetadataKey(key: string): boolean {
+  return (
+    key.startsWith('corevelos.') ||
+    key.startsWith('cube.') ||
+    key === 'X-Caller' ||
+    key === 'corevelosHostedRelease' ||
+    key === 'corevelosHostedReplacement' ||
+    key === 'velos.conversation'
+  )
+}
+
+function extractUserMetadata(metadata: Record<string, string> | undefined): Record<string, string> | undefined {
+  if (!metadata) return undefined
+  const out: Record<string, string> = {}
+  let hasAny = false
+  for (const [k, v] of Object.entries(metadata)) {
+    if (isInternalMetadataKey(k)) continue
+    out[k] = v
+    hasAny = true
+  }
+  return hasAny ? out : undefined
+}
+
+/** Sandboxes settled per sweep. Keeps one pass bounded on a large broken fleet. */
+const ORPHAN_SWEEP_BATCH = 25
+
+/** Ceiling on each upstream or guest call a sweep makes. */
+const PROBE_TIMEOUT_MS = 15_000
+
+export interface CubeSandboxServiceOptions {
+  captureTemplate?: TemplateCapture
+  /** Automatic guest-agent (envd) injector for standard public Docker/OCI images (e.g. SWE-bench). */
+  ociGuestAgentInjector?: OciGuestAgentInjector
+  /** Optional lightweight per-tenant (`metadata.tenant_id`) quota & attribution policy. */
+  tenantQuotas?: TenantPolicyHooks
+  /** Default auto-delete TTL in seconds for abandoned paused sandboxes (0 disables). */
+  defaultPausedTtlSeconds?: number
+  /** Operator-only unmetered native builds. Never enabled for funded customer APIs. */
+  nativeTemplateBuilds?: boolean
+  driver: SandboxDriver
+  cubeApi: CubeApiClient
+  logger: FastifyBaseLogger
+  defaultTemplate?: string
+  defaultVolumeDriver?: string
+  allowedVolumeDrivers?: readonly string[]
+  storageStore?: StorageResourceStore
+  catalogVolumeService?: (volumeId: string) => Promise<string | undefined>
+  templateStore?: TemplateStore
+  templateReadiness?: (detail: CubeTemplateDetail) => Promise<boolean>
+  startAdmission?: SandboxStartAdmission
+  miningPoolBlockEnabled?: boolean
+  internalTemplate?: string
+  defaultSandboxTimeoutSeconds?: number
+  /** Disposition applied when a create says none — pause, by platform default. */
+  defaultAutoPause?: boolean
+  maxSandboxTimeoutSeconds?: number
+  maxSandboxesPerUser?: number
+  maxFileReadBytes?: number
+  /** Ceiling for a binary download, distinct from the text read ceiling above. */
+  maxDownloadBytes?: number
+  killOnShutdown?: boolean
+  /** How long a sandbox may go without a successful guest call before it is probed. */
+  orphanGraceSeconds?: number
+  /** Resource policy & metering hooks. Omitted means noop (OSS / isolated tests). */
+  billing?: ResourcePolicyHooks
+  /**
+   * The project a create attributes to. Omitted means the noop resolver, which
+   * resolves every create to `null` (pre-feature attribution) — how an isolated
+   * construction with no project catalog wired stays constructible. Production
+   * passes the single `ProjectService`, so a create lands in the caller's Default
+   * project (or the one they named) and the id is stamped into Cube metadata.
+   */
+  projectResolver?: ProjectResolver
+  /**
+   * Durable exposure/token records. Defaults to an in-memory store so an
+   * isolated construction (tests, one-shot scripts) never touches the
+   * deployment's database; the production wiring passes the single
+   * `PgSandboxTokenStore` the services plugin built — the same instance whose
+   * boot-time `all()` hydrated the envd-lane registry. A different instance
+   * would mean tokens persisted here but never injected there.
+   */
+  tokenStore?: SandboxTokenStore
+  /**
+   * Lifecycle-event publishing (webhooks). Omitted means no publisher, which is
+   * the same constructible-without posture `billing` takes: every emission site
+   * is fire-and-forget and the default no-ops.
+   */
+  events?: LifecycleEventPublisher
+  /**
+   * The audit log. Recording is post-success and never-throwing by the port's
+   * contract — same posture as `events`: an audit fault degrades the trail,
+   * never a sandbox operation.
+   */
+  audit?: AuditRecorder
+  /**
+   * Host-side Cubelet resource-metrics scraper for `source: 'host'`. Omitted means one
+   * built from `cubeletMetricsPort` / `cubeletMetricsTimeoutMs` (`:9998`); tests pass a scraper pointed at a double.
+   */
+  cubeletScraper?: CubeletScraper
+  cubeletMetricsPort?: number
+  cubeletMetricsTimeoutMs?: number
+  /** Fallback preview domain when live sandbox info omits it (defaults to `localhost:3000`). */
+  e2bDomain?: string
+  /** HMAC signing secret for `cvp_...` preview tokens and `cvs_...` scoped browser tokens. */
+  apiKeyPepper?: string
+  /** Optional public API URL base for minted preview URLs. */
+  publicApiUrl?: string
+}
+
+/** One decimal place; the fidelity a percentage or a MiB figure is worth here. */
+function round1(value: number): number {
+  return Math.round(value * 10) / 10
+}
+
+/** Clamp to a valid percentage so a slightly-off ratio degrades, never fails the schema. */
+function clampPercent(value: number): number {
+  return round1(Math.min(100, Math.max(0, value)))
+}
+
+export class CubeSandboxService {
+  private readonly driver: SandboxDriver
+  private readonly startAdmission: SandboxStartAdmission | undefined
+  private readonly cubeApi: CubeApiClient
+  private readonly log: FastifyBaseLogger
+  private readonly cubeletScraper: CubeletScraper
+  /** Per-sandbox CPU-counter baselines for the host-source rate. In-memory and ephemeral. */
+  private readonly cpuRate = new CpuRateTracker()
+  private readonly cpuAbuse = new SustainedCpuAbuseTracker()
+  private readonly cpuReviewLoggedAt = new Map<string, number>()
+  private readonly defaultTemplate: string
+  private readonly defaultVolumeDriver: string | undefined
+  private readonly allowedVolumeDrivers: ReadonlySet<string> | undefined
+  private readonly defaultSandboxTimeoutSeconds: number
+  /**
+   * The disposition a create gets when its caller says nothing: pause, not
+   * reclaim. Kept explicit — sent to upstream and stamped on the record even
+   * when it is the default — because upstream reads an omitted `autoPause` as
+   * `false`, and this platform's default is no longer that.
+   */
+  private readonly defaultAutoPause: boolean
+  /** Ceiling on any lifetime this service will ask upstream for. Upstream has none. */
+  private readonly maxSandboxTimeoutSeconds: number
+  private readonly maxSandboxesPerUser: number
+  private readonly maxFileReadBytes: number
+  private readonly maxDownloadBytes: number
+  private readonly killOnShutdown: boolean
+  private readonly orphanGraceMs: number
+  private readonly e2bDomain: string
+  private readonly apiKeyPepper: string
+  private readonly publicApiUrl: string
+  /**
+   * Metering. Every call into it is fire-and-forget by contract: the recorder
+   * never throws, so a ledger fault degrades billing accuracy and never a sandbox
+   * operation. The reconciler repairs what a lost write missed.
+   */
+  private readonly billing: ResourcePolicyHooks
+  /**
+   * Resolves the project a create attributes to. Defaults to the noop resolver
+   * (`null` for every create — pre-feature), so a construction with no project
+   * catalog wired stays valid; production passes the real `ProjectService`.
+   */
+  private readonly projectResolver: ProjectResolver
+  /**
+   * Exposure and traffic tokens, outliving the in-memory registry. The one
+   * registry-style state that must survive a restart: upstream never serves a
+   * token again, so this file is the only copy that exists anywhere.
+   */
+  private readonly tokenStore: SandboxTokenStore
+  /**
+   * Lifecycle events. Fire-and-forget by the port's contract: a webhook fault
+   * degrades delivery, never a sandbox operation.
+   */
+  private readonly events: LifecycleEventPublisher
+  /**
+   * The audit log. Fire-and-forget by the port's contract: every record call
+   * is post-success and swallowed on failure, so a full audit store degrades
+   * the trail and never the operation it was recording.
+   */
+  private readonly audit: AuditRecorder
+
+  /**
+   * Ownership registry. It is deliberately in-memory: a restart therefore
+   * forgets who owns a live MicroVM, and those sandboxes become unaddressable
+   * through this API rather than becoming addressable by the wrong tenant.
+   * Persisting this map is the documented next step for a clustered deployment.
+   */
+  private readonly sandboxes = new Map<string, SandboxRecord>()
+  private readonly activeCode = new Set<string>()
+  private readonly storageStore: StorageResourceStore
+  private readonly catalogVolumeService: CubeSandboxServiceOptions['catalogVolumeService']
+  private readonly templateStore: TemplateStore
+  private readonly nativeTemplateBuilds: boolean
+  private readonly miningPoolBlockEnabled: boolean
+  private readonly captureTemplate?: TemplateCapture
+  private readonly ociGuestAgentInjector?: OciGuestAgentInjector
+  private readonly tenantQuotas?: TenantPolicyHooks
+  private readonly defaultPausedTtlSeconds: number
+  private readonly wakeInFlight = new Map<string, Promise<{ woken: boolean; wakeLatencyMs?: number }>>()
+  private readonly lastUpstreamIdleRefreshAt = new Map<string, number>()
+  private readonly tenantPending = new Map<string, number>()
+  private readonly templateReadiness: (detail: CubeTemplateDetail) => Promise<boolean>
+  private readonly internalTemplate: string | undefined
+  /** Creates that are in flight, so the quota cannot be raced past. */
+  private readonly pendingCreates = new Map<string, number>()
+  /** In-flight creates keyed by billing subject (org or personal) for exact tier enforcement. */
+  private readonly subjectPending = new Map<string, number>()
+  /** Short-lived template detail cache so 50-250+ parallel creates don't hammer GET /templates/:id. */
+  private readonly templateSpecCache = new Map<string, { detail: CubeTemplateDetail; expiresAt: number }>()
+  /** Single-flight guard for boot-time recovery. */
+  private recoveryPromise?: Promise<void>
+  /**
+   * The same in-flight count, keyed by project id, so a per-project concurrency
+   * cap cannot be raced past either — two simultaneous creates in a 1-slot
+   * project must not both see zero open. Keyed only while a project cap is being
+   * enforced (a resolved, non-null project id).
+   */
+  private readonly projectPending = new Map<string, number>()
+  /** One API process is the supported topology. Serialize only overlapping
+   * user/project admissions, including every await and compensation. Separate
+   * projects owned by different callers can still provision concurrently. */
+  private readonly operationTails = new Map<string, Promise<void>>()
+
+  private async withAdmission<T>(owner: string, projectId: string | null, operation: () => Promise<T>): Promise<T> {
+    return this.withResourceLocks([`user:${owner}`, ...(projectId === null ? [] : [`project:${projectId}`])], operation)
+  }
+
+  private async withResourceLocks<T>(requested: string[], operation: () => Promise<T>): Promise<T> {
+    const keys = [...new Set(requested)].sort()
+    const acquire = async (index: number): Promise<T> => {
+      const key = keys[index]
+      if (key === undefined) return operation()
+      const previous = this.operationTails.get(key) ?? Promise.resolve()
+      let release!: () => void
+      const tail = new Promise<void>(resolve => { release = resolve })
+      this.operationTails.set(key, tail)
+      await previous
+      try { return await acquire(index + 1) }
+      finally {
+        release()
+        if (this.operationTails.get(key) === tail) this.operationTails.delete(key)
+      }
+    }
+    return acquire(0)
+  }
+
+  private recoveryComplete = false
+
+  constructor(options: CubeSandboxServiceOptions) {
+    this.startAdmission = options.startAdmission
+    this.miningPoolBlockEnabled = options.miningPoolBlockEnabled ?? false
+    // Wrapped once, here, so no guest method has to remember to report itself. The
+    // reaper's own probe goes through the same wrapper, which is why a sandbox that
+    // answers a probe needs no separate bookkeeping to be marked reachable.
+    this.driver = witnessGuestContact(options.driver, (sandboxId) =>
+      this.noteGuestContact(sandboxId),
+    )
+    this.cubeApi = options.cubeApi
+    this.log = options.logger
+    this.cubeletScraper =
+      options.cubeletScraper ??
+      new CubeletScraper({
+        port: options.cubeletMetricsPort ?? 9998,
+        timeoutMs: options.cubeletMetricsTimeoutMs ?? 3_000,
+      })
+    this.defaultTemplate = options.defaultTemplate ?? 'base'
+    this.defaultVolumeDriver = options.defaultVolumeDriver
+    const allowedVolumeDrivers = options.allowedVolumeDrivers
+    this.allowedVolumeDrivers = allowedVolumeDrivers === undefined ? undefined : new Set(allowedVolumeDrivers)
+    this.storageStore = options.storageStore ?? new MemoryStorageResourceStore()
+    this.catalogVolumeService = options.catalogVolumeService
+    this.templateStore = options.templateStore ?? new MemoryTemplateStore()
+    this.nativeTemplateBuilds = options.nativeTemplateBuilds ?? false
+    this.captureTemplate = options.captureTemplate
+    this.ociGuestAgentInjector = options.ociGuestAgentInjector
+    this.billing = options.billing ?? noopResourcePolicyHooks
+    this.tenantQuotas = options.tenantQuotas ?? this.billing.tenantPolicy
+    this.defaultPausedTtlSeconds = options.defaultPausedTtlSeconds ?? 7 * 86_400
+    this.templateReadiness = options.templateReadiness ?? (async () => false)
+    this.internalTemplate = options.internalTemplate
+    this.defaultSandboxTimeoutSeconds =
+      options.defaultSandboxTimeoutSeconds ?? DEFAULT_LIMITS.defaultSandboxTimeoutSeconds
+    this.defaultAutoPause = options.defaultAutoPause ?? true
+    this.maxSandboxTimeoutSeconds =
+      options.maxSandboxTimeoutSeconds ?? DEFAULT_LIMITS.maxSandboxTimeoutSeconds
+    this.maxSandboxesPerUser = options.maxSandboxesPerUser ?? 10_000
+    this.maxFileReadBytes = options.maxFileReadBytes ?? 4 * 1024 * 1024
+    this.maxDownloadBytes = options.maxDownloadBytes ?? DEFAULT_LIMITS.maxDownloadBytes
+    this.killOnShutdown = options.killOnShutdown ?? false
+    this.projectResolver = options.projectResolver ?? noopProjectResolver
+    this.tokenStore = options.tokenStore ?? new MemorySandboxTokenStore()
+    this.events = options.events ?? noopLifecycleEvents
+    this.audit = options.audit ?? noopAudit
+    this.orphanGraceMs = (options.orphanGraceSeconds ?? 300) * 1_000
+    this.e2bDomain = options.e2bDomain ?? 'localhost:3000'
+    this.apiKeyPepper = options.apiKeyPepper ?? 'dev-insecure-pepper-change-in-production'
+    this.publicApiUrl = options.publicApiUrl ?? ''
+  }
+
+  /**
+   * Drops every trace of a sandbox's exposure state: the durable row and the
+   * in-memory token. Called wherever the registry entry goes, because the token's
+   * guard is void the moment the sandbox is — leaving a row behind would hand
+   * `/preview-urls` a dead credential, and leaving the in-memory entry would pin
+   * memory for the process's life. Idempotent, so the driver's own unregister at
+   * kill is harmless overlap rather than a race.
+   */
+  private forgetExposure(sandboxId: string): void {
+    // Best-effort cleanup off the hot path. The store delete is async now (one
+    // Postgres statement); a failure here must never break the kill/destroy it
+    // rides on, so the promise is fired and its rejection only logged. The
+    // in-memory registry entry is dropped synchronously and is what the envd
+    // resolver actually reads, so a lagging row is harmless.
+    this.tokenStore
+      .delete(sandboxId)
+      .catch((error: unknown) => this.log.warn({ err: error, sandboxId }, 'exposure row cleanup failed'))
+    unregisterSandboxTrafficToken(sandboxId)
+  }
+
+  /**
+   * Records that the guest path to a sandbox worked.
+   *
+   * Untracked ids are ignored rather than remembered: the canary drives the same
+   * driver, and its throwaway sandbox is not a tenant's and must never appear in a
+   * quota, a sweep or a ledger.
+   */
+  private noteGuestContact(sandboxId: string): void {
+    const record = this.sandboxes.get(sandboxId)
+    if (record === undefined) return
+    const at = new Date().toISOString()
+    record.firstGuestContactAt ??= at
+    record.lastGuestContactAt = at
+    this.touchActivity(sandboxId)
+  }
+
+  /**
+   * Records real exec/PTY/files/preview activity so `idleTimeoutSeconds` resets
+   * accurately. When `idleTimeoutSeconds` is explicitly configured, throttles
+   * upstream keepalive refreshes to at most once every 30s.
+   */
+  touchActivity(sandboxId: string): void {
+    const record = this.sandboxes.get(sandboxId)
+    if (record === undefined) return
+    const now = Date.now()
+    record.lastActivityAt = new Date(now).toISOString()
+    if (
+      record.idleTimeoutSeconds !== undefined &&
+      record.state === 'running' &&
+      record.timeoutSeconds !== -1
+    ) {
+      const last = this.lastUpstreamIdleRefreshAt.get(sandboxId) ?? 0
+      if (now - last >= 30_000) {
+        this.lastUpstreamIdleRefreshAt.set(sandboxId, now)
+        const refreshFor = Math.min(
+          Math.max(record.timeoutSeconds ?? this.defaultSandboxTimeoutSeconds, record.idleTimeoutSeconds),
+          this.maxSandboxTimeoutSeconds,
+        )
+        void this.cubeApi.refreshSandbox(sandboxId, refreshFor).catch(() => {})
+      }
+    }
+  }
+
+  private tenantKey(subject: string, projectId: string, tenantId: string): string {
+    return `${subject}\0${projectId}\0${tenantId}`
+  }
+
+  private releaseTenantPending(key: string | null): void {
+    if (key === null) return
+    const pending = (this.tenantPending.get(key) ?? 1) - 1
+    if (pending > 0) this.tenantPending.set(key, pending)
+    else this.tenantPending.delete(key)
+  }
+
+  private tenantRunningCount(subject: string, projectId: string, tenantId: string): number {
+    let running = 0
+    for (const record of this.sandboxes.values()) {
+      if (
+        !record.isBuilder &&
+        record.state !== 'paused' &&
+        (record.organizationId ?? record.ownerSub) === subject &&
+        record.projectId === projectId &&
+        record.metadata?.tenant_id === tenantId
+      ) {
+        running += 1
+      }
+    }
+    return running + (this.tenantPending.get(this.tenantKey(subject, projectId, tenantId)) ?? 0)
+  }
+
+  private tenantPausedCount(subject: string, projectId: string, tenantId: string): number {
+    let paused = 0
+    for (const record of this.sandboxes.values()) {
+      if (
+        !record.isBuilder &&
+        record.state === 'paused' &&
+        (record.organizationId ?? record.ownerSub) === subject &&
+        record.projectId === projectId &&
+        record.metadata?.tenant_id === tenantId
+      ) {
+        paused += 1
+      }
+    }
+    return paused
+  }
+
+  /** Number of sandboxes counted against a tenant's quota, in-flight included. */
+  private usage(ownerSub: string): number {
+    let owned = 0
+    for (const record of this.sandboxes.values()) {
+      if (record.ownerSub === ownerSub) owned += 1
+    }
+    return owned + (this.pendingCreates.get(ownerSub) ?? 0)
+  }
+
+  /**
+   * Sandboxes attributed to one project, across every owner in it plus the
+   * creates in flight against it — the per-project analogue of {@link usage}.
+   * Counts the whole workspace's slice of the project, not just the caller's, so
+   * an org project's ceiling bounds the org's total concurrency and not each
+   * member's separately.
+   */
+  private projectUsage(projectId: string): number {
+    let open = 0
+    for (const record of this.sandboxes.values()) {
+      if (record.projectId === projectId) open += 1
+    }
+    return open + (this.projectPending.get(projectId) ?? 0)
+  }
+
+  /** Drops one in-flight create from a project's pending count, deleting the key at zero. */
+  private releaseProjectPending(projectId: string | null): void {
+    if (projectId === null) return
+    const pending = (this.projectPending.get(projectId) ?? 1) - 1
+    if (pending > 0) this.projectPending.set(projectId, pending)
+    else this.projectPending.delete(projectId)
+  }
+
+  /**
+   * The per-project ceilings, checked before a create or fork reserves its slot.
+   * Concurrency is counted from this process's registry (the same source the
+   * per-user quota uses); spend is delegated to the billing guard, which rates
+   * the project's month-to-date usage against its cap. A `null` project id (no
+   * project system wired) or absent limits make this a no-op — the account-level
+   * guard remains the only gate, exactly as before the feature.
+   */
+  private async assertProjectCapacity(
+    subject: string,
+    projectId: string | null,
+    verb: 'creating' | 'forking',
+  ): Promise<void> {
+    if (projectId === null) return
+    const limits = await this.projectResolver.projectLimits(projectId)
+    if (limits === null) return
+    if (
+      limits.maxConcurrentSandboxes !== null &&
+      this.projectUsage(projectId) >= limits.maxConcurrentSandboxes
+    ) {
+      throw quotaExceeded(
+        `This project already holds ${limits.maxConcurrentSandboxes} sandboxes. Kill one before ${verb} another.`,
+        { limit: limits.maxConcurrentSandboxes, reason: 'project_concurrency', projectId },
+        5,
+      )
+    }
+    await this.billing.assertProjectSpend(subject, projectId, limits.monthlySpendCapMicros)
+  }
+
+  /** Drops one in-flight create from a subject's pending count, deleting the key at zero. */
+  private releaseSubjectPending(subject: string): void {
+    const pending = (this.subjectPending.get(subject) ?? 1) - 1
+    if (pending > 0) this.subjectPending.set(subject, pending)
+    else this.subjectPending.delete(subject)
+  }
+
+  /** Cached template detail lookup (30s TTL) to eliminate N redundant GETs during parallel bursts. */
+  private async getCachedTemplateDetail(templateId: string): Promise<CubeTemplateDetail | undefined> {
+    const now = Date.now()
+    const cached = this.templateSpecCache.get(templateId)
+    if (cached && cached.expiresAt > now) return cached.detail
+    const detail = await this.cubeApi.getTemplate(templateId, 1_000).catch(() => undefined)
+    if (detail) {
+      this.templateSpecCache.set(templateId, { detail, expiresAt: now + TEMPLATE_SPEC_CACHE_TTL_MS })
+      if (this.templateSpecCache.size > 256) {
+        const oldest = this.templateSpecCache.keys().next().value
+        if (oldest !== undefined) this.templateSpecCache.delete(oldest)
+      }
+    }
+    return detail
+  }
+
+  /** Live active (non-paused, non-builder) sandboxes attributed to a billing subject, in-flight included. */
+  private subjectUsage(subject: string, _callerSub?: string): number {
+    let open = 0
+    for (const record of this.sandboxes.values()) {
+      if (!record.isBuilder && record.state !== 'paused' && (record.organizationId ?? record.ownerSub) === subject) {
+        open += 1
+      }
+    }
+    return open + (this.subjectPending.get(subject) ?? 0)
+  }
+
+  /** Paused sandboxes attributed to a billing subject (counted separately against maxPausedMachines). */
+  private subjectPausedUsage(subject: string): number {
+    let paused = 0
+    for (const record of this.sandboxes.values()) {
+      if (!record.isBuilder && record.state === 'paused' && (record.organizationId ?? record.ownerSub) === subject) {
+        paused += 1
+      }
+    }
+    return paused
+  }
+
+  /**
+   * Checks billing & tier entitlements before creating/forking a sandbox.
+   * If `maxActiveMachines` trips against the in-memory cache, reconciles once
+   * against live upstream sandboxes so a VM reclaimed out-of-band (e.g. trial
+   * hard lifetime) can never falsely block the user from starting a new one.
+   */
+  private async assertCreateEntitlements(
+    subject: string,
+    user: AuthenticatedUser,
+    options: {
+      isBuilder?: boolean
+      isReplacement?: boolean
+      requestedCpuMilli?: number
+      requestedMemoryMib?: number
+    } = {},
+  ): Promise<void> {
+    try {
+      await this.billing.assertCanCreateSandbox(subject, {
+        ...options,
+        activeSandboxes: this.subjectUsage(subject, user.sub),
+      })
+    } catch (error) {
+      if (
+        !(error instanceof AppError) ||
+        error.statusCode !== 429 ||
+        (error.details as { entitlement?: unknown } | undefined)?.entitlement !== 'maxActiveMachines'
+      ) {
+        throw error
+      }
+      const live = await this.driver.list().catch(() => null)
+      if (live !== null) {
+        const liveById = new Map(live.map(s => [s.sandboxId, s] as const))
+        for (const [id, record] of this.sandboxes) {
+          if ((record.organizationId ?? record.ownerSub) !== subject) continue
+          const found = liveById.get(id)
+          if (!found) this.sandboxes.delete(id)
+          else record.state = found.state
+        }
+      }
+      await this.billing.assertCanCreateSandbox(subject, {
+        ...options,
+        activeSandboxes: this.subjectUsage(subject, user.sub),
+      })
+    }
+  }
+
+  /**
+   * Live count of every sandbox this process tracks — the OTel active gauge's
+   * source. Public because the instrumentation wrapper (src/otel/) is a
+   * cross-cutting reader, the same way the audit recorder is a writer.
+   */
+  trackedSandboxCount(): number {
+    return this.sandboxes.size
+  }
+
+  /**
+   * How many sandboxes the fabric reports running, cluster-wide. Unlike
+   * `trackedSandboxCount` (this process's own map, one replica's worth), this
+   * asks CubeAPI — the cluster gateway — so it spans every node and every
+   * tenant. The operator dashboard's honest running count; a tenant never sees
+   * it, only the platform-staff summary route does.
+   */
+  async clusterSandboxCount(): Promise<number> {
+    return (await this.driver.list()).length
+  }
+
+  /**
+   * Size of the template catalog CubeAPI serves, cluster-wide, with the READY
+   * subset that can actually back a create. No ownership filtering — this is the
+   * operator's count of the whole registry, not a tenant's visible slice.
+   */
+  async templateCatalogCount(): Promise<{ total: number; ready: number }> {
+    const items = await this.cubeApi.listTemplates()
+    const ready = items.filter((item) => item.status.toUpperCase() === 'READY').length
+    return { total: items.length, ready }
+  }
+
+  /**
+   * Ownership gate for every sandbox-scoped operation.
+   *
+   * A sandbox owned by somebody else reports 404, not 403: a distinguishable
+   * "exists but forbidden" answer would let one tenant enumerate another's
+   * sandbox ids.
+   */
+  private durableConfiguration(record: SandboxRecord): SandboxConfiguration {
+    const {
+      ownerSub, organizationId, projectId, template, createdAt,
+      timeoutSeconds, idleTimeoutSeconds, pausedTtlSeconds, pausedAt,
+      autoPause, autoResume, metadata, network,
+    } = record
+    return {
+      ownerSub, organizationId, projectId, template, createdAt,
+      ...(network === undefined ? {} : { network }),
+      ...(timeoutSeconds === undefined ? {} : { timeoutSeconds }),
+      ...(idleTimeoutSeconds === undefined ? {} : { idleTimeoutSeconds }),
+      ...(pausedTtlSeconds === undefined ? {} : { pausedTtlSeconds }),
+      ...(pausedAt === undefined ? {} : { pausedAt }),
+      ...(autoPause === undefined ? {} : { autoPause }),
+      ...(autoResume === undefined ? {} : { autoResume }),
+      ...(metadata === undefined ? {} : { metadata }),
+    }
+  }
+
+  /** Both the persisted platform row and trusted host attribution must agree.
+   * No foreign native guest becomes customer-owned merely by naming its ID.
+   */
+  private recoverRecord(info: DriverSandboxInfo, stored: SandboxExposureRecord): SandboxRecord | undefined {
+    const owner = info.metadata[OWNER_METADATA_KEY], subject = info.metadata[SUBJECT_METADATA_KEY]
+    if (!owner || !subject) return undefined
+    const configuration = stored.configuration ?? {
+      ownerSub: owner, organizationId: subject === owner ? null : subject,
+      projectId: info.metadata[PROJECT_METADATA_KEY] ?? null,
+      template: info.templateId, createdAt: info.startedAt,
+      ...(info.autoPause === undefined ? {} : { autoPause: info.autoPause }),
+      ...(info.autoResume === undefined ? {} : { autoResume: info.autoResume }),
+    }
+    if (configuration.ownerSub !== owner || (configuration.organizationId ?? owner) !== subject ||
+      (configuration.projectId ?? undefined) !== info.metadata[PROJECT_METADATA_KEY]) return undefined
+    const recoveredMeta = configuration.metadata ?? extractUserMetadata(info.metadata)
+    const record: SandboxRecord = {
+      ...configuration,
+      sandboxId: info.sandboxId,
+      exposure: stored.exposure,
+      state: info.state,
+      ...(recoveredMeta === undefined ? {} : { metadata: recoveredMeta }),
+      // A restart must never void previously delivered customer usage.
+      firstGuestContactAt: info.startedAt, lastGuestContactAt: new Date().toISOString(),
+      lastActivityAt: new Date().toISOString(),
+    }
+    // A different, already-running replica may not have seen this token at boot.
+    // Native ownership metadata has been verified above before re-arming the lane.
+    if (stored.trafficToken !== null) registerSandboxTrafficToken(info.sandboxId, stored.trafficToken)
+    this.sandboxes.set(info.sandboxId, record)
+    return record
+  }
+
+  private async recoverOne(sandboxId: string): Promise<SandboxRecord | undefined> {
+    const stored = await this.tokenStore.get(sandboxId)
+    if (!stored) return undefined
+    try { return this.recoverRecord(await this.driver.getInfo(sandboxId), stored) }
+    catch (error) { if (error instanceof AppError && error.statusCode === 404) return undefined; throw error }
+  }
+
+  /** Refresh durable attribution against this inventory, including later creates
+   * from another replica. Never adopt a native guest without a matching row.
+   */
+  private async recoverInventory(inventory: DriverSandboxInfo[]): Promise<void> {
+    const persisted = new Map((await this.tokenStore.all()).map((row) => [row.sandboxId, row]))
+    for (const info of inventory) {
+      const stored = persisted.get(info.sandboxId)
+      if (stored && !this.sandboxes.has(info.sandboxId)) this.recoverRecord(info, stored)
+    }
+  }
+
+  /** Restore once before admission/list so a restart cannot reset host/project quotas (single-flight). */
+  private async recoverSandboxes(): Promise<void> {
+    if (this.recoveryComplete) return
+    this.recoveryPromise ??= (async () => {
+      const persisted = new Map((await this.tokenStore.all()).map((row) => [row.sandboxId, row]))
+      if (persisted.size) for (const info of await this.driver.list()) {
+        const stored = persisted.get(info.sandboxId)
+        if (stored && !this.sandboxes.has(info.sandboxId)) this.recoverRecord(info, stored)
+      }
+      this.recoveryComplete = true
+    })().finally(() => {
+      this.recoveryPromise = undefined
+    })
+    await this.recoveryPromise
+  }
+
+  private async assertOwnedSandbox(user: AuthenticatedUser, sandboxId: string): Promise<SandboxRecord> {
+    const record = this.sandboxes.get(sandboxId) ?? await this.recoverOne(sandboxId)
+    if (!record || !(await this.projectResolver.canAccessResource(user, record))) {
+      throw sandboxNotFound(sandboxId)
+    }
+    return record
+  }
+
+  private async catalogRecords(reference?: string, user?: AuthenticatedUser): Promise<TemplateRecord[]> {
+    const records = reference !== undefined && user && this.templateStore.lookup
+      ? await this.templateStore.lookup(reference,user.organizationId?'org:'+user.organizationId:'user:'+user.sub)
+      : await this.templateStore.all()
+    // The configured default is the only implicit platform grant. Everything
+    // else requires explicit publication in the durable registry.
+    if (!records.some(r => r.templateId === this.defaultTemplate)) records.push({
+      templateId: this.defaultTemplate, source: 'platform', ownerSub: '',
+      organizationId: null, projectId: null, createdAt: '', image: '', buildId: '',
+      alias: null, published: true, name: 'Base',
+    })
+    if (this.internalTemplate && this.internalTemplate !== this.defaultTemplate && !records.some(r => r.templateId === this.internalTemplate)) records.push({
+      templateId: this.internalTemplate, source: 'platform', ownerSub: '', organizationId: null, projectId: null,
+      createdAt: '', image: '', buildId: '', alias: null, published: false, name: 'Velos Agent runtime',
+    })
+    return records
+  }
+
+  private async ownTemplate(user: AuthenticatedUser, reference: string): Promise<TemplateRecord> {
+    const records = await this.catalogRecords(reference,user)
+    const direct = records.find(r => r.templateId === reference)
+    const platform = records.find(r => r.source === 'platform' && r.published && r.alias === reference)
+    const privateAlias = records.find(r => r.source === 'user' && r.alias === reference &&
+      (user.organizationId ? r.organizationId === user.organizationId : r.organizationId === null && r.ownerSub === user.sub))
+    const record = direct ?? platform ?? privateAlias
+    if (!record || (record.source === 'platform' ? !record.published : !(await this.projectResolver.canAccessResource(user, record)))) {
+      throw notFound(`Template ${reference} was not found.`)
+    }
+    return record
+  }
+
+  private async assertOwnedTemplate(user: AuthenticatedUser, reference: string): Promise<TemplateRecord> {
+    const record = await this.ownTemplate(user, reference)
+    if (record.source !== 'user') throw notFound(`Template ${reference} was not built through this API, so it cannot be changed here.`)
+    return record
+  }
+
+  private async assertBootableTemplate(user: AuthenticatedUser, reference: string): Promise<string> {
+    if (this.templateKind(reference) === 'snapshot') {
+      await this.assertOwnedSnapshot(user, reference)
+      return reference
+    }
+    return (await this.ownTemplate(user, reference)).templateId
+  }
+
+  private async registerSnapshot(record: SnapshotRecord): Promise<void> {
+    try { await this.storageStore.insert('snapshot', record.snapshotId, record) }
+    catch (error) {
+      try { await this.cubeApi.deleteTemplate(record.snapshotId) }
+      catch (cleanupError) { this.log.error({ err: cleanupError, snapshotId: record.snapshotId }, 'unregistered snapshot cleanup requires reconciliation') }
+      throw error
+    }
+  }
+
+  private async registerVolume(record: VolumeRecord): Promise<void> {
+    try { await this.storageStore.insert('volume', record.volumeId, record) }
+    catch (error) {
+      try { await this.cubeApi.deleteVolume(record.volumeId) }
+      catch (cleanupError) { this.log.error({ err: cleanupError, volumeId: record.volumeId }, 'unregistered volume cleanup requires reconciliation') }
+      throw error
+    }
+  }
+
+  private async assertOwnedSnapshot(
+    user: AuthenticatedUser,
+    snapshotId: string,
+  ): Promise<SnapshotRecord> {
+    const record = await this.storageStore.get('snapshot', snapshotId)
+    if (!record || !(await this.projectResolver.canAccessResource(user, record))) {
+      throw notFound(`Snapshot ${snapshotId} was not found.`)
+    }
+    return record
+  }
+
+  /**
+   * Ownership gate for every volume-scoped operation.
+   *
+   * 404 rather than 403, for the same reason as sandboxes — but here it matters
+   * more. Volume names are chosen by the caller, so `data` or `models` is a
+   * plausible guess at another tenant's volume; a distinguishable "exists but
+   * forbidden" would confirm the guess.
+   */
+  private async assertOwnedVolume(user: AuthenticatedUser, volumeId: string): Promise<VolumeRecord> {
+    const record = await this.storageStore.get('volume', volumeId)
+    if (!record || !(await this.projectResolver.canAccessResource(user, record))) {
+      throw notFound(`Volume ${volumeId} was not found.`)
+    }
+    return record
+  }
+
+  private volumeToDto(record: VolumeRecord): Volume {
+    return {
+      volumeId: record.volumeId,
+      name: record.name,
+      createdAt: record.createdAt,
+      ...(record.driver === undefined ? {} : { driver: record.driver }),
+    }
+  }
+
+  /**
+   * @param record the caller's registry entry, when there is one. Only the
+   * lifecycle fields are read from it, and only where upstream said nothing —
+   * CubeAPI echoes no lifecycle on any read, so without this every sandbox would
+   * report an unknown disposition even the one this process just set.
+   */
+  private toDto(info: DriverSandboxInfo, record?: SandboxRecord): SandboxDto {
+    const dto: SandboxDto = {
+      sandboxId: info.sandboxId,
+      template: info.templateId,
+      state: info.state,
+      metadata: info.metadata,
+      startedAt: info.startedAt,
+    }
+    if (info.endAt) dto.endAt = info.endAt
+    if (record?.timeoutSeconds !== undefined) dto.timeoutSeconds = record.timeoutSeconds
+    if (info.envdVersion) dto.envdVersion = info.envdVersion
+    if (info.cpuCount !== undefined) dto.cpuCount = info.cpuCount
+    if (info.memoryMB !== undefined) dto.memoryMB = info.memoryMB
+    if (info.alias) dto.alias = info.alias
+    if (info.restartStatus !== undefined) dto.restartStatus = info.restartStatus
+    if (info.allowInternetAccess !== undefined) dto.allowInternetAccess = info.allowInternetAccess
+    // Upstream first, this process's record second: if a deployment ever does start
+    // reporting a lifecycle, what it says about a live MicroVM beats what we asked
+    // for at boot.
+    const autoPause = info.autoPause ?? record?.autoPause
+    const autoResume = info.autoResume ?? record?.autoResume
+    if (autoPause !== undefined) dto.autoPause = autoPause
+    if (autoResume !== undefined) dto.autoResume = autoResume
+    // Registry view only, same honesty rule as the lifecycle fields: absent means
+    // this process cannot tell (pre-restart, foreign). The authoritative answer is
+    // the durable store, which `GET /preview-urls` reads.
+    if (record?.exposure !== undefined) dto.exposure = record.exposure
+    if (record?.projectId != null) dto.projectId = record.projectId
+    if (info.domain) dto.domain = info.domain
+    if (info.volumeMounts && info.volumeMounts.length > 0) dto.volumeMounts = info.volumeMounts
+    return dto
+  }
+
+  /** Registry-backed view, used when a live read is unnecessary or impossible. */
+  private recordToDto(record: SandboxRecord, state: SandboxDto['state']): SandboxDto {
+    return {
+      sandboxId: record.sandboxId,
+      template: record.template,
+      state,
+      metadata: {},
+      startedAt: record.createdAt,
+      ...(record.timeoutSeconds === undefined ? {} : { timeoutSeconds: record.timeoutSeconds }),
+      ...(record.exposure === undefined ? {} : { exposure: record.exposure }),
+      ...(record.projectId == null ? {} : { projectId: record.projectId }),
+      ...(record.autoPause === undefined ? {} : { autoPause: record.autoPause }),
+      ...(record.autoResume === undefined ? {} : { autoResume: record.autoResume }),
+    }
+  }
+
+  /**
+   * The driver this service talks to, exposed for one purpose: a probe that has to
+   * exercise the *same* transport the request path uses. A canary that built its own
+   * client would prove something about the canary.
+   *
+   * Read-only, and named for that purpose rather than `driver`, so it does not read
+   * as an invitation for a route to reach around the service.
+   */
+  get probeDriver(): SandboxDriver {
+    return this.driver
+  }
+
+  async resolveBillingProject(user: AuthenticatedUser, requested?: string, resourceId?: string): Promise<string | null> {
+    return resourceId ? (await this.assertOwnedSandbox(user, resourceId)).projectId : this.projectResolver.resolveForCreate(user, requested)
+  }
+
+  private async assertProjectBudget(subject: string, projectId: string | null): Promise<void> {
+    if (projectId === null) return
+    const limits = await this.projectResolver.projectLimits(projectId)
+    if (limits) await this.billing.assertProjectSpend(subject, projectId, limits.monthlySpendCapMicros)
+  }
+
+  /**
+   * Verifies ownership and enforces the owning project's monthly spend cap
+   * before allowing billable guest execution, mutations, or deadline extensions.
+   */
+  private async assertOwnedSandboxBudget(user: AuthenticatedUser, sandboxId: string): Promise<SandboxRecord> {
+    const record = await this.assertOwnedSandbox(user, sandboxId)
+    await this.assertProjectBudget(record.organizationId ?? record.ownerSub, record.projectId)
+    return record
+  }
+
+  async createSandbox(user: AuthenticatedUser, body: CreateSandboxBody, internal = false, startClass: SandboxStartClass = 'free'): Promise<CreateSandboxResponse> {
+    if (!internal && !(hostedReleaseActor in user) && body.metadata) {
+      for (const key of Object.keys(body.metadata)) {
+        if (RESERVED_INTERNAL_METADATA_KEYS.has(key)) {
+          throw badRequest(`Metadata key "${key}" is reserved by the platform.`)
+        }
+      }
+    }
+    if (this.miningPoolBlockEnabled && ANTI_MINING_DENY_TARGETS.length > 0) {
+      body = { ...body, network: mergeAntiMiningDenyOut(body.network) }
+    }
+    const projectId = await this.projectResolver.resolveForCreate(user, body.projectId)
+    const volumeLocks = (body.volumeMounts ?? []).map(mount => `volume:${mount.name}`)
+    if (volumeLocks.length > 0) {
+      return this.withResourceLocks(
+        volumeLocks,
+        () => this.createSandboxAdmitted(user, body, internal, projectId, startClass),
+      )
+    }
+    // No global per-user/per-project lock around MicroVM boot: only the fast
+    // quota reservation step inside `createSandboxAdmitted` synchronizes slots,
+    // allowing 50-250+ parallel sandbox creates to boot concurrently.
+    return this.createSandboxAdmitted(user, body, internal, projectId, startClass)
+  }
+
+  private async bootSandbox(tier: SandboxStartClass, options: Parameters<SandboxDriver['create']>[0], memoryMib?: number,
+    hosted?: HostedSandboxStart): Promise<DriverSandboxInfo> {
+    const boot = async () => {
+      if (!hosted) return this.driver.create(options)
+      await hosted.beforeBoot?.()
+      const remainingMs = Math.floor((hosted.notAfter - Date.now()) / 1000) * 1000
+      if (remainingMs <= 0) throw conflict('The sandbox deadline has expired.')
+      return this.driver.create({ ...options, timeoutMs: Math.min(options.timeoutMs, remainingMs) })
+    }
+    if (!this.startAdmission) return boot()
+    if (memoryMib === undefined && this.templateKind(options.template) !== 'snapshot') {
+      const template = await this.getCachedTemplateDetail(options.template)
+      memoryMib = templateMemoryMib(template?.createRequest)
+    }
+    return this.startAdmission.start(tier, boot, { memoryMib, storageMib: hosted?.storageMib })
+  }
+
+  private async wakeSandbox(
+    sandboxId: string,
+    options: Parameters<CubeApiClient['resumeSandbox']>[1],
+    startClass: SandboxStartClass,
+  ): ReturnType<CubeApiClient['resumeSandbox']> {
+    const wake = () => this.cubeApi.resumeSandbox(sandboxId, options)
+    if (!this.startAdmission) return wake()
+    const info = await this.driver.getInfo(sandboxId)
+    // Use the existing resume-noop branch to renew a running guest without
+    // sending a native wake that could race with its automatic pause.
+    if (info.state === 'running') throw badRequest('The sandbox is already running.')
+    if (info.state === 'pausing') throw conflict('Wait for the sandbox to finish pausing.')
+    const memoryMib = info.memoryMB
+    if (info.state !== 'paused' || memoryMib === undefined || !Number.isFinite(memoryMib) || memoryMib <= 0) {
+      throw upstreamUnavailable('Sandbox memory requirements are temporarily unavailable. Retry shortly.', 5)
+    }
+    return this.startAdmission.start(startClass, wake, { memoryMib, resume: true })
+  }
+
+  /**
+   * Pi's guest image can return from native create just before CubeProxy/envd is
+   * ready to accept a PTY write. Prove the same input/output path the user will
+   * use before reporting a successful create, retrying only transient startup
+   * failures and keeping the whole gate bounded.
+   */
+  private async ensurePiAgentTerminalReady(sandboxId: string): Promise<void> {
+    // Pi's first envd/PTy route can lag the Cube create response while the
+    // sandbox proxy registers its per-sandbox route. Production testing saw the
+    // route recover after ~15 seconds, so leave a 30-second bounded window.
+    const deadline = Date.now() + 30_000
+    let attempt = 0
+    let lastError: unknown
+
+    while (Date.now() < deadline) {
+      let session: Awaited<ReturnType<SandboxDriver['openPty']>> | undefined
+      let timeout: NodeJS.Timeout | undefined
+      let resolveOutput!: () => void
+      let output = ''
+      let markerSeen = false
+      const outputReady = new Promise<void>((resolve) => { resolveOutput = resolve })
+
+      try {
+        const remaining = deadline - Date.now()
+        session = await this.driver.openPty(sandboxId, {
+          cols: 80,
+          rows: 24,
+          timeoutMs: Math.min(4_000, remaining),
+          cwd: '/workspace',
+          onData: (chunk) => {
+            output = (output + Buffer.from(chunk).toString('utf8')).slice(-1024)
+            if (!markerSeen && output.includes(PI_AGENT_PTY_READY_MARKER)) {
+              markerSeen = true
+              resolveOutput()
+            }
+          },
+        })
+        await session.sendInput(Buffer.from(PI_AGENT_PTY_PROBE, 'utf8'))
+
+        if (!markerSeen) {
+          const waitMs = Math.max(1, Math.min(2_000, deadline - Date.now()))
+          await Promise.race([
+            outputReady,
+            new Promise<void>((_resolve, reject) => {
+              timeout = setTimeout(() => reject(new AppError(504, 'sandbox_timeout', 'Pi Agent terminal readiness probe timed out.')), waitMs)
+            }),
+          ])
+        }
+        return
+      } catch (error) {
+        lastError = error
+        if (!retryableSandboxStartupError(error)) throw error
+      } finally {
+        if (timeout) clearTimeout(timeout)
+        if (session) {
+          await session.kill().catch(() => false)
+          session.dispose()
+        }
+      }
+
+      const remaining = deadline - Date.now()
+      if (remaining <= 0) break
+      this.log.warn({ sandboxId, attempt: attempt + 1, err: lastError }, 'Pi Agent terminal is still starting; retrying PTY probe')
+      await delay(Math.min(150 * 2 ** attempt, 750, remaining))
+      attempt += 1
+    }
+
+    throw new AppError(503, 'upstream_unavailable',
+      'Pi Agent started, but its terminal did not become ready. The incomplete sandbox was reclaimed; retry shortly.',
+      { cause: lastError, retryAfterSeconds: 5 })
+  }
+
+  private async createSandboxAdmitted(user: AuthenticatedUser, body: CreateSandboxBody, internal: boolean, projectId: string | null, startClass: SandboxStartClass): Promise<CreateSandboxResponse> {
+    await this.recoverSandboxes()
+
+    const subject = this.billing.subjectOf(user)
+    const exposure = body.exposure ?? 'restricted'
+    const autoPause = body.autoPause ?? this.defaultAutoPause
+    if (body.idleTimeoutSeconds !== undefined && autoPause === false) {
+      throw badRequest('idleTimeoutSeconds requires autoPause to be enabled.')
+    }
+    const isBuilder =
+      hostedReleaseActor in user &&
+      hostedBuildActor in user &&
+      exposure === 'restricted' &&
+      autoPause === false
+    const isReplacement =
+      hostedReleaseActor in user &&
+      !isBuilder &&
+      body.metadata?.corevelosHostedReplacement === 'true'
+    const tenantId = !isBuilder && projectId !== null && typeof body.metadata?.tenant_id === 'string' && body.metadata.tenant_id.length > 0
+      ? body.metadata.tenant_id
+      : null
+    const claimedTenantKey = tenantId !== null && projectId !== null ? this.tenantKey(subject, projectId, tenantId) : null
+
+    const reference = body.template ?? this.defaultTemplate
+    // Before anything else, and before the quota slot below: a template belonging
+    // to another tenant — or a snapshot of their disk — is reported absent rather
+    // than booted. See `assertBootableTemplate`.
+    let piAgentTemplate = false
+    let template: string
+    if (internal && reference === this.internalTemplate) {
+      template = reference
+    } else if (this.templateKind(reference) === 'snapshot') {
+      template = await this.assertBootableTemplate(user, reference)
+    } else {
+      const templateRecord = await this.ownTemplate(user, reference)
+      template = templateRecord.templateId
+      piAgentTemplate = templateRecord.source === 'platform' && templateRecord.alias === PI_AGENT_TEMPLATE_ALIAS
+    }
+    let requestedCpuMilli: number | undefined = body.cpu
+    let requestedMemoryMib: number | undefined = body.memory
+    if (this.templateKind(template) !== 'snapshot' && (this.billing.enforcesEntitlements || this.startAdmission)) {
+      const tplDetail = await this.getCachedTemplateDetail(template)
+      requestedCpuMilli = body.cpu ?? templateCpuMilli(tplDetail?.createRequest)
+      requestedMemoryMib = body.memory ?? templateMemoryMib(tplDetail?.createRequest)
+    }
+    const timeoutSeconds = body.timeoutSeconds ?? this.defaultSandboxTimeoutSeconds
+
+    // Mounts are resolved before claiming a quota slot so a mistyped volume name
+    // fails fast without touching slot counters.
+    const mounts = await this.resolveVolumeMounts(user, body.volumeMounts)
+
+    // Short critical section: ONLY check quotas/entitlements and atomically claim
+    // in-flight slots under `withAdmission`, then release immediately so the
+    // upstream MicroVM boot runs in true parallel across 50-250+ burst creates.
+    await this.withAdmission(user.sub, projectId, async () => {
+      if (this.usage(user.sub) >= this.maxSandboxesPerUser) {
+        throw quotaExceeded(
+          `You already hold ${this.maxSandboxesPerUser} sandboxes. Kill one before creating another.`,
+          { limit: this.maxSandboxesPerUser },
+          5,
+        )
+      }
+      await this.assertCreateEntitlements(subject, user, {
+        isBuilder,
+        isReplacement,
+        ...(requestedCpuMilli !== undefined ? { requestedCpuMilli } : {}),
+        ...(requestedMemoryMib !== undefined ? { requestedMemoryMib } : {}),
+      })
+      await this.assertProjectCapacity(subject, projectId, 'creating')
+      if (tenantId !== null && projectId !== null && this.tenantQuotas) {
+        await this.tenantQuotas.assertTenantCanStart(
+          subject,
+          projectId,
+          tenantId,
+          this.tenantRunningCount(subject, projectId, tenantId),
+          async () => {
+            await this.pauseTenantSandboxes(subject, projectId, tenantId)
+          },
+        )
+      }
+      this.pendingCreates.set(user.sub, (this.pendingCreates.get(user.sub) ?? 0) + 1)
+      if (!isBuilder) this.subjectPending.set(subject, (this.subjectPending.get(subject) ?? 0) + 1)
+      if (projectId !== null) this.projectPending.set(projectId, (this.projectPending.get(projectId) ?? 0) + 1)
+      if (claimedTenantKey !== null) this.tenantPending.set(claimedTenantKey, (this.tenantPending.get(claimedTenantKey) ?? 0) + 1)
+    })
+
+    const hosted = hostedReleaseActor in user && hostedSandboxStart in user ? user[hostedSandboxStart] as HostedSandboxStart : undefined
+    const hardMaxLifetime = await this.billing.hardMaxLifetimeSecondsFor?.(subject)
+    const effectiveStartClass: SandboxStartClass = startClass === 'paid'
+      ? 'paid'
+      : (await this.billing.startClassFor?.(subject)) ?? 'free'
+    let info: DriverSandboxInfo
+    let createdSandboxId: string | undefined
+    try {
+      info = await this.bootSandbox(effectiveStartClass, {
+        template,
+        ...(body.cpu === undefined ? {} : { cpu: body.cpu }),
+        ...(body.memory === undefined ? {} : { memory: body.memory }),
+        timeoutMs: timeoutSeconds * 1000,
+        // Stamp the owner and the billed subject upstream too, so an operator
+        // reading CubeAPI directly can attribute a MicroVM without this process's
+        // registry - and so a reconciler sweep after a restart can bill it. The
+        // project stamp is what lets that sweep re-attribute to the right project.
+        metadata: {
+          ...(body.metadata ?? {}),
+          ...this.billing.attributionMetadata(user, projectId ?? undefined),
+          ...(hardMaxLifetime !== null && hardMaxLifetime !== undefined
+            ? { [HARD_MAX_LIFETIME_METADATA_KEY]: String(hardMaxLifetime) }
+            : {}),
+        },
+        ...(body.envs === undefined ? {} : { envs: body.envs }),
+        ...(mounts.length === 0 ? {} : { volumeMounts: mounts }),
+        autoPause,
+        ...(body.backend === undefined ? {} : { backend: body.backend }),
+        ...(body.restartPolicy === undefined ? {} : { restartPolicy: body.restartPolicy }),
+        ...(body.restartBackoff === undefined ? {} : { restartBackoff: body.restartBackoff }),
+        ...(body.livenessProbe === undefined ? {} : { livenessProbe: body.livenessProbe }),
+        ...(body.autoPauseMemory === undefined ? {} : { autoPauseMemory: body.autoPauseMemory }),
+        ...(body.autoResume === undefined ? {} : { autoResume: body.autoResume }),
+        exposure,
+        ...(body.network === undefined || isEmptyPolicy(body.network) ? {} : { network: body.network }),
+      }, requestedMemoryMib, hosted)
+      createdSandboxId = info.sandboxId
+      if (piAgentTemplate) await this.ensurePiAgentTerminalReady(info.sandboxId)
+    } catch (error) {
+      if (createdSandboxId) {
+        try {
+          await this.driver.kill(createdSandboxId)
+          await hosted?.discarded?.(createdSandboxId)
+        } catch (cleanupError) {
+          this.log.error({ sandboxId: createdSandboxId, err: cleanupError }, 'failed to reclaim Pi Agent sandbox whose terminal did not become ready')
+        } finally {
+          this.driver.forget(createdSandboxId)
+        }
+      }
+      throw error
+    } finally {
+      const pending = (this.pendingCreates.get(user.sub) ?? 1) - 1
+      if (pending > 0) this.pendingCreates.set(user.sub, pending)
+      else this.pendingCreates.delete(user.sub)
+      if (!isBuilder) this.releaseSubjectPending(subject)
+      this.releaseProjectPending(projectId)
+      this.releaseTenantPending(claimedTenantKey)
+    }
+
+    const userMetadata = extractUserMetadata(body.metadata)
+    const effectivePausedTtlSeconds = body.pausedTtlSeconds ?? this.defaultPausedTtlSeconds
+    const record: SandboxRecord = {
+      sandboxId: info.sandboxId,
+      ownerSub: user.sub,
+      organizationId: user.organizationId ?? null,
+      projectId,
+      template: info.templateId || template,
+      createdAt: info.startedAt,
+      timeoutSeconds,
+      exposure,
+      autoPause,
+      state: info.state ?? 'running',
+      lastActivityAt: info.startedAt,
+      ...(body.idleTimeoutSeconds === undefined ? {} : { idleTimeoutSeconds: body.idleTimeoutSeconds }),
+      pausedTtlSeconds: effectivePausedTtlSeconds,
+      ...(userMetadata === undefined ? {} : { metadata: userMetadata }),
+      ...(isBuilder ? { isBuilder: true } : {}),
+      ...(body.network === undefined || isEmptyPolicy(body.network) ? {} : { network: { policy: toPolicyView(body.network), appliedAt: new Date().toISOString() } }),
+      ...(body.autoResume === undefined ? {} : { autoResume: body.autoResume }),
+    }
+    this.sandboxes.set(info.sandboxId, record)
+    if (record.idleTimeoutSeconds !== undefined) {
+      this.lastUpstreamIdleRefreshAt.set(info.sandboxId, Date.now())
+    }
+    const token = {
+      sandboxId: info.sandboxId,
+      exposure,
+      trafficToken: info.trafficAccessToken ?? null,
+      createdAt: Date.now(),
+      configuration: this.durableConfiguration(record),
+    }
+    const usage = {
+      subjectId: subject,
+      sandboxId: info.sandboxId,
+      allocation: this.billing.allocationOf(info),
+      attributes: {
+        template: record.template,
+        source: 'create',
+        ...(userMetadata === undefined ? {} : { metadata: JSON.stringify(userMetadata) }),
+        ...(userMetadata?.run_id ? { run_id: userMetadata.run_id } : {}),
+        ...(userMetadata?.tenant_id ? { tenant_id: userMetadata.tenant_id } : {}),
+      },
+      openedByKeyId: this.billing.credentialKeyOf(user),
+      projectId: projectId ?? undefined,
+    }
+    await this.tokenStore.upsert(token)
+    await this.billing.recorder.sandboxStarted(usage)
+    await this.events.publish({
+      type: 'sandbox.created', subjectId: subject,
+      ...(projectId == null ? {} : { projectId }),
+      sandboxId: info.sandboxId, extra: { template: record.template },
+    })
+    this.audit.record(user, {
+      action: 'sandbox.create', resourceType: 'sandbox', resourceId: info.sandboxId,
+      details: { template: record.template, exposure },
+    })
+    this.log.info(
+      { sandboxId: info.sandboxId, template, ownerSub: user.sub, timeoutSeconds },
+      'sandbox created',
+    )
+
+    // Native creation programs the requested policy before starting guest CPUs.
+
+    // With the record, so the 201 reports the lifecycle it was just asked for.
+    // Upstream echoes none, and a create that answered `autoPause: undefined` to a
+    // caller who set `autoPause: true` would read as "ignored".
+    const dto: CreateSandboxResponse = this.toDto(info, record)
+    // The token rides the create response exactly once — the same single-delivery
+    // design upstream itself uses, and the reason the store above matters.
+    if (info.trafficAccessToken !== undefined) dto.trafficAccessToken = info.trafficAccessToken
+    return dto
+  }
+
+  /**
+   * Copy a running sandbox into a new one.
+   *
+   * Two upstream calls with the service holding the pieces together, because
+   * CubeAPI has no fork: a dirty-page snapshot of the parent, then a create whose
+   * `templateID` is that snapshot's id. What comes out is a **full VM restore** —
+   * measured against a real host, the child had the parent's tmpfs contents, the
+   * parent's background `sleep` still running under the same pid, and an uptime that
+   * continued from the parent's rather than starting at zero.
+   *
+   * The parent is left running and answering commands; the snapshot does not pause
+   * it. The snapshot itself is not a temporary and is **not** cleaned up here: it is
+   * the child's copy-on-write base, and upstream refuses to delete it while the
+   * child holds a runtime ref, so it is reported back for the caller to remove once
+   * the child is gone. The one case it *is* deleted is a create that fails, where
+   * nothing references it and leaving it behind would be storage the caller never
+   * asked for.
+   */
+  async forkSandbox(
+    user: AuthenticatedUser,
+    sandboxId: string,
+    body: ForkSandboxBody,
+    startClass: SandboxStartClass = 'free',
+  ): Promise<ForkSandboxResponse> {
+    const parent = await this.assertOwnedSandbox(user, sandboxId)
+    return this.withAdmission(user.sub, parent.projectId, () => this.forkSandboxAdmitted(user, sandboxId, body, startClass))
+  }
+
+  private async forkSandboxAdmitted(user: AuthenticatedUser, sandboxId: string, body: ForkSandboxBody, startClass: SandboxStartClass): Promise<ForkSandboxResponse> {
+    const parent = await this.assertOwnedSandbox(user, sandboxId)
+    if (this.usage(user.sub) >= this.maxSandboxesPerUser) {
+      throw quotaExceeded(
+        `You already hold ${this.maxSandboxesPerUser} sandboxes. Kill one before forking another.`,
+        { limit: this.maxSandboxesPerUser },
+      )
+    }
+
+    const subject = this.billing.subjectOf(user)
+    await this.assertCreateEntitlements(subject, user)
+
+    // The child inherits the parent's project, so the parent's project ceilings
+    // bound the fork too — checked here, before the snapshot below is taken and
+    // billed, so an over-cap fork costs nothing.
+    await this.assertProjectCapacity(subject, parent.projectId, 'forking')
+    const forkUserMetadata = extractUserMetadata(body.metadata ?? parent.metadata)
+    const forkTenantId = parent.projectId !== null ? forkUserMetadata?.tenant_id : undefined
+    if (forkTenantId && parent.projectId !== null && this.tenantQuotas) {
+      await this.tenantQuotas.assertTenantCanStart(
+        subject,
+        parent.projectId,
+        forkTenantId,
+        this.tenantRunningCount(subject, parent.projectId, forkTenantId),
+        async () => {
+          await this.pauseTenantSandboxes(subject, parent.projectId!, forkTenantId)
+        },
+      )
+    }
+    // Tier-plan concurrency, layered on; runtime is the parent's, not re-checked here.
+
+    // Both preconditions are read before anything is written, because both are
+    // knowable and neither produces a usable upstream error: a paused parent comes
+    // back as a 500 quoting a CubeMaster error code, and a volume would come back
+    // as a fork that silently shares or silently loses one.
+    const parentInfo = await this.driver.getInfo(sandboxId)
+    if (parentInfo.metadata.corevelosHostedRelease) throw conflict('Managed release runtimes cannot be forked.')
+    if (parentInfo.state !== 'running') {
+      throw new AppError(
+        409,
+        'conflict',
+        `Sandbox ${sandboxId} is ${parentInfo.state}. A fork captures a running MicroVM's memory, so resume it first.`,
+      )
+    }
+    if ((parentInfo.volumeMounts ?? []).length > 0) {
+      // The child inherits the parent's mount table along with its memory, so there
+      // is no third option here: sharing the volume would put two independent
+      // kernels on one non-cluster filesystem, and dropping the mount would hand the
+      // child a mount point pointing at nothing it can reach.
+      throw new AppError(
+        409,
+        'conflict',
+        `Sandbox ${sandboxId} has volumes attached, and a fork cannot carry them: the child would inherit the same mounts, which means either two MicroVMs writing one filesystem or a mount point with nothing behind it. Fork a sandbox without volumes, or create a new one with the same mounts.`,
+      )
+    }
+
+    const inheritedPolicy = parent.network?.policy
+    if (body.network === undefined && inheritedPolicy?.rules?.some(rule => rule.action.inject?.length)) {
+      throw conflict('Forking a sandbox with injected credentials requires an explicit network policy containing fresh credentials.')
+    }
+    const inheritedNetwork: SandboxNetworkPolicy = body.network ?? inheritedPolicy as SandboxNetworkPolicy | undefined ?? { allowInternetAccess: false, allowOut: [], denyOut: ['0.0.0.0/0'], rules: [] }
+    const forkNetwork = this.miningPoolBlockEnabled && ANTI_MINING_DENY_TARGETS.length > 0 ? mergeAntiMiningDenyOut(inheritedNetwork) : inheritedNetwork
+    const timeoutSeconds = body.timeoutSeconds
+    const snapshotName = body.snapshotName ?? `fork-${sandboxId.slice(0, 8)}-${Date.now()}`
+    const snapshot = await this.cubeApi.createSnapshot(sandboxId, { name: snapshotName, ...(body.snapshotMode === undefined ? {} : { mode: body.snapshotMode }) })
+    const createdAt = new Date().toISOString()
+    await this.registerSnapshot({
+      snapshotId: snapshot.snapshotID,
+      ownerSub: user.sub,
+      organizationId: parent.organizationId,
+      projectId: parent.projectId,
+      sandboxId,
+      createdAt,
+    })
+    // The fork's snapshot is billed like any other: it is the child's
+    // copy-on-write base, it outlives this call, and it occupies real storage until
+    // someone removes it. If the create below fails the snapshot is deleted and the
+    // interval is closed with it, so a failed fork costs nothing.
+    await this.billing.recorder.snapshotCreated({
+      subjectId: subject,
+      resourceId: snapshot.snapshotID,
+      attributes: { sandboxId, source: 'fork' },
+      at: createdAt,
+      openedByKeyId: this.billing.credentialKeyOf(user),
+      projectId: parent.projectId ?? undefined,
+    })
+
+    // Labels upstream added itself are dropped: `cube.*` keys are CubeMaster's own
+    // annotations, re-derived for the child on every read, and copying them would
+    // both be noise and count against the metadata bound.
+    const inherited = Object.fromEntries(
+      Object.entries(parentInfo.metadata ?? {}).filter(([key]) => !key.startsWith('cube.')),
+    )
+
+    // Exposure is inherited, and read from the durable store rather than the
+    // in-memory record: the record dies with a restart, and a fork whose parent
+    // was restricted quietly coming up public is the one downgrade this feature
+    // exists to prevent. No row means pre-feature or foreign — public by
+    // construction, since upstream's own default is public.
+    const parentExposure = (await this.tokenStore.get(sandboxId))?.exposure ?? 'public'
+
+    this.pendingCreates.set(user.sub, (this.pendingCreates.get(user.sub) ?? 0) + 1)
+    if (parent.projectId !== null) {
+      this.projectPending.set(parent.projectId, (this.projectPending.get(parent.projectId) ?? 0) + 1)
+    }
+    const hardMaxLifetime = await this.billing.hardMaxLifetimeSecondsFor?.(subject)
+    let info: DriverSandboxInfo
+    try {
+      info = await this.bootSandbox(startClass, {
+        template: snapshot.snapshotID,
+        timeoutMs: timeoutSeconds * 1000,
+        metadata: {
+          ...(body.metadata ?? inherited),
+          ...this.billing.attributionMetadata(user, parent.projectId ?? undefined),
+          ...(hardMaxLifetime !== null && hardMaxLifetime !== undefined
+            ? { [HARD_MAX_LIFETIME_METADATA_KEY]: String(hardMaxLifetime) }
+            : {}),
+        },
+        // Inherited only where this process actually knows the parent's disposition.
+        // Upstream reports none, so an unknown one is left to the deployment default
+        // rather than asserted as `kill`.
+        ...(parent.autoPause === undefined ? {} : { autoPause: parent.autoPause }),
+        ...(parent.autoResume === undefined ? {} : { autoResume: parent.autoResume }),
+        exposure: parentExposure,
+        network: forkNetwork,
+      }, parentInfo.memoryMB)
+    } catch (error) {
+      // Nothing references the snapshot yet, so this is the one moment it can be
+      // removed. Best effort: the fork has already failed and the caller should hear
+      // why, not about the cleanup.
+      try {
+        await this.cubeApi.deleteTemplate(snapshot.snapshotID)
+        await this.storageStore.delete('snapshot', snapshot.snapshotID)
+        await this.billing.recorder.snapshotDeleted({ resourceId: snapshot.snapshotID })
+      } catch (cleanupError) {
+        this.log.warn(
+          { sandboxId, snapshotId: snapshot.snapshotID, err: cleanupError },
+          'fork failed and its snapshot could not be removed',
+        )
+      }
+      throw error
+    } finally {
+      const pending = (this.pendingCreates.get(user.sub) ?? 1) - 1
+      if (pending > 0) this.pendingCreates.set(user.sub, pending)
+      else this.pendingCreates.delete(user.sub)
+      this.releaseProjectPending(parent.projectId)
+    }
+
+    const record: SandboxRecord = {
+      sandboxId: info.sandboxId,
+      ownerSub: user.sub,
+      organizationId: user.organizationId ?? null,
+      projectId: parent.projectId,
+      template: info.templateId || snapshot.snapshotID,
+      createdAt: info.startedAt,
+      timeoutSeconds,
+      exposure: parentExposure,
+      state: info.state ?? 'running',
+      lastActivityAt: info.startedAt,
+      ...(parent.idleTimeoutSeconds === undefined ? {} : { idleTimeoutSeconds: parent.idleTimeoutSeconds }),
+      ...(parent.pausedTtlSeconds === undefined ? {} : { pausedTtlSeconds: parent.pausedTtlSeconds }),
+      ...(forkUserMetadata === undefined ? {} : { metadata: forkUserMetadata }),
+      network: { policy: toPolicyView(forkNetwork), appliedAt: new Date().toISOString() },
+      ...(parent.autoPause === undefined ? {} : { autoPause: parent.autoPause }),
+      ...(parent.autoResume === undefined ? {} : { autoResume: parent.autoResume }),
+    }
+    this.sandboxes.set(info.sandboxId, record)
+    // The child's own token is a different secret from the parent's, and arrives
+    // here exactly once — same store-or-lose-it rule as a create.
+    await this.tokenStore.upsert({
+      sandboxId: info.sandboxId,
+      exposure: parentExposure,
+      trafficToken: info.trafficAccessToken ?? null,
+      createdAt: Date.now(),
+      configuration: this.durableConfiguration(record),
+    })
+    await this.billing.recorder.sandboxStarted({
+      subjectId: subject,
+      sandboxId: info.sandboxId,
+      allocation: this.billing.allocationOf(info),
+      attributes: {
+        template: record.template,
+        source: 'fork',
+        parentSandboxId: sandboxId,
+        ...(forkUserMetadata?.run_id ? { run_id: forkUserMetadata.run_id } : {}),
+        ...(forkUserMetadata?.tenant_id ? { tenant_id: forkUserMetadata.tenant_id } : {}),
+      },
+      openedByKeyId: this.billing.credentialKeyOf(user),
+      projectId: parent.projectId ?? undefined,
+    })
+    this.log.info(
+      {
+        sandboxId: info.sandboxId,
+        parentSandboxId: sandboxId,
+        snapshotId: snapshot.snapshotID,
+        ownerSub: user.sub,
+        timeoutSeconds,
+      },
+      'sandbox forked',
+    )
+    // A fork is a create; the event says so, with the parent for attribution.
+    await this.events.publish({
+      type: 'sandbox.created',
+      subjectId: subject,
+      ...(record.projectId === null ? {} : { projectId: record.projectId }),
+      sandboxId: info.sandboxId,
+      extra: { template: record.template, forkedFrom: sandboxId },
+    })
+    // The audit row is its own action: an operator asking "who copied this
+    // machine" wants the fork, not a create whose details happen to name a parent.
+    this.audit.record(user, {
+      action: 'sandbox.fork',
+      resourceType: 'sandbox',
+      resourceId: info.sandboxId,
+      details: { parentSandboxId: sandboxId, snapshotId: snapshot.snapshotID },
+    })
+
+    return {
+      ...this.toDto(info, record),
+      ...(info.trafficAccessToken === undefined
+        ? {}
+        : { trafficAccessToken: info.trafficAccessToken }),
+      forkedFrom: {
+        sandboxId,
+        snapshotId: snapshot.snapshotID,
+        ...(snapshot.names === undefined ? {} : { snapshotNames: snapshot.names }),
+        createdAt,
+      },
+    }
+  }
+
+  /**
+   * Install a policy upstream and remember its redacted form.
+   *
+   * The credential values are collected before the call and handed to the client
+   * purely so it can scrub them out of an error body: CubeMaster's 400s can quote
+   * the request that caused them, and `httpError` copies that text into a message
+   * the caller reads and the logger writes.
+   */
+  private async applyNetworkPolicy(
+    record: SandboxRecord,
+    policy: SandboxNetworkPolicy,
+  ): Promise<AppliedNetworkPolicy> {
+    if (this.miningPoolBlockEnabled && ANTI_MINING_DENY_TARGETS.length > 0) policy = mergeAntiMiningDenyOut(policy)
+    // Cube can change the dataplane before synchronizing its L7 proxy. A failed
+    // replacement therefore cannot leave the previous cached policy "known".
+    delete record.network
+    await this.tokenStore.setConfiguration(record.sandboxId, this.durableConfiguration(record))
+    try {
+      await this.cubeApi.updateSandboxNetwork(
+        record.sandboxId,
+        toUpstreamNetworkRequest(policy),
+        collectPolicySecrets(policy),
+      )
+    } catch (error) {
+      if (error instanceof AppError && error.statusCode >= 500) {
+        throw new AppError(503, 'network_policy_unconfirmed', 'The network policy dependency could not confirm the update; applied state is unknown.', { cause: error })
+      }
+      throw error
+    }
+    const applied: AppliedNetworkPolicy = {
+      policy: toPolicyView(policy),
+      appliedAt: new Date().toISOString(),
+    }
+    record.network = applied
+    await this.tokenStore.setConfiguration(record.sandboxId, this.durableConfiguration(record))
+    this.log.info(
+      {
+        sandboxId: record.sandboxId,
+        ownerSub: record.ownerSub,
+        ruleCount: policy.rules?.length ?? 0,
+        // Which headers a credential is injected into, never the credential. A
+        // header name is the part an operator needs to debug a 401 from a
+        // third-party API.
+        injectedHeaders: (policy.rules ?? []).flatMap((rule) =>
+          (rule.action.inject ?? []).map((entry) => entry.header),
+        ),
+        allowInternetAccess: policy.allowInternetAccess,
+      },
+      'egress policy applied',
+    )
+    return applied
+  }
+
+  /**
+   * Replace a sandbox's egress policy, returning the redacted result.
+   *
+   * Full replacement: anything the body leaves out is cleared upstream. That is
+   * CubeAPI's semantics, and it is reflected rather than softened — a merge would
+   * mean this process's cache, which survives neither a restart nor a second
+   * control-plane instance, silently decided what a policy contains.
+   */
+  async updateNetwork(
+    user: AuthenticatedUser,
+    sandboxId: string,
+    policy: SandboxNetworkPolicy,
+  ): Promise<SandboxNetworkState> {
+    const record = await this.assertOwnedSandbox(user, sandboxId)
+    const applied = await this.applyNetworkPolicy(record, policy)
+    // Replacing the egress policy is a security-boundary change — an operator
+    // asking "who opened this machine to the internet" is asking the audit
+    // log. Rule counts and the default, never rule bodies: a credential can
+    // hide in those, and this row is the most-copied file in the deployment.
+    this.audit.record(user, {
+      action: 'sandbox.network_policy',
+      resourceType: 'sandbox',
+      resourceId: sandboxId,
+      details: {
+        ruleCount: policy.rules?.length ?? 0,
+        allowInternetAccess: policy.allowInternetAccess,
+      },
+    })
+    return {
+      sandboxId,
+      known: true,
+      appliedAt: applied.appliedAt,
+      policy: applied.policy,
+    }
+  }
+
+  /**
+   * What this process can say about a sandbox's egress policy.
+   *
+   * CubeAPI exposes no read route — `PUT` is the only method on
+   * `/sandboxes/{id}/network`, and no sandbox response carries the policy — so
+   * this is a cache, and it says so. `known: false` also covers an unconfirmed
+   * replacement; it does not mean "the sandbox is unrestricted":
+   * a policy set before a restart, or by another instance, is still in force
+   * upstream and invisible here.
+   */
+  async getNetwork(user: AuthenticatedUser, sandboxId: string): Promise<SandboxNetworkState> {
+    const record = await this.assertOwnedSandbox(user, sandboxId)
+    if (!record.network) return { sandboxId, known: false }
+    return {
+      sandboxId,
+      known: true,
+      appliedAt: record.network.appliedAt,
+      policy: record.network.policy,
+    }
+  }
+
+  // ── Volumes ─────────────────────────────────────────────────────────────
+
+  /**
+   * Turn requested mounts into driver mounts, refusing anything not the caller's.
+   *
+   * Registry-only on purpose: the check must be against who owns the volume, and
+   * CubeAPI cannot answer that — its list has no owner field, so an upstream
+   * existence check would happily confirm another tenant's volume.
+   */
+  get catalogStorageAvailable() {
+    return this.defaultVolumeDriver === 'juicefs' && this.catalogVolumeService !== undefined
+  }
+
+  async withCatalogVolume<T>(user: AuthenticatedUser, volumeId: string, projectId: string,
+    operation: (assertUnmounted: () => Promise<void>) => Promise<T>): Promise<T> {
+    return this.withResourceLocks([`volume:${volumeId}`], async () => {
+      const volume = await this.assertOwnedVolume(user, volumeId)
+      if (volume.projectId !== projectId) throw notFound('Volume was not found in the selected project.')
+      if (volume.driver !== 'juicefs') throw conflict('Catalog apps require a JuiceFS volume.')
+      await this.cubeApi.getVolume(volumeId)
+      return operation(() => this.assertCatalogVolumeUnmounted(volumeId))
+    })
+  }
+
+  private async assertCatalogVolumeUnmounted(volumeId: string) {
+    if ((await this.driver.list()).some(info => info.volumeMounts?.some(mount => mount.name === volumeId))) {
+      throw conflict('The app volume is still mounted by another machine. Wait for that machine to stop.')
+    }
+  }
+
+  private async resolveVolumeMounts(
+    user: AuthenticatedUser,
+    requested: VolumeMountInput[] | undefined,
+  ): Promise<{ name: string; path: string; readOnly?: boolean }[]> {
+    if (!requested || requested.length === 0) return []
+    return Promise.all(
+      requested.map(async (mount) => {
+        await this.assertOwnedVolume(user, mount.name)
+        const catalogService = await this.catalogVolumeService?.(mount.name)
+        const catalogActor = hostedReleaseActor in user && hostedCatalogVolume in user ? user[hostedCatalogVolume] : undefined
+        if (catalogService !== catalogActor) throw conflict('This volume is reserved for a catalog app.')
+        if (catalogService) await this.assertCatalogVolumeUnmounted(mount.name)
+        return {
+          name: mount.name,
+          path: mount.path,
+          ...(mount.readOnly === undefined ? {} : { readOnly: mount.readOnly }),
+        }
+      }),
+    )
+  }
+
+  /**
+   * The caller's volumes.
+   *
+   * Intersected with upstream rather than served from the registry alone, so a
+   * volume an operator removed behind this service's back stops being listed.
+   * Registry order is preserved — upstream returns creation order, but that is
+   * not documented, and a list whose order depends on an undocumented upstream
+   * detail is a list the console cannot render stably.
+   */
+  async listVolumes(user: AuthenticatedUser): Promise<ListVolumesResponse> {
+    const accessible = await this.projectResolver.filterAccessible(user, await this.storageStore.all('volume'))
+    if (accessible.length === 0) return { volumes: [] }
+
+    const upstream = await this.cubeApi.listVolumes()
+    const live = new Set(upstream.map((volume) => volume.volumeID))
+    return { volumes: accessible.filter((r) => live.has(r.volumeId)).map((r) => this.volumeToDto(r)) }
+  }
+
+  /**
+   * Provision a volume for the caller.
+   *
+   * Registered *after* the upstream call succeeds, so a failed create leaves no
+   * entry claiming a volume that does not exist. The reverse order would be worse
+   * in a specific way: a later create of the same name would 409 upstream while
+   * this service insisted the caller already owned it.
+   */
+  async createVolume(user: AuthenticatedUser, body: CreateVolumeBody): Promise<VolumeDetail> {
+    // Reserve generated names too. Lifecycle mutations and boots using a volume
+    // must not cross each other's ownership checks or compensation paths.
+    const name = body.name ?? randomUUID()
+    const driver = body.driver ?? this.defaultVolumeDriver
+    if (this.allowedVolumeDrivers && (driver === undefined || !this.allowedVolumeDrivers.has(driver))) {
+      throw new AppError(400, 'validation_failed', 'The requested volume driver is not enabled for new volumes.')
+    }
+    return this.withResourceLocks([`volume:${name}`], () => this.createVolumeAdmitted(user,
+      { ...body, name, ...(driver === undefined ? {} : { driver }) }))
+  }
+
+  private async createVolumeAdmitted(user: AuthenticatedUser, body: CreateVolumeBody): Promise<VolumeDetail> {
+    const subject = this.billing.subjectOf(user)
+    if (this.billing.assertCanCreateVolume) await this.billing.assertCanCreateVolume(subject)
+    else await this.billing.assertCanAccrue(subject)
+    // Resolved before the upstream create for the same reason a sandbox's is: an
+    // inaccessible or archived project must refuse the volume, not leave one
+    // provisioned and billing against a project the caller cannot reach.
+    const projectId = await this.projectResolver.resolveForCreate(user, body.projectId)
+    await this.assertProjectBudget(subject, projectId)
+    // An operator may have removed the native object while its durable owner
+    // still exists. Reusing that ID would provision storage under another
+    // tenant's old claim. Its owner must reconcile/delete the claim first.
+    if (body.name !== undefined && await this.storageStore.get('volume', body.name)) {
+      throw conflict('This volume name is already registered. Delete the existing volume before reusing its name.')
+    }
+    const created = await this.cubeApi.createVolume({
+      ...(body.name === undefined ? {} : { name: body.name }),
+      ...(body.driver === undefined ? {} : { driver: body.driver }),
+      ...(body.privateData === undefined ? {} : { private_data: body.privateData }),
+    })
+    const record: VolumeRecord = {
+      volumeId: created.volumeID,
+      name: created.name,
+      ownerSub: user.sub,
+      organizationId: user.organizationId ?? null,
+      projectId,
+      createdAt: new Date().toISOString(),
+      ...(body.driver === undefined ? {} : { driver: body.driver }),
+    }
+    await this.registerVolume(record)
+    // Volumes carry no size upstream at all, so this is an operator declaration
+    // too. A volume is the one resource that bills while nothing is running, which
+    // is exactly why it must be metered from creation rather than from first mount.
+    await this.billing.recorder.volumeCreated({
+      subjectId: subject,
+      resourceId: record.volumeId,
+      attributes: { name: record.name, ...(body.driver === undefined ? {} : { driver: body.driver }) },
+      at: record.createdAt,
+      openedByKeyId: this.billing.credentialKeyOf(user),
+      projectId: projectId ?? undefined,
+    })
+    this.log.info(
+      { volumeId: record.volumeId, ownerSub: user.sub, driver: body.driver },
+      'volume created',
+    )
+    return {
+      ...this.volumeToDto(record),
+      // The token is read here and goes no further. See `VolumeDetailSchema`.
+      hasToken: typeof created.token === 'string' && created.token.length > 0,
+      mountedBy: [],
+    }
+  }
+
+  /**
+   * One volume of the caller's, with the sandboxes currently holding it.
+   *
+   * `mountedBy` is what makes a `409` on delete explicable — upstream says only
+   * how *many* nodes hold the volume, which is not something a caller can act on.
+   * Only holders the caller can access are returned. Project collaborators and
+   * paused sandboxes count too; inaccessible holders remain private.
+   */
+  async getVolume(user: AuthenticatedUser, volumeId: string): Promise<VolumeDetail> {
+    const record = await this.assertOwnedVolume(user, volumeId)
+    const upstream = await this.cubeApi.getVolume(volumeId)
+    const holders = (await this.driver.list()).filter(
+      info => (info.volumeMounts ?? []).some(mount => mount.name === volumeId),
+    )
+    await this.recoverInventory(holders)
+    const accessible = await this.projectResolver.filterAccessible(user, holders.flatMap(info => {
+      const holder = this.sandboxes.get(info.sandboxId)
+      return holder ? [holder] : []
+    }))
+    const mountedBy = [...new Set(accessible.map(holder => holder.sandboxId))]
+    return {
+      ...this.volumeToDto(record),
+      hasToken: typeof upstream.token === 'string' && upstream.token.length > 0,
+      mountedBy,
+    }
+  }
+
+  /**
+   * Release a volume and everything on it.
+   *
+   * Upstream refuses while a live sandbox holds the volume — `in use by N
+   * node(s)` — which arrives as a `conflict`. That is left as it is rather than
+   * killing the holders first: the sandboxes may be doing work, and deleting a
+   * volume is not licence to destroy them.
+   *
+   * The registry entry is dropped only after upstream confirms, so a `409` leaves
+   * the volume owned and re-deletable.
+   */
+  async deleteVolume(user: AuthenticatedUser, volumeId: string): Promise<DeleteVolumeResponse> {
+    return this.withResourceLocks([`volume:${volumeId}`], () => this.deleteVolumeAdmitted(user, volumeId))
+  }
+
+  private async deleteVolumeAdmitted(user: AuthenticatedUser, volumeId: string): Promise<DeleteVolumeResponse> {
+    await this.assertOwnedVolume(user, volumeId)
+    if (await this.catalogVolumeService?.(volumeId)) throw conflict('Delete the catalog app before deleting its volume.')
+    // Cube v0.7.3 releases a paused guest's node attachment and permits native
+    // deletion even though the guest still declares the volume. Resume would
+    // then reference destroyed data. Check the complete inventory, including
+    // paused/pausing and inaccessible holders; never filter this safety gate by
+    // the caller's scope. Inventory failure must leave storage intact.
+    if ((await this.driver.list()).some(info => info.volumeMounts?.some(mount => mount.name === volumeId))) {
+      throw conflict('This volume is in use by a sandbox, including paused sandboxes. Delete its holders before deleting the volume.')
+    }
+    try { await this.cubeApi.deleteVolume(volumeId) } catch (error) {
+      if (!(error instanceof AppError && error.statusCode === 404)) throw error
+    }
+    await this.storageStore.delete('volume', volumeId)
+    await this.billing.recorder.volumeDeleted({ resourceId: volumeId })
+    this.log.info({ volumeId, ownerSub: user.sub }, 'volume deleted')
+    return { status: 'deleted', volumeId }
+  }
+
+  /**
+   * Lists the sandboxes the caller can see. The upstream list is authoritative
+   * for state, but it spans every tenant, so it is intersected with the set of
+   * registry records the caller may access — their own, plus every sandbox in a
+   * project they share (org owner/admin see all their org's projects). An
+   * optional `projectId` narrows the result to one project the caller can reach.
+   */
+  async listSandboxes(
+    user: AuthenticatedUser,
+    query: ListSandboxesQuery,
+  ): Promise<ListSandboxesResponse> {
+    const upstream = await this.driver.list()
+    // Other API replicas may have created resources since this process booted.
+    await this.recoverInventory(upstream)
+    this.recoveryComplete = true
+    const accessible = new Map(
+      (await this.projectResolver.filterAccessible(user, [...this.sandboxes.values()])).map(
+        (r) => [r.sandboxId, r] as const,
+      ),
+    )
+    // Counts use the same live inventory as the rows, but a different scope:
+    // a project member can see colleagues' rows without those becoming "mine".
+    // Org managers get an aggregate, never another person's personal workspace.
+    const activity: SandboxActivity = {
+      workspace: user.keyProjectId !== undefined
+        ? { kind: 'project', id: user.keyProjectId }
+        : { kind: user.organizationId === undefined ? 'personal' : 'organization', id: user.organizationId ?? user.sub },
+      observedAt: new Date().toISOString(),
+      mine: { running: 0, paused: 0, pausing: 0 },
+      ...(user.organizationId !== undefined && !user.viaApiKey && (user.role === 'owner' || user.role === 'admin')
+        ? { organization: { running: 0, paused: 0, pausing: 0 } }
+        : {}),
+    }
+    const counted = new Set<string>()
+    for (const info of upstream) {
+      if (counted.has(info.sandboxId)) continue
+      counted.add(info.sandboxId)
+      const record = this.sandboxes.get(info.sandboxId)
+      if (record === undefined) continue
+      record.state = info.state
+      if (user.keyProjectId !== undefined && record.projectId !== user.keyProjectId) continue
+      if ((record.organizationId ?? undefined) !== user.organizationId) continue
+      const state: keyof SandboxActivityCounts = info.state
+      if (record.ownerSub === user.sub) activity.mine[state] = (activity.mine[state] ?? 0) + 1
+      if (activity.organization !== undefined) activity.organization[state] = (activity.organization[state] ?? 0) + 1
+    }
+
+    const seen = new Set<string>()
+    const matched: SandboxDto[] = []
+    for (const info of upstream) {
+      const record = accessible.get(info.sandboxId)
+      if (record === undefined) continue
+      seen.add(info.sandboxId)
+      if (query.projectId !== undefined && record.projectId !== query.projectId) continue
+      const dto = this.toDto(info, record)
+      if (query.state !== undefined && dto.state !== query.state) continue
+      if (!matchesMetadata(dto.metadata, query.metadata)) continue
+      matched.push(dto)
+    }
+
+    // A tracked sandbox missing upstream has been reclaimed behind our back;
+    // drop it so the quota does not leak. Scoped to the caller's own records —
+    // a member viewing a shared project should not prune another owner's entry
+    // from a list read.
+    for (const [sandboxId, record] of accessible) {
+      if (!seen.has(sandboxId) && record.ownerSub === user.sub) {
+        this.sandboxes.delete(sandboxId)
+        this.lastUpstreamIdleRefreshAt.delete(sandboxId)
+        this.driver.forget(sandboxId)
+        this.forgetExposure(sandboxId)
+      }
+    }
+
+    return { ...paginate(matched, query.limit, query.nextToken), activity }
+  }
+  /**
+   * Live workspace concurrency quota and hourly compute/storage burn rate.
+   * Neutral across OSS (defaults to MAX_SANDBOXES_PER_USER, 0 burn rate) and
+   * Cloud (reads effective tier limits and active rate card).
+   */
+  async getQuotaSummary(user: AuthenticatedUser): Promise<SandboxQuotaSummaryResponse> {
+    const upstream = await this.driver.list()
+    await this.recoverInventory(upstream)
+    this.recoveryComplete = true
+    const subject = this.billing.subjectOf(user)
+    const rates = await this.billing.getLiveQuotaAndRates?.(subject) ?? null
+
+    let running = 0
+    let paused = 0
+    let pausing = 0
+    let allocatedCpuMilli = 0
+    let allocatedMemoryMib = 0
+    let burnRateMicrosPerHour = 0
+
+    const counted = new Set<string>()
+    for (const info of upstream) {
+      if (counted.has(info.sandboxId)) continue
+      counted.add(info.sandboxId)
+      const record = this.sandboxes.get(info.sandboxId)
+      if (record === undefined) continue
+      record.state = info.state
+      if ((record.organizationId ?? record.ownerSub) !== subject) continue
+      if (user.keyProjectId !== undefined && record.projectId !== user.keyProjectId) continue
+      if (record.isBuilder) continue
+
+      const alloc = this.billing.allocationOf(info)
+      const cpuMilli = Math.round(alloc.cpuMilli ?? (info.cpuCount ?? 1) * 1000)
+      const memMib = Math.round(alloc.memoryMib ?? info.memoryMB ?? 512)
+      const storageGib = (alloc.diskUsageMib ?? alloc.diskMib ?? 1024) / 1024
+
+      if (info.state === 'paused') {
+        paused += 1
+        if (rates) burnRateMicrosPerHour += storageGib * rates.storageMicrosPerGibHour
+      } else if (info.state === 'pausing') {
+        pausing += 1
+        allocatedCpuMilli += cpuMilli
+        allocatedMemoryMib += memMib
+        if (rates) {
+          burnRateMicrosPerHour +=
+            (cpuMilli / 1000) * rates.vcpuMicrosPerVcpuHour +
+            (memMib / 1024) * rates.memoryMicrosPerGibHour +
+            storageGib * rates.storageMicrosPerGibHour
+        }
+      } else {
+        running += 1
+        allocatedCpuMilli += cpuMilli
+        allocatedMemoryMib += memMib
+        if (rates) {
+          burnRateMicrosPerHour +=
+            (cpuMilli / 1000) * rates.vcpuMicrosPerVcpuHour +
+            (memMib / 1024) * rates.memoryMicrosPerGibHour +
+            storageGib * rates.storageMicrosPerGibHour
+        }
+      }
+    }
+
+    return {
+      observedAt: new Date().toISOString(),
+      running,
+      paused,
+      pausing,
+      maxActiveMachines: rates?.maxActiveMachines ?? this.maxSandboxesPerUser,
+      ...(rates?.maxPausedMachines !== undefined ? { maxPausedMachines: rates.maxPausedMachines } : {}),
+      allocatedCpuMilli,
+      allocatedMemoryMib,
+      burnRateMicrosPerHour: Math.round(burnRateMicrosPerHour),
+      ...(rates?.tierId !== undefined ? { tierId: rates.tierId } : {}),
+      currency: rates?.currency ?? 'USD',
+    }
+  }
+
+  /**
+   * Groups accessible sandboxes by any neutral metadata key (default `run_id`,
+   * e.g. `tenant_id`, `eval_suite`) with live counts, elapsed runtime, burn
+   * rate, and provisional cost so far.
+   */
+  async listSandboxGroups(
+    user: AuthenticatedUser,
+    query: ListSandboxGroupsQuery,
+  ): Promise<ListSandboxGroupsResponse> {
+    const upstream = await this.driver.list()
+    await this.recoverInventory(upstream)
+    this.recoveryComplete = true
+    const accessible = new Map(
+      (await this.projectResolver.filterAccessible(user, [...this.sandboxes.values()])).map(
+        (r) => [r.sandboxId, r] as const,
+      ),
+    )
+    const subject = this.billing.subjectOf(user)
+    const rates = await this.billing.getLiveQuotaAndRates?.(subject) ?? null
+    const nowMs = Date.now()
+    const keyCounts = new Map<string, number>()
+
+    interface Acc {
+      groupValue: string
+      running: number
+      paused: number
+      pausing: number
+      total: number
+      earliestMs: number
+      earliestIso: string
+      estimatedCostMicros: number
+      burnRateMicrosPerHour: number
+      projectIds: Set<string>
+    }
+    const groups = new Map<string, Acc>()
+    let totalSandboxes = 0
+
+    for (const info of upstream) {
+      const record = accessible.get(info.sandboxId)
+      if (record === undefined) continue
+      record.state = info.state
+      if (query.projectId !== undefined && record.projectId !== query.projectId) continue
+      if (query.state !== undefined && info.state !== query.state) continue
+      totalSandboxes += 1
+
+      const meta = { ...(record.metadata ?? {}), ...(info.metadata ?? {}) }
+      for (const key of Object.keys(meta)) {
+        if (isInternalMetadataKey(key)) continue
+        keyCounts.set(key, (keyCounts.get(key) ?? 0) + 1)
+      }
+
+      const rawValue = meta[query.groupBy]
+      if (rawValue === undefined || rawValue === '') continue
+
+      const startedMs = Date.parse(info.startedAt) || nowMs
+      const elapsedHours = Math.max(0, (nowMs - startedMs) / 3_600_000)
+      const alloc = this.billing.allocationOf(info)
+      const vcpu = (alloc.cpuMilli ?? (info.cpuCount ?? 1) * 1000) / 1000
+      const memGib = (alloc.memoryMib ?? info.memoryMB ?? 512) / 1024
+      const storageGib = (alloc.diskUsageMib ?? alloc.diskMib ?? 1024) / 1024
+      const activeRate = rates
+        ? vcpu * rates.vcpuMicrosPerVcpuHour + memGib * rates.memoryMicrosPerGibHour + storageGib * rates.storageMicrosPerGibHour
+        : 0
+      const pausedRate = rates ? storageGib * rates.storageMicrosPerGibHour : 0
+      const currentRate = info.state === 'paused' ? pausedRate : activeRate
+      const estMicros = currentRate * elapsedHours
+
+      let acc = groups.get(rawValue)
+      if (!acc) {
+        acc = {
+          groupValue: rawValue,
+          running: 0,
+          paused: 0,
+          pausing: 0,
+          total: 0,
+          earliestMs: startedMs,
+          earliestIso: info.startedAt,
+          estimatedCostMicros: 0,
+          burnRateMicrosPerHour: 0,
+          projectIds: new Set(),
+        }
+        groups.set(rawValue, acc)
+      }
+      acc.total += 1
+      if (info.state === 'paused') acc.paused += 1
+      else if (info.state === 'pausing') acc.pausing += 1
+      else acc.running += 1
+      if (startedMs < acc.earliestMs) {
+        acc.earliestMs = startedMs
+        acc.earliestIso = info.startedAt
+      }
+      acc.estimatedCostMicros += estMicros
+      acc.burnRateMicrosPerHour += currentRate
+      if (record.projectId) acc.projectIds.add(record.projectId)
+    }
+
+    const availableKeys = [...keyCounts.entries()]
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .map(([k]) => k)
+
+    const items: SandboxGroupSummary[] = [...groups.values()]
+      .sort((a, b) => b.running - a.running || b.earliestMs - a.earliestMs)
+      .slice(0, query.limit)
+      .map((acc) => ({
+        groupKey: query.groupBy,
+        groupValue: acc.groupValue,
+        running: acc.running,
+        paused: acc.paused,
+        pausing: acc.pausing,
+        total: acc.total,
+        earliestStartedAt: acc.earliestIso,
+        elapsedSeconds: Math.max(0, Math.floor((nowMs - acc.earliestMs) / 1000)),
+        estimatedCostMicros: Math.round(acc.estimatedCostMicros),
+        burnRateMicrosPerHour: Math.round(acc.burnRateMicrosPerHour),
+        projectIds: [...acc.projectIds],
+      }))
+
+    return {
+      groupBy: query.groupBy,
+      observedAt: new Date().toISOString(),
+      availableKeys,
+      groups: items,
+      totalSandboxes,
+    }
+  }
+
+  /**
+   * Terminates all accessible non-hosted sandboxes matching ALL provided metadata
+   * key-value pairs in bounded parallel batches. Supports `dryRun: true`.
+   */
+  async bulkKillSandboxes(
+    user: AuthenticatedUser,
+    body: BulkKillSandboxesBody,
+  ): Promise<BulkKillSandboxesResponse> {
+    const upstream = await this.driver.list()
+    await this.recoverInventory(upstream)
+    this.recoveryComplete = true
+    const accessible = new Map(
+      (await this.projectResolver.filterAccessible(user, [...this.sandboxes.values()])).map(
+        (r) => [r.sandboxId, r] as const,
+      ),
+    )
+
+    const targets: SandboxRecord[] = []
+    for (const info of upstream) {
+      const record = accessible.get(info.sandboxId)
+      if (record === undefined) continue
+      if (info.metadata.corevelosHostedRelease) continue
+      if (body.projectId !== undefined && record.projectId !== body.projectId) continue
+      if (body.state !== undefined && info.state !== body.state) continue
+      const combinedMeta = { ...(record.metadata ?? {}), ...(info.metadata ?? {}) }
+      if (!matchesMetadata(combinedMeta, body.metadata)) continue
+      targets.push(record)
+      if (targets.length >= body.limit) break
+    }
+
+    const sandboxIds = targets.map((t) => t.sandboxId)
+    if (body.dryRun || targets.length === 0) {
+      return {
+        matched: targets.length,
+        killed: 0,
+        sandboxIds,
+        failed: [],
+        dryRun: body.dryRun,
+      }
+    }
+
+    const subject = this.billing.subjectOf(user)
+    const killedIds: string[] = []
+    const failed: BulkKillSandboxesResponse['failed'] = []
+
+    for (let i = 0; i < targets.length; i += BULK_KILL_CONCURRENCY) {
+      const batch = targets.slice(i, i + BULK_KILL_CONCURRENCY)
+      const settled = await Promise.allSettled(
+        batch.map(async (record) => {
+          await this.killOwnedRecord(record, subject)
+          return record.sandboxId
+        }),
+      )
+      for (let j = 0; j < settled.length; j += 1) {
+        const result = settled[j]!
+        const target = batch[j]!
+        if (result.status === 'fulfilled') {
+          killedIds.push(result.value)
+        } else {
+          const err = result.reason
+          failed.push({
+            sandboxId: target.sandboxId,
+            code: err instanceof AppError ? err.code : 'kill_failed',
+            message: err instanceof Error ? err.message : 'Failed to kill sandbox.',
+          })
+        }
+      }
+    }
+
+    this.audit.record(user, {
+      action: 'sandbox.bulk_kill',
+      resourceType: 'sandbox',
+      resourceId: killedIds[0] ?? 'bulk',
+      details: {
+        metadata: body.metadata,
+        matched: targets.length,
+        killed: killedIds.length,
+        failed: failed.length,
+      },
+    })
+
+    return {
+      matched: targets.length,
+      killed: killedIds.length,
+      sandboxIds: killedIds,
+      failed,
+      dryRun: false,
+    }
+  }
+
+  /** Reuse the driver's native detail. Drivers with SDK-only info may enrich it separately. */
+  async getSandbox(user: AuthenticatedUser, sandboxId: string): Promise<SandboxDetailDto> {
+    const record = await this.assertOwnedSandbox(user, sandboxId)
+    const info = await this.driver.getInfo(sandboxId)
+    const dto: SandboxDetailDto = {
+      ...this.toDto(info, record),
+      ...(record.idleTimeoutSeconds === undefined ? {} : { idleTimeoutSeconds: record.idleTimeoutSeconds }),
+      ...(record.pausedTtlSeconds === undefined ? {} : { pausedTtlSeconds: record.pausedTtlSeconds }),
+      ...(record.pausedAt === undefined ? {} : { pausedAt: record.pausedAt }),
+      ...(record.lastActivityAt === undefined ? {} : { lastActivityAt: record.lastActivityAt }),
+      ...(record.lastWakeLatencyMs === undefined ? {} : { lastWakeLatencyMs: record.lastWakeLatencyMs }),
+    }
+    if (info.nativeResources !== undefined) return { ...dto, ...info.nativeResources }
+
+    let detail: CubeSandboxDetail | undefined
+    try {
+      detail = await this.cubeApi.getSandboxDetail(sandboxId)
+    } catch (error) {
+      this.log.warn(
+        { sandboxId, err: error },
+        'native sandbox detail read failed; responding without resource fields',
+      )
+    }
+    if (detail === undefined) return dto
+
+    if (detail.clientID) dto.clientId = detail.clientID
+    if (detail.configuredQos) dto.configuredQos = detail.configuredQos
+    if (typeof detail.cpuMilli === 'number') dto.cpuMilli = detail.cpuMilli
+    if (typeof detail.diskSizeMB === 'number') dto.diskSizeMB = detail.diskSizeMB
+    if (detail.errorReason) dto.errorReason = detail.errorReason
+    return dto
+  }
+
+  /**
+   * Hot-attach an existing persistent volume into a running sandbox (Cube v0.9.0+).
+   * Enforces sandbox ownership, volume ownership, project budget, and catalog-volume
+   * isolation, and locks the volume to prevent races against concurrent deletion.
+   */
+  async attachVolume(
+    user: AuthenticatedUser,
+    sandboxId: string,
+    body: AttachSandboxVolumeBody,
+  ): Promise<void> {
+    await this.assertOwnedSandboxBudget(user, sandboxId)
+    const volume = await this.assertOwnedVolume(user, body.volumeId)
+    const catalogService = await this.catalogVolumeService?.(volume.volumeId)
+    const catalogActor = hostedReleaseActor in user && hostedCatalogVolume in user ? user[hostedCatalogVolume] : undefined
+    if (catalogService !== catalogActor) {
+      throw conflict('This volume is reserved for a catalog app.')
+    }
+    await this.withResourceLocks([`volume:${volume.volumeId}`], async () => {
+      await this.assertOwnedVolume(user, volume.volumeId)
+      await this.cubeApi.attachSandboxVolume(sandboxId, {
+        volumeID: volume.volumeId,
+        path: body.path,
+        readOnly: body.readOnly,
+      })
+    })
+    this.audit.record(user, {
+      action: 'sandbox.volume.attach',
+      resourceType: 'sandbox',
+      resourceId: sandboxId,
+      details: { volumeId: volume.volumeId, path: body.path, readOnly: body.readOnly },
+    })
+  }
+
+  /**
+   * Everything a caller needs to build and reach this sandbox's preview URLs.
+   *
+   * Ownership here is org-scoped, unlike every other sandbox route: a preview
+   * URL is a thing a team shares, and the token is the *org's* credential — its
+   * member who reads it is the threat model the token itself already accepts,
+   * since any member can boot the same sandbox and read the token at create.
+   * A sandbox created outside any organization stays owner-only.
+   *
+   * Exposure is answered from the durable store, never the in-memory record:
+   * the store is the authoritative copy by design, and a row's absence is a
+   * *meaningful* public — the sandbox predates the feature or was created by
+   * something that never sent the restricted flag, and both of those are
+   * public by upstream's own default.
+   */
+  async getExposedPort(user: AuthenticatedUser, sandboxId: string, port: number) {
+    const record = await this.assertOwnedSandbox(user, sandboxId)
+    if (record.exposure !== 'public') throw badRequest('Direct TCP port mappings require public exposure. Restricted sandboxes use authenticated preview URLs.')
+    const value = await this.cubeApi.getExposedPort(sandboxId, port)
+    return { sandboxId: value.sandboxID, containerPort: value.containerPort, mode: value.mode, endpoint: value.endpoint,
+      ...(value.hostIP === undefined ? {} : { hostIP: value.hostIP }),
+      ...(value.hostPort === undefined ? {} : { hostPort: value.hostPort }),
+      ...(value.sandboxIP === undefined ? {} : { sandboxIP: value.sandboxIP }) }
+  }
+
+  async getPreviewUrls(user: AuthenticatedUser, sandboxId: string): Promise<PreviewUrlsResponse> {
+    await this.assertSandboxVisible(user, sandboxId)
+    const stored = await this.tokenStore.get(sandboxId)
+    // Upstream reports the domain per sandbox, so preview URLs are correct
+    // whatever the deployment's CUBE_API_SANDBOX_DOMAIN says; the configured
+    // domain is the fallback for a read that fails or reports none.
+    let domain = this.e2bDomain
+    try {
+      domain = (await this.driver.getInfo(sandboxId)).domain ?? domain
+    } catch (error) {
+      this.log.warn(
+        { sandboxId, err: error },
+        'live sandbox read failed while building preview URLs; falling back to the configured domain',
+      )
+    }
+    return {
+      sandboxId,
+      domain,
+      exposure: stored?.exposure ?? 'public',
+      ...(stored?.trafficToken === undefined || stored?.trafficToken === null
+        ? {}
+        : { trafficAccessToken: stored.trafficToken }),
+    }
+  }
+
+  /**
+   * Reads preview exposure & traffic-token metadata WITHOUT waking a paused sandbox.
+   * Used by `previewProxy` to enforce Auth-Before-Wake.
+   */
+  async getPreviewProxyAccess(sandboxId: string): Promise<{
+    exposure: 'public' | 'restricted'
+    domain: string
+    trafficToken: string | null
+  }> {
+    const stored = await this.tokenStore.get(sandboxId)
+    const record = this.sandboxes.get(sandboxId) ?? (stored ? await this.recoverOne(sandboxId) : undefined)
+    if (!record && !stored) throw sandboxNotFound(sandboxId)
+    return {
+      exposure: stored?.exposure ?? record?.exposure ?? 'restricted',
+      domain: this.e2bDomain,
+      trafficToken: stored?.trafficToken ?? null,
+    }
+  }
+
+  /**
+   * Single-flight transparent auto-wake for paused sandboxes with `autoResume: true`.
+   * Measures real wake latency, checks billing/project/tenant caps before waking,
+   * reopens compute billing meters, and stamps `lastActivityAt` + `lastWakeLatencyMs`.
+   */
+  private async ensureRunningForTraffic(
+    record: SandboxRecord,
+  ): Promise<{ woken: boolean; wakeLatencyMs?: number }> {
+    if (record.state !== 'paused') return { woken: false }
+    if (record.autoResume !== true) {
+      throw conflict(
+        `Sandbox ${record.sandboxId} is paused and autoResume is not enabled. Call POST /api/v1/sandboxes/${record.sandboxId}/resume first.`,
+      )
+    }
+    const existing = this.wakeInFlight.get(record.sandboxId)
+    if (existing) return existing
+
+    const task = (async (): Promise<{ woken: boolean; wakeLatencyMs?: number }> => {
+      if (record.state !== 'paused') return { woken: false }
+      const subject = record.organizationId ?? record.ownerSub
+      await this.billing.assertCanAccrue(subject)
+      await this.assertProjectBudget(subject, record.projectId)
+      const tenantId = record.metadata?.tenant_id
+      if (tenantId && record.projectId !== null && this.tenantQuotas) {
+        await this.tenantQuotas.assertTenantCanStart(
+          subject,
+          record.projectId,
+          tenantId,
+          this.tenantRunningCount(subject, record.projectId, tenantId),
+          async () => {
+            await this.pauseTenantSandboxes(subject, record.projectId!, tenantId)
+          },
+        )
+      }
+
+      const timeoutSeconds = record.timeoutSeconds ?? this.defaultSandboxTimeoutSeconds
+      const startClass: SandboxStartClass = (await this.billing.startClassFor?.(subject)) ?? 'free'
+      const started = performance.now()
+      try {
+        await this.wakeSandbox(
+          record.sandboxId,
+          {
+            timeout: timeoutSeconds,
+            ...(record.autoPause === undefined ? {} : { autoPause: record.autoPause }),
+          },
+          startClass,
+        )
+      } catch (error) {
+        if (!(error instanceof AppError) || error.statusCode !== 400) throw error
+        const info = await this.driver.getInfo(record.sandboxId).catch(() => undefined)
+        if (info?.state !== 'running') throw error
+      }
+      const wakeLatencyMs = Math.max(0, Math.round(performance.now() - started))
+      this.driver.forget(record.sandboxId)
+      record.state = 'running'
+      delete record.pausedAt
+      record.lastWakeLatencyMs = wakeLatencyMs
+      record.lastActivityAt = new Date().toISOString()
+      this.lastUpstreamIdleRefreshAt.set(record.sandboxId, Date.now())
+      await this.tokenStore.setConfiguration(record.sandboxId, this.durableConfiguration(record)).catch(() => {})
+
+      const resumedInfo = await this.driver.getInfo(record.sandboxId).catch(() => undefined)
+      await this.billing.recorder.sandboxResumed({
+        subjectId: subject,
+        sandboxId: record.sandboxId,
+        allocation: this.billing.allocationOf(resumedInfo ?? {}),
+        attributes: {
+          template: resumedInfo?.templateId || record.template,
+          source: 'auto_wake',
+          ...(record.metadata?.run_id ? { run_id: record.metadata.run_id } : {}),
+          ...(record.metadata?.tenant_id ? { tenant_id: record.metadata.tenant_id } : {}),
+        },
+        projectId: record.projectId ?? undefined,
+      })
+      await this.events.publish({
+        type: 'sandbox.resumed',
+        subjectId: subject,
+        ...(record.projectId === null ? {} : { projectId: record.projectId }),
+        sandboxId: record.sandboxId,
+      })
+      this.log.info({ sandboxId: record.sandboxId, wakeLatencyMs }, 'sandbox auto-woken on traffic')
+      return { woken: true, wakeLatencyMs }
+    })().finally(() => {
+      this.wakeInFlight.delete(record.sandboxId)
+    })
+
+    this.wakeInFlight.set(record.sandboxId, task)
+    return task
+  }
+
+  private async autoWakeIfPaused(record: SandboxRecord): Promise<void> {
+    if (record.state === 'paused' && record.autoResume === true) {
+      await this.ensureRunningForTraffic(record)
+    }
+  }
+
+  /**
+   * Called by `previewProxy` AFTER token/exposure authorization succeeds.
+   * Transparently wakes a paused sandbox (if `autoResume: true`), stamps activity,
+   * and returns the upstream domain + server-side traffic token.
+   */
+  async prepareForPreviewTraffic(sandboxId: string): Promise<{
+    domain: string
+    trafficToken: string | null
+    woken: boolean
+    wakeLatencyMs?: number
+  }> {
+    const record = this.sandboxes.get(sandboxId) ?? await this.recoverOne(sandboxId)
+    if (!record) throw sandboxNotFound(sandboxId)
+    const wake = await this.ensureRunningForTraffic(record)
+    this.touchActivity(sandboxId)
+    const stored = await this.tokenStore.get(sandboxId)
+    let domain = this.e2bDomain
+    try {
+      domain = (await this.driver.getInfo(sandboxId)).domain ?? domain
+    } catch {
+      // Fallback to configured domain when live info read fails.
+    }
+    return {
+      domain,
+      trafficToken: stored?.trafficToken ?? null,
+      woken: wake.woken,
+      ...(wake.wakeLatencyMs === undefined ? {} : { wakeLatencyMs: wake.wakeLatencyMs }),
+    }
+  }
+
+  /** Mints a short-lived HMAC-SHA256 preview token bound strictly to `(sandboxId, port)`. */
+  async mintPreviewToken(
+    user: AuthenticatedUser,
+    sandboxId: string,
+    body: CreatePreviewTokenBody,
+    requestOrigin: string,
+  ): Promise<CreatePreviewTokenResponse> {
+    await this.assertSandboxVisible(user, sandboxId)
+    if (
+      user.sandboxTokenScope?.allowedPorts &&
+      user.sandboxTokenScope.allowedPorts.length > 0 &&
+      !user.sandboxTokenScope.allowedPorts.includes(body.port)
+    ) {
+      throw new AppError(403, 'scope_denied', `Port ${body.port} is not in this token's allowedPorts.`, {
+        details: { requestedPort: body.port, allowedPorts: user.sandboxTokenScope.allowedPorts },
+      })
+    }
+    const stored = await this.tokenStore.get(sandboxId)
+    const exposure = stored?.exposure ?? 'restricted'
+    const { token, expiresAt } = mintPreviewToken(this.apiKeyPepper, {
+      sandboxId,
+      sub: user.sub,
+      port: body.port,
+      ttlSeconds: body.ttlSeconds,
+    })
+    const configuredBase = this.publicApiUrl.trim()
+    const base = (configuredBase && configuredBase.length > 0 ? configuredBase : requestOrigin).replace(/\/$/, '')
+    const url = `${base}/api/v1/preview/${encodeURIComponent(sandboxId)}/${body.port}?cv_token=${encodeURIComponent(token)}`
+    this.audit.record(user, {
+      action: 'sandbox.preview_token.minted',
+      resourceType: 'sandbox',
+      resourceId: sandboxId,
+      details: { port: body.port, ttlSeconds: body.ttlSeconds, expiresAt, exposure },
+    })
+    return { sandboxId, port: body.port, token, url, expiresAt, exposure }
+  }
+
+  /** Mints a short-lived single-sandbox scoped browser token (`cvs_...`). Never callable by a scoped token itself. */
+  async mintBrowserToken(
+    user: AuthenticatedUser,
+    sandboxId: string,
+    body: CreateSandboxTokenBody,
+  ): Promise<CreateSandboxTokenResponse> {
+    if (user.sandboxTokenScope !== undefined) {
+      throw new AppError(403, 'scope_denied', 'Scoped sandbox browser tokens cannot mint new tokens.')
+    }
+    const record = await this.assertOwnedSandbox(user, sandboxId)
+    const uniqueScopes = [...new Set(body.scopes)]
+    const uniquePorts = body.allowedPorts ? [...new Set(body.allowedPorts)] : undefined
+    const { token, expiresAt } = mintSandboxScopedToken(this.apiKeyPepper, {
+      sandboxId,
+      sub: user.sub,
+      ...(record.organizationId ? { organizationId: record.organizationId } : {}),
+      ...(record.projectId ? { projectId: record.projectId } : {}),
+      scopes: uniqueScopes,
+      ...(uniquePorts ? { allowedPorts: uniquePorts } : {}),
+      ttlSeconds: body.ttlSeconds,
+    })
+    this.audit.record(user, {
+      action: 'sandbox.token.minted',
+      resourceType: 'sandbox',
+      resourceId: sandboxId,
+      details: { scopes: uniqueScopes, ...(uniquePorts ? { allowedPorts: uniquePorts } : {}), ttlSeconds: body.ttlSeconds, expiresAt },
+    })
+    return {
+      sandboxId,
+      token,
+      scopes: uniqueScopes,
+      ...(uniquePorts ? { allowedPorts: uniquePorts } : {}),
+      expiresAt,
+    }
+  }
+
+  /** Live per-`tenant_id` running/paused sandbox counts inside one project. */
+  async getTenantLiveCountsForProject(
+    user: AuthenticatedUser,
+    projectId: string,
+  ): Promise<Map<string, TenantLiveCounts>> {
+    const upstream = await this.driver.list()
+    await this.recoverInventory(upstream)
+    this.recoveryComplete = true
+    const accessible = new Map(
+      (await this.projectResolver.filterAccessible(user, [...this.sandboxes.values()])).map(
+        (r) => [r.sandboxId, r] as const,
+      ),
+    )
+    const counts = new Map<string, TenantLiveCounts>()
+    for (const info of upstream) {
+      const record = accessible.get(info.sandboxId)
+      if (!record || record.isBuilder || record.projectId !== projectId) continue
+      record.state = info.state
+      const tenantId = record.metadata?.tenant_id ?? info.metadata?.tenant_id
+      if (!tenantId) continue
+      const entry = counts.get(tenantId) ?? { running: 0, paused: 0 }
+      if (info.state === 'paused') entry.paused += 1
+      else entry.running += 1
+      counts.set(tenantId, entry)
+    }
+    return counts
+  }
+
+  /**
+   * Pauses ONLY running sandboxes belonging to one `(subjectId, projectId, tenantId)`,
+   * leaving sibling tenants and the customer's parent project untouched.
+   */
+  async pauseTenantSandboxes(subjectId: string, projectId: string, tenantId: string): Promise<number> {
+    const targets = [...this.sandboxes.values()].filter(
+      (record) =>
+        !record.isBuilder &&
+        record.state !== 'paused' &&
+        (record.organizationId ?? record.ownerSub) === subjectId &&
+        record.projectId === projectId &&
+        record.metadata?.tenant_id === tenantId,
+    )
+    let pausedCount = 0
+    for (const record of targets) {
+      try {
+        const info = await this.driver.getInfo(record.sandboxId).catch(() => undefined)
+        if (info?.metadata.corevelosHostedRelease) continue
+        if (info?.state === 'paused') {
+          record.state = 'paused'
+          record.pausedAt ??= new Date().toISOString()
+          continue
+        }
+        await this.pauseRecordInternal(record, 'tenant_spend_cap')
+        pausedCount += 1
+      } catch (error) {
+        this.log.warn({ sandboxId: record.sandboxId, tenantId, err: error }, 'failed to pause tenant sandbox for spend cap')
+      }
+    }
+    return pausedCount
+  }
+
+  /**
+   * One pass of the idle lifecycle sweeper:
+   * 1. Auto-pause running sandboxes whose real activity exceeded `idleTimeoutSeconds`.
+   * 2. Auto-delete/reclaim paused sandboxes whose pause duration exceeded `pausedTtlSeconds`.
+   * 3. Enforce per-tenant hard spend caps without freezing sibling tenants or the parent project.
+   */
+  async sweepIdleLifecycle(nowMs = Date.now()): Promise<IdleSweepResult> {
+    const result: IdleSweepResult = { paused: [], reclaimed: [], errors: 0 }
+
+    for (const record of [...this.sandboxes.values()]) {
+      if (record.isBuilder) continue
+
+      // 1. Inactivity auto-pause for running sandboxes
+      if (
+        record.state === 'running' &&
+        record.autoPause === true &&
+        record.idleTimeoutSeconds !== undefined &&
+        record.idleTimeoutSeconds > 0
+      ) {
+        const lastActiveMs = Date.parse(record.lastActivityAt ?? record.lastGuestContactAt ?? record.createdAt)
+        if (Number.isFinite(lastActiveMs) && nowMs - lastActiveMs >= record.idleTimeoutSeconds * 1000) {
+          try {
+            const info = await this.driver.getInfo(record.sandboxId).catch(() => undefined)
+            if (info?.metadata.corevelosHostedRelease) continue
+            if (info && info.state !== 'running') {
+              record.state = info.state
+              if (info.state === 'paused') record.pausedAt ??= new Date(nowMs).toISOString()
+              continue
+            }
+            await this.pauseRecordInternal(record, 'idle_timeout')
+            result.paused.push(record.sandboxId)
+          } catch (error) {
+            result.errors += 1
+            this.log.warn({ sandboxId: record.sandboxId, err: error }, 'idle auto-pause failed')
+          }
+          continue
+        }
+      }
+
+      // 2. Abandoned paused sandbox auto-delete/reclaim TTL
+      if (
+        record.state === 'paused' &&
+        record.pausedTtlSeconds !== undefined &&
+        record.pausedTtlSeconds > 0 &&
+        record.pausedAt !== undefined
+      ) {
+        const pausedMs = Date.parse(record.pausedAt)
+        if (Number.isFinite(pausedMs) && nowMs - pausedMs >= record.pausedTtlSeconds * 1000) {
+          try {
+            const info = await this.driver.getInfo(record.sandboxId).catch(() => undefined)
+            if (info?.metadata.corevelosHostedRelease) continue
+            if (info && info.state === 'running') {
+              record.state = 'running'
+              delete record.pausedAt
+              continue
+            }
+            await this.killOwnedRecord(record)
+            this.audit.record(
+              {
+                sub: record.ownerSub,
+                ...(record.organizationId ? { organizationId: record.organizationId } : {}),
+                claims: { sub: record.ownerSub },
+              },
+              {
+                action: 'sandbox.reclaimed_idle',
+                resourceType: 'sandbox',
+                resourceId: record.sandboxId,
+                details: { pausedAt: record.pausedAt, pausedTtlSeconds: record.pausedTtlSeconds },
+              },
+            )
+            result.reclaimed.push(record.sandboxId)
+          } catch (error) {
+            result.errors += 1
+            this.log.warn({ sandboxId: record.sandboxId, err: error }, 'idle paused TTL reclaim failed')
+          }
+        }
+      }
+    }
+
+    // 3. Per-tenant active spend-cap enforcement
+    if (this.tenantQuotas) {
+      try {
+        const enforced = await this.tenantQuotas.enforceActiveSpendCaps(
+          (sub, pid, tid) => this.pauseTenantSandboxes(sub, pid, tid),
+          nowMs,
+        )
+        for (const item of enforced) {
+          this.log.info(item, 'enforced per-tenant spend cap')
+        }
+      } catch (error) {
+        result.errors += 1
+        this.log.warn({ err: error }, 'per-tenant spend-cap sweep failed')
+      }
+    }
+
+    return result
+  }
+
+  /**
+   * The preview-urls visibility gate. In v1 read and manage are one grant, so
+   * this is exactly {@link ProjectResolver.canAccessResource} — the owner, any
+   * member of the sandbox's project, and org owner/admin over an org project.
+   * Kept as a named method because preview-urls is a read where the other routes
+   * that share `assertOwnedSandbox` are writes, and a future split of read from
+   * manage would land here.
+   */
+  private async assertSandboxVisible(
+    user: AuthenticatedUser,
+    sandboxId: string,
+  ): Promise<SandboxRecord> {
+    const record = this.sandboxes.get(sandboxId) ?? await this.recoverOne(sandboxId)
+    if (record === undefined || !(await this.projectResolver.canAccessResource(user, record))) {
+      throw sandboxNotFound(sandboxId)
+    }
+    return record
+  }
+
+  /** Discard the connection handle on every attempt, but retain ownership and
+   * traffic credentials until native teardown is confirmed so cleanup can retry. */
+  async killSandbox(user: AuthenticatedUser, sandboxId: string): Promise<void> {
+    const killed = await this.assertOwnedSandbox(user, sandboxId)
+    await this.killOwnedRecord(killed, this.billing.subjectOf(user))
+    this.audit.record(user, { action: 'sandbox.kill', resourceType: 'sandbox', resourceId: sandboxId })
+  }
+
+  async terminateHostedReleaseSandbox(sandboxId: string, releaseId: string, projectId: string, ownerSub: string) {
+    const record = this.sandboxes.get(sandboxId) ?? await this.recoverOne(sandboxId)
+    if (record?.projectId !== projectId || record.ownerSub !== ownerSub) throw sandboxNotFound(sandboxId)
+    const info = await this.driver.getInfo(sandboxId)
+    if (info.metadata.corevelosHostedRelease !== releaseId) throw sandboxNotFound(sandboxId)
+    await this.killOwnedRecord(record)
+  }
+
+  private async killOwnedRecord(record: SandboxRecord, subjectId = record.organizationId ?? record.ownerSub): Promise<void> {
+    const { sandboxId, ownerSub } = record
+    const projectId = record.projectId ?? undefined
+    try {
+      await this.driver.kill(sandboxId)
+      await this.billing.recorder.sandboxTerminated({ sandboxId })
+    } finally {
+      this.driver.forget(sandboxId)
+    }
+    this.sandboxes.delete(sandboxId)
+    this.lastUpstreamIdleRefreshAt.delete(sandboxId)
+    this.forgetExposure(sandboxId)
+    this.log.info({ sandboxId, ownerSub }, 'sandbox killed')
+    await this.events.publish({
+      type: 'sandbox.killed', subjectId,
+      ...(projectId === undefined ? {} : { projectId }), sandboxId,
+    })
+  }
+
+  /**
+   * Kill every sandbox one member holds that bills to a given organization —
+   * the `terminate` arm of a member removal (gap #3). Enumerated from this
+   * process's registry by `(ownerSub, organizationId)`, so it targets exactly
+   * the org-billed sandboxes that member still owns and never their personal
+   * ones. Best-effort per sandbox: a kill that throws forgets the sandbox here
+   * anyway (the sweep closes its meters at its last sighting) and the loop moves
+   * on, so one wedged MicroVM cannot block a departure. Returns the ids it
+   * killed, for the caller's audit row. The remover is the audit actor.
+   */
+  async terminateMemberSandboxes(
+    actor: AuthenticatedUser,
+    organizationId: string,
+    memberSub: string,
+  ): Promise<string[]> {
+    const targets = [...this.sandboxes.values()].filter(
+      (record) => record.ownerSub === memberSub && record.organizationId === organizationId,
+    )
+    const killed: string[] = []
+    for (const record of targets) {
+      const sandboxId = record.sandboxId
+      try {
+        await this.driver.kill(sandboxId)
+        await this.billing.recorder.sandboxTerminated({ sandboxId })
+        killed.push(sandboxId)
+      } catch (error) {
+        this.log.warn(
+          { sandboxId, memberSub, organizationId, err: error },
+          'failed to terminate a removed member sandbox; forgetting it anyway',
+        )
+      } finally {
+        this.sandboxes.delete(sandboxId)
+        this.lastUpstreamIdleRefreshAt.delete(sandboxId)
+        this.driver.forget(sandboxId)
+        this.forgetExposure(sandboxId)
+      }
+      await this.events.publish({
+        type: 'sandbox.killed',
+        subjectId: organizationId,
+        ...(record.projectId === null ? {} : { projectId: record.projectId }),
+        sandboxId,
+      })
+      this.audit.record(actor, {
+        action: 'sandbox.kill',
+        resourceType: 'sandbox',
+        resourceId: sandboxId,
+        details: { reason: 'member_removed', memberSub },
+      })
+    }
+    this.log.info(
+      { organizationId, memberSub, killed: killed.length, targeted: targets.length },
+      'terminated removed member sandboxes',
+    )
+    return killed
+  }
+
+  async runCommand(
+    user: AuthenticatedUser,
+    sandboxId: string,
+    body: RunCommandBody,
+    signal?: AbortSignal,
+  ): Promise<RunCommandResponse> {
+    const record = await this.assertOwnedSandboxBudget(user, sandboxId)
+    await this.autoWakeIfPaused(record)
+    const startedAt = Date.now()
+    const result = await this.driver.runCommand(sandboxId, {
+      ...(signal === undefined ? {} : { signal }),
+      command: body.command,
+      timeoutMs: body.timeoutMs,
+      ...(body.cwd === undefined ? {} : { cwd: body.cwd }),
+      ...(body.envs === undefined ? {} : { envs: body.envs }),
+    })
+    return {
+      stdout: result.stdout,
+      stderr: result.stderr,
+      exitCode: result.exitCode,
+      ...(result.error === undefined ? {} : { error: result.error }),
+      durationMs: Date.now() - startedAt,
+    }
+  }
+
+  async getCodeLanguages(user: AuthenticatedUser, sandboxId: string) {
+    await this.assertOwnedSandbox(user, sandboxId)
+    const info = await this.driver.getInfo(sandboxId)
+    if (info.state !== 'running') throw conflict('Resume the sandbox before checking its code languages')
+    return this.driver.getCodeLanguages(sandboxId)
+  }
+
+  async runCode(
+    user: AuthenticatedUser,
+    sandboxId: string,
+    body: RunCodeBody,
+    controls: { signal?: AbortSignal; onEvent?: import('./sandboxDriver.js').DriverRunCodeOptions['onEvent']; onReady?: () => void } = {},
+  ): Promise<RunCodeResponse> {
+    const record = await this.assertOwnedSandboxBudget(user, sandboxId)
+    await this.autoWakeIfPaused(record)
+    controls.signal?.throwIfAborted()
+    if (this.activeCode.has(sandboxId)) throw conflict('A kernel execution is already active in this sandbox; wait for it or use another sandbox')
+    this.activeCode.add(sandboxId)
+    const startedAt = Date.now()
+    try {
+      controls.onReady?.()
+      const execution = await this.driver.runCode(sandboxId, {
+        code: body.code,
+        language: body.language,
+        timeoutMs: body.timeoutMs,
+        ...(body.envs === undefined ? {} : { envs: body.envs }),
+        ...(controls.signal === undefined ? {} : { signal: controls.signal }),
+        ...(controls.onEvent === undefined ? {} : { onEvent: controls.onEvent }),
+      })
+      return {
+        ...(execution.text === undefined ? {} : { text: execution.text }),
+        results: execution.results,
+        logs: execution.logs,
+        ...(execution.error === undefined ? {} : { error: execution.error }),
+        ...(execution.executionCount === undefined
+          ? {}
+          : { executionCount: execution.executionCount }),
+        durationMs: Date.now() - startedAt,
+      }
+    } finally { this.activeCode.delete(sandboxId) }
+  }
+
+  /** Batch upload: ownership and project budget checked once at ingress. */
+  async writeFiles(user: AuthenticatedUser, sandboxId: string, files: readonly { path: string; content: string }[]): Promise<void> {
+    const record = await this.assertOwnedSandboxBudget(user, sandboxId)
+    await this.autoWakeIfPaused(record)
+    await this.driver.writeFiles(sandboxId, files)
+  }
+
+  async writeFile(
+    user: AuthenticatedUser,
+    sandboxId: string,
+    body: WriteFileBody,
+  ): Promise<WriteFileResponse> {
+    const record = await this.assertOwnedSandboxBudget(user, sandboxId)
+    await this.autoWakeIfPaused(record)
+    const result = await this.driver.writeFile(sandboxId, body.path, body.content)
+    return { path: result.path, name: result.name, bytesWritten: result.bytesWritten }
+  }
+
+  async readFile(
+    user: AuthenticatedUser,
+    sandboxId: string,
+    path: string,
+  ): Promise<ReadFileResponse> {
+    const record = await this.assertOwnedSandbox(user, sandboxId)
+    await this.autoWakeIfPaused(record)
+    const content = await this.driver.readFile(sandboxId, path, this.maxFileReadBytes)
+    return { path, content, bytes: Buffer.byteLength(content, 'utf8') }
+  }
+
+  /**
+   * Binary upload (stage S4 item 6).
+   *
+   * The bytes are already in memory by the time this runs — Fastify buffered them
+   * against the route's `bodyLimit` — so there is no second ceiling to enforce
+   * here, and inventing one would reject a body the transport already accepted.
+   *
+   * An empty body is a legitimate upload: `touch` is a real operation, and a
+   * zero-byte file the operator asked for is not an error to be helpful about.
+   */
+  async uploadFile(
+    user: AuthenticatedUser,
+    sandboxId: string,
+    path: string,
+    content: Uint8Array,
+  ): Promise<WriteFileResponse> {
+    const record = await this.assertOwnedSandboxBudget(user, sandboxId)
+    await this.autoWakeIfPaused(record)
+    const result = await this.driver.writeFileBytes(sandboxId, path, content)
+    return { path: result.path, name: result.name, bytesWritten: result.bytesWritten }
+  }
+
+  /**
+   * Binary download (stage S4 item 6).
+   *
+   * `name` is derived here rather than in the route because the guest's basename
+   * is what a `Content-Disposition` must carry, and a route that recomputed it
+   * from its own query string would drift from the file that was actually read
+   * the moment the driver resolves a path differently.
+   */
+  async downloadFile(
+    user: AuthenticatedUser,
+    sandboxId: string,
+    path: string,
+  ): Promise<{ path: string; name: string; content: Uint8Array }> {
+    const record = await this.assertOwnedSandbox(user, sandboxId)
+    await this.autoWakeIfPaused(record)
+    const content = await this.driver.readFileBytes(sandboxId, path, this.maxDownloadBytes)
+    return { path, name: path.slice(path.lastIndexOf('/') + 1), content }
+  }
+
+  // ── Filesystem inspection (stage S3 item 5) ─────────────────────────────
+  //
+  // Thin by design: envd already enforces guest permissions, and the contract's
+  // `GuestPathSchema` has already rejected relative paths, NUL bytes and `..`
+  // segments before a handler runs. The only thing left for this layer is the
+  // ownership check every other sandbox operation performs.
+
+  async listFiles(
+    user: AuthenticatedUser,
+    sandboxId: string,
+    query: ListFilesQuery,
+  ): Promise<ListFilesResponse> {
+    const record = await this.assertOwnedSandbox(user, sandboxId)
+    await this.autoWakeIfPaused(record)
+    const entries = await this.driver.listFiles(sandboxId, query.path, query.depth)
+    return { path: query.path, entries }
+  }
+
+  async statFile(user: AuthenticatedUser, sandboxId: string, path: string): Promise<FileEntry> {
+    const record = await this.assertOwnedSandbox(user, sandboxId)
+    await this.autoWakeIfPaused(record)
+    return this.driver.statFile(sandboxId, path)
+  }
+
+  async fileExists(
+    user: AuthenticatedUser,
+    sandboxId: string,
+    path: string,
+  ): Promise<FileExistsResponse> {
+    const record = await this.assertOwnedSandbox(user, sandboxId)
+    await this.autoWakeIfPaused(record)
+    return { path, exists: await this.driver.fileExists(sandboxId, path) }
+  }
+
+  async makeDir(
+    user: AuthenticatedUser,
+    sandboxId: string,
+    body: MakeDirBody,
+  ): Promise<MakeDirResponse> {
+    const record = await this.assertOwnedSandboxBudget(user, sandboxId)
+    await this.autoWakeIfPaused(record)
+    return { path: body.path, created: await this.driver.makeDir(sandboxId, body.path) }
+  }
+
+  async moveFile(
+    user: AuthenticatedUser,
+    sandboxId: string,
+    body: MoveFileBody,
+  ): Promise<MoveFileResponse> {
+    const record = await this.assertOwnedSandboxBudget(user, sandboxId)
+    await this.autoWakeIfPaused(record)
+    return { from: body.from, entry: await this.driver.moveFile(sandboxId, body.from, body.to) }
+  }
+
+  async removeFile(
+    user: AuthenticatedUser,
+    sandboxId: string,
+    path: string,
+  ): Promise<RemoveFileResponse> {
+    const record = await this.assertOwnedSandboxBudget(user, sandboxId)
+    await this.autoWakeIfPaused(record)
+    await this.driver.removeFile(sandboxId, path)
+    return { path, status: 'removed' }
+  }
+
+  // ── Interactive terminals (stage S3 item 7) ─────────────────────────────
+
+  /**
+   * The ownership check alone, for a caller that needs the answer before it commits
+   * to anything.
+   *
+   * The terminal gateway runs this in a `preHandler`, i.e. before the handshake, so
+   * an unowned sandbox is a 404 on the upgrade request — a status code, in the same
+   * envelope as every other route — instead of a close frame on a socket that
+   * should never have been opened. Deliberately not a lookup through `getSandbox`:
+   * that asks the guest for its state, and this question is answerable from the
+   * registry alone.
+   */
+  async assertOwnership(user: AuthenticatedUser, sandboxId: string): Promise<void> {
+    await this.assertOwnedSandbox(user, sandboxId)
+  }
+
+  /**
+   * Opens a tty for the caller's own sandbox, or attaches to one already running.
+   *
+   * Returns the live handle rather than a DTO: there is no response body to build
+   * here, because the answer to this request is a stream. What this layer adds is
+   * the ownership check — without it, a pid guessed from another tenant's sandbox
+   * would hand over an interactive shell, which is the worst version of the
+   * cross-tenant leak the registry exists to prevent.
+   *
+   * Takes resolved driver options rather than the query: deciding what an absent
+   * geometry means is the gateway's business, because only the gateway knows what it
+   * is going to claim in the `ready` frame.
+   */
+  async openPty(
+    user: AuthenticatedUser,
+    sandboxId: string,
+    options: DriverPtyOptions,
+  ): Promise<DriverPtySession> {
+    const record = await this.assertOwnedSandboxBudget(user, sandboxId)
+    await this.autoWakeIfPaused(record)
+    return this.driver.openPty(sandboxId, options)
+  }
+
+  // ── Background commands and process control (stage S3 item 6) ───────────
+
+  /**
+   * Starts a command and returns its pid rather than its output.
+   *
+   * The same request body as `runCommand`, chosen by `background: true`, because a
+   * caller deciding "wait for this" or "let this run" should not have to rewrite
+   * the command, the cwd and the environment into a second shape.
+   */
+  async startCommand(
+    user: AuthenticatedUser,
+    sandboxId: string,
+    body: RunCommandBody,
+  ): Promise<StartCommandResponse> {
+    const record = await this.assertOwnedSandboxBudget(user, sandboxId)
+    await this.autoWakeIfPaused(record)
+    const started = await this.driver.startCommand(sandboxId, {
+      command: body.command,
+      timeoutMs: body.timeoutMs,
+      ...(body.stdin ? { stdin: true } : {}),
+      ...(body.cwd === undefined ? {} : { cwd: body.cwd }),
+      ...(body.envs === undefined ? {} : { envs: body.envs }),
+    })
+    return {
+      pid: started.pid,
+      command: body.command,
+      startedAt: new Date().toISOString(),
+      stdinOpen: started.stdinOpen,
+      captured: started.captured,
+    }
+  }
+
+  /**
+   * Everything envd has running, not only what this API started.
+   *
+   * A template's own start command and any PTY session are processes too, and
+   * hiding them would make the list disagree with the guest. `captured` marks the
+   * rows whose output this control plane can still hand back.
+   */
+  async listProcesses(user: AuthenticatedUser, sandboxId: string): Promise<ListProcessesResponse> {
+    await this.assertOwnedSandbox(user, sandboxId)
+    return { processes: await this.driver.listProcesses(sandboxId) }
+  }
+
+  /** Local process metadata only: no guest I/O or execution, so startup monitoring
+   * stays free of billing lookups on every health poll. */
+  async commandStatus(user: AuthenticatedUser, sandboxId: string, pid: number): Promise<{ running: boolean; exitCode?: number } | null> {
+    await this.assertOwnedSandbox(user, sandboxId)
+    const output = await this.driver.processOutput(sandboxId, pid)
+    return output === undefined ? null : { running: output.running, ...(output.exitCode === undefined ? {} : { exitCode: output.exitCode }) }
+  }
+
+  async processOutput(
+    user: AuthenticatedUser,
+    sandboxId: string,
+    pid: number,
+  ): Promise<ProcessOutputResponse> {
+    await this.assertOwnedSandbox(user, sandboxId)
+    const output = await this.driver.processOutput(sandboxId, pid)
+    if (output === undefined) {
+      // Not a lie about the process — a statement about the output. envd streams a
+      // command's output once, to whoever started it; if that was not this process
+      // then there is nothing here to return, and inventing an empty body would
+      // read as "the command printed nothing".
+      throw notFound(
+        `No retained output for process ${pid} in sandbox ${sandboxId}. Output is kept only for commands this control plane started with background: true, and only until the sandbox is paused, resumed or rolled back.`,
+      )
+    }
+    return {
+      pid: output.pid,
+      running: output.running,
+      stdout: output.stdout,
+      stderr: output.stderr,
+      ...(output.exitCode === undefined ? {} : { exitCode: output.exitCode }),
+      ...(output.error === undefined ? {} : { error: output.error }),
+      truncated: output.droppedChars > 0,
+      droppedChars: output.droppedChars,
+    }
+  }
+
+  async killProcess(
+    user: AuthenticatedUser,
+    sandboxId: string,
+    pid: number,
+  ): Promise<KillProcessResponse> {
+    await this.assertOwnedSandboxBudget(user, sandboxId)
+    return { pid, killed: await this.driver.killProcess(sandboxId, pid) }
+  }
+
+  async sendStdin(
+    user: AuthenticatedUser,
+    sandboxId: string,
+    pid: number,
+    body: SendStdinBody,
+  ): Promise<SendStdinResponse> {
+    await this.assertOwnedSandboxBudget(user, sandboxId)
+    await this.driver.sendStdin(sandboxId, pid, body.data, body.eof)
+    return { pid, bytesSent: Buffer.byteLength(body.data, 'utf8'), stdinClosed: body.eof }
+  }
+
+  // ── Metrics (stage S3 item 8) ───────────────────────────────────────────
+
+  /**
+   * One resource-usage sample, read out of the guest's own `/proc`.
+   *
+   * There is no metrics route to proxy — CubeAPI answers 404 for one — so this runs
+   * a script in the sandbox and parses what it prints. That is worth being explicit
+   * about at the seam: this call costs a command in the guest and takes about as long
+   * as the CPU sampling window, so it is a *poll*, not a subscription, and the route
+   * documents it as such.
+   *
+   * It also *wakes a paused guest*, because running a command is precisely what
+   * resumes one — confirmed live: sampling a paused sandbox answered 200 with fresh
+   * numbers rather than failing. That is not a bug to fix at this layer (refusing
+   * would make a poll fail on a sandbox that is about to be used anyway), but it is
+   * a caveat the route documents, and the reason the console must not poll metrics
+   * for a sandbox it is showing as paused.
+   *
+   * A guest that answers with a non-zero exit or empty output is not an error here.
+   * The parser returns whatever it could read and names the rest in `unavailable`,
+   * which is the difference between a gauge that says "unknown" and one that says
+   * zero. Only a failure to reach the guest at all propagates.
+   */
+  async getMetrics(
+    user: AuthenticatedUser,
+    sandboxId: string,
+    source: 'host' | 'guest' | 'guest-workload' = 'guest',
+  ): Promise<SandboxMetrics> {
+    await this.assertOwnedSandbox(user, sandboxId)
+    if (source === 'host' || source === 'guest-workload') return this.getHostMetrics(sandboxId, source)
+
+    const startedAt = Date.now()
+    const result = await this.driver.runCommand(sandboxId, {
+      command: GUEST_METRICS_SCRIPT,
+      timeoutMs: GUEST_METRICS_TIMEOUT_MS,
+    })
+    if (result.exitCode !== 0) {
+      // Logged, not thrown: the script exits 0 on every path it controls, so a
+      // non-zero code means something about this guest is unusual and worth
+      // knowing, while the sample it managed to print is still worth returning.
+      this.log.warn(
+        { sandboxId, exitCode: result.exitCode, stderr: result.stderr.slice(0, 500) },
+        'guest metrics script exited non-zero',
+      )
+    }
+    return {
+      sandboxId,
+      source: 'guest',
+      sampledAt: new Date().toISOString(),
+      durationMs: Date.now() - startedAt,
+      ...parseGuestMetrics(result.stdout),
+    }
+  }
+
+  /**
+   * Resource usage from Cubelet's host-side cgroup counters, not the guest.
+   *
+   * Reads nothing inside the sandbox: the allocation (the denominators) comes from the
+   * CubeAPI describe this control plane can already do, and CPU/memory come from a scrape
+   * of the node's `:9998` endpoint. So it costs no guest compute and never wakes a paused
+   * sandbox — a paused one simply stops exporting, which arrives as absent CPU/memory
+   * named in `unavailable`, never as zero.
+   *
+   * CPU is a counter, so the first sample after sampling begins has no `usedPct`; it fills
+   * in once a second scrape lands a window later. Disk, load and processes are not in this
+   * feed at all and are always named `unavailable` — the guest source is the one that has
+   * them.
+   */
+  private async getHostMetrics(sandboxId: string, source: 'host' | 'guest-workload' = 'host'): Promise<SandboxMetrics> {
+    const startedAt = Date.now()
+    const info = await this.driver.getInfo(sandboxId).catch(() => undefined)
+    const detail = info?.nativeResources === undefined
+      ? await this.cubeApi.getSandboxDetail(sandboxId).catch(() => undefined)
+      : undefined
+    const cpuMilli = info?.nativeResources?.cpuMilli ?? detail?.cpuMilli
+    const cpuCount = info?.cpuCount ?? (typeof cpuMilli === 'number' ? cpuMilli / 1_000 : undefined)
+    let memTotalMiB = info?.memoryMB
+    const node = info?.nativeResources?.clientId ?? detail?.clientID
+
+    const unavailable: string[] = ['disk', 'load', 'processCount', 'uptimeSeconds']
+    const [samples, endpoint, networkSamples] = node ? await Promise.all([
+      this.cubeletScraper.scrapeNode(node, source),
+      this.cubeApi.getExposedPort(sandboxId, 49983).catch(() => undefined),
+      this.cubeletScraper.scrapeNetwork(node),
+    ]) : [undefined, undefined, undefined]
+    const sample = samples?.get(sandboxId)
+    const network = endpoint?.sandboxID === sandboxId && endpoint.sandboxIP
+      ? networkSamples?.get(endpoint.sandboxIP) : undefined
+    if (network === undefined) unavailable.push('network')
+    const atMs = Date.now()
+    const effectiveCpuLimit = source === 'guest-workload' ? sample?.cpuLimitCores ?? cpuCount : cpuCount
+    if (this.miningPoolBlockEnabled && sample && effectiveCpuLimit && source === 'guest-workload') {
+      const verdict = this.cpuAbuse.record({ sample, allocatedCores: effectiveCpuLimit, network, nowMs: atMs })
+      if (verdict.flagged && atMs - (this.cpuReviewLoggedAt.get(sandboxId) ?? 0) > 600_000) {
+        if (this.cpuReviewLoggedAt.size >= 4096) {
+          const oldest = this.cpuReviewLoggedAt.keys().next().value
+          if (oldest !== undefined) this.cpuReviewLoggedAt.delete(oldest)
+        }
+        this.cpuReviewLoggedAt.set(sandboxId, atMs)
+        this.log.warn({ sandboxId, utilization: verdict.utilization, sustainedMs: verdict.sustainedMs },
+          'Sustained workload CPU with low ingress requires operator review; no automatic suspension')
+      }
+    }
+    if (source === 'guest-workload' && sample?.memoryLimitBytes !== undefined) memTotalMiB = sample.memoryLimitBytes / (1024 * 1024)
+
+    const cpu: { count?: number; usedPct?: number } = {}
+    if (cpuCount !== undefined && cpuCount >= 1) cpu.count = Math.trunc(cpuCount)
+
+    const memory: { totalMiB?: number; usedMiB?: number; usedPct?: number } = {}
+    if (memTotalMiB !== undefined) memory.totalMiB = memTotalMiB
+
+    let sampleWindowMs = 0
+    if (sample === undefined) {
+      // Not exporting: paused, gone, or no sample has landed yet. Both measurements are
+      // genuinely unknown — say so rather than draw a zero.
+      unavailable.push('cpu.usedPct', 'memory')
+    } else {
+      const { cores, windowMs } = this.cpuRate.update(source === 'host' ? sandboxId : source + ':' + sandboxId, atMs, sample.cpuUsageSeconds, sample.metricsEpochStart)
+      if (cores !== undefined && effectiveCpuLimit !== undefined && effectiveCpuLimit > 0) {
+        cpu.usedPct = clampPercent((cores / effectiveCpuLimit) * 100)
+        sampleWindowMs = windowMs
+      } else {
+        // A rate cannot be formed yet (first sample / just after a reset), or we have no
+        // allocation to divide by.
+        unavailable.push('cpu.usedPct')
+      }
+      if (sample.memoryCurrentBytes !== undefined) {
+        memory.usedMiB = round1(sample.memoryCurrentBytes / (1024 * 1024))
+        if (memTotalMiB !== undefined && memTotalMiB > 0) {
+          memory.usedPct = clampPercent((memory.usedMiB / memTotalMiB) * 100)
+        }
+      } else {
+        unavailable.push('memory')
+      }
+    }
+
+    return {
+      sandboxId,
+      source,
+      sampledAt: new Date().toISOString(),
+      sampleWindowMs,
+      durationMs: Date.now() - startedAt,
+      cpu,
+      memory,
+      ...(network === undefined ? {} : { network }),
+      // The host feed measures no filesystem; the path names the frame honestly.
+      disk: { path: '/' },
+      unavailable,
+    }
+  }
+
+  /**
+   * Dirty-page CoW snapshot via native CubeAPI. The snapshot is registered to
+   * the caller so only they can roll it back or see it in the catalog.
+   */
+  async createSnapshot(
+    user: AuthenticatedUser,
+    sandboxId: string,
+    body: CreateSnapshotBody,
+  ): Promise<CreateSnapshotResponse> {
+    const sandbox = await this.assertOwnedSandbox(user, sandboxId)
+    if ((await this.driver.getInfo(sandboxId)).metadata.corevelosHostedRelease) throw conflict('Managed release runtimes cannot be snapshotted.')
+    // A resource keeps its original billing tenant even if the same person later
+    // selects another organization. Otherwise switching org context immediately
+    // before this call moves storage spend to an unrelated account.
+    const subject = sandbox.organizationId ?? sandbox.ownerSub
+    await this.billing.assertCanAccrue(subject)
+    await this.assertProjectBudget(subject, sandbox.projectId)
+    const info = await this.cubeApi.createSnapshot(sandboxId, {
+      ...(body.name === undefined ? {} : { name: body.name }),
+      ...(body.mode === undefined ? {} : { mode: body.mode }),
+      ...(body.backend === undefined ? {} : { backend: body.backend }),
+      ...(body.ttlSeconds === undefined ? {} : { ttlSeconds: body.ttlSeconds }),
+    })
+    const snapshotCreatedAt = new Date().toISOString()
+    await this.registerSnapshot({
+      snapshotId: info.snapshotID,
+      ownerSub: user.sub,
+      organizationId: sandbox.organizationId,
+      projectId: sandbox.projectId,
+      sandboxId,
+      createdAt: snapshotCreatedAt,
+    })
+    // Snapshots are storage and upstream reports no size for them, so the size is
+    // the operator's declared figure. Metered from now until it is reclaimed.
+    await this.billing.recorder.snapshotCreated({
+      subjectId: subject,
+      resourceId: info.snapshotID,
+      attributes: { sandboxId, source: 'snapshot' },
+      at: snapshotCreatedAt,
+      openedByKeyId: this.billing.credentialKeyOf(user),
+      projectId: sandbox.projectId ?? undefined,
+    })
+    this.log.info({ sandboxId, snapshotId: info.snapshotID, ownerSub: user.sub }, 'snapshot created')
+    await this.events.publish({
+      type: 'snapshot.created',
+      subjectId: subject,
+      ...(sandbox.projectId === null ? {} : { projectId: sandbox.projectId }),
+      sandboxId,
+      snapshotId: info.snapshotID,
+    })
+    this.audit.record(user, {
+      action: 'sandbox.snapshot',
+      resourceType: 'snapshot',
+      resourceId: info.snapshotID,
+      details: { sandboxId },
+    })
+    return {
+      snapshotId: info.snapshotID,
+      ...(info.mode === undefined ? {} : { mode: info.mode }),
+      ...(info.names === undefined ? {} : { names: info.names }),
+      ...(info.backend === undefined ? {} : { backend: info.backend }),
+      ...(info.remoteStatus === undefined ? {} : { remoteStatus: info.remoteStatus }),
+      ...(info.expiresAt === undefined ? {} : { expiresAt: info.expiresAt }),
+    }
+  }
+
+  /**
+   * In-place rollback via native CubeAPI. Both the sandbox and the snapshot
+   * must belong to the caller — otherwise one tenant could overwrite another's
+   * disk with a snapshot they happen to know the id of.
+   */
+  async rollback(
+    user: AuthenticatedUser,
+    sandboxId: string,
+    body: RollbackBody,
+  ): Promise<RollbackResponse> {
+    await this.assertOwnedSandboxBudget(user, sandboxId)
+    const snapshot = await this.assertOwnedSnapshot(user, body.snapshotId)
+    if (snapshot.sandboxId !== sandboxId) {
+      throw notFound(`Snapshot ${body.snapshotId} does not belong to sandbox ${sandboxId}.`)
+    }
+
+    const result = await this.cubeApi.rollbackSandbox(sandboxId, {
+      snapshotID: body.snapshotId,
+      ...(body.backend === undefined ? {} : { backend: body.backend }),
+    })
+    // The guest disk moved under envd; the cached session is no longer valid.
+    this.driver.forget(sandboxId)
+    this.log.info({ sandboxId, snapshotId: body.snapshotId, ownerSub: user.sub }, 'sandbox rolled back')
+    // A rollback is a destructive, whole-machine change — exactly the kind of
+    // action an audit trail exists for, and one webhooks do not carry.
+    this.audit.record(user, {
+      action: 'sandbox.rollback',
+      resourceType: 'sandbox',
+      resourceId: sandboxId,
+      details: { snapshotId: body.snapshotId },
+    })
+    return {
+      status: 'restored',
+      sandboxId: result.sandboxID || sandboxId,
+      snapshotId: result.snapshotID || body.snapshotId,
+      ...(result.operationID ? { operationId: result.operationID } : {}),
+      ...(result.status ? { upstreamStatus: result.status } : {}),
+    }
+  }
+
+  private async pauseRecordInternal(
+    paused: SandboxRecord,
+    reason: 'manual' | 'idle_timeout' | 'tenant_spend_cap',
+    actor?: AuthenticatedUser,
+  ): Promise<void> {
+    const sandboxId = paused.sandboxId
+    const subject = paused.organizationId ?? paused.ownerSub
+    if (paused.state !== 'paused' && reason !== 'tenant_spend_cap') {
+      await this.billing.assertCanPauseSandbox?.(subject, this.subjectPausedUsage(subject))
+      const tenantId = paused.metadata?.tenant_id
+      if (tenantId && paused.projectId !== null && this.tenantQuotas) {
+        await this.tenantQuotas.assertTenantCanPause(
+          subject,
+          paused.projectId,
+          tenantId,
+          this.tenantPausedCount(subject, paused.projectId, tenantId),
+        )
+      }
+    }
+    await this.cubeApi.pauseSandbox(sandboxId)
+    paused.state = 'paused'
+    paused.pausedAt = new Date().toISOString()
+    await this.tokenStore.setConfiguration(sandboxId, this.durableConfiguration(paused)).catch(() => {})
+    // vCPU and RAM stop; the disk does not. The ledger closes the compute meters
+    // and leaves storage accruing, which is what a paused sandbox actually costs.
+    await this.billing.recorder.sandboxPaused({ sandboxId })
+    // envd is frozen with the VM; a later resume brings up a new session.
+    this.driver.forget(sandboxId)
+    this.log.info({ sandboxId, ownerSub: paused.ownerSub, reason }, 'sandbox paused')
+    await this.events.publish({
+      type: 'sandbox.paused',
+      subjectId: actor ? this.billing.subjectOf(actor) : subject,
+      ...(paused.projectId === null ? {} : { projectId: paused.projectId }),
+      sandboxId,
+    })
+    if (actor) {
+      this.audit.record(actor, {
+        action: 'sandbox.pause',
+        resourceType: 'sandbox',
+        resourceId: sandboxId,
+      })
+    }
+  }
+
+  /** Freeze the MicroVM (native CubeAPI, 204 with no body). */
+  async pause(user: AuthenticatedUser, sandboxId: string): Promise<PauseResponse> {
+    const paused = await this.assertOwnedSandbox(user, sandboxId)
+    if ((await this.driver.getInfo(sandboxId)).metadata.corevelosHostedRelease) throw conflict('Managed release runtimes cannot be paused.')
+    await this.pauseRecordInternal(paused, 'manual', user)
+    return { status: 'paused', sandboxId }
+  }
+
+  /**
+   * Thaw a paused MicroVM (native CubeAPI, 201 with a `Sandbox` body). The
+   * request body is mandatory upstream, so the client always sends one.
+   */
+  async resume(
+    user: AuthenticatedUser,
+    sandboxId: string,
+    body: ResumeBody,
+    startClass: SandboxStartClass = 'free',
+  ): Promise<ResumeResponse> {
+    const record = await this.assertOwnedSandbox(user, sandboxId)
+    return this.withAdmission(user.sub, record.projectId, () => this.resumeAdmitted(user, sandboxId, body, startClass))
+  }
+
+  private async resumeAdmitted(user: AuthenticatedUser, sandboxId: string, body: ResumeBody, startClass: SandboxStartClass): Promise<ResumeResponse> {
+    const record = await this.assertOwnedSandbox(user, sandboxId)
+    const subject = record.organizationId ?? record.ownerSub
+    await this.billing.assertCanAccrue(subject)
+    if (record.projectId !== null) {
+      const limits = await this.projectResolver.projectLimits(record.projectId)
+      if (limits?.maxConcurrentSandboxes != null && this.projectUsage(record.projectId) > limits.maxConcurrentSandboxes) {
+        throw quotaExceeded('This project exceeds its sandbox ceiling. Remove a sandbox before resuming.', { reason: 'project_concurrency', projectId: record.projectId, limit: limits.maxConcurrentSandboxes })
+      }
+      if (limits) await this.billing.assertProjectSpend(subject, record.projectId, limits.monthlySpendCapMicros)
+      const tenantId = record.metadata?.tenant_id
+      if (tenantId && this.tenantQuotas) {
+        await this.tenantQuotas.assertTenantCanStart(
+          subject,
+          record.projectId,
+          tenantId,
+          this.tenantRunningCount(subject, record.projectId, tenantId),
+          async () => {
+            await this.pauseTenantSandboxes(subject, record.projectId!, tenantId)
+          },
+        )
+      }
+    }
+    const timeoutSeconds = body.timeoutSeconds ?? (record.timeoutSeconds === -1 ? -1 : this.defaultSandboxTimeoutSeconds)
+    const wakeStarted = performance.now()
+    // Resume is the one call besides create that carries the idle-timeout
+    // disposition, and upstream treats an omitted `autoPause` as `false`. So a
+    // sandbox created to auto-pause would silently become kill-on-idle the first
+    // time it was resumed unless the recorded value is re-asserted here.
+    //
+    // There is no `autoResume` on upstream's resume body, so that half cannot be
+    // re-asserted at all. The record keeps it for reporting; whether a resumed
+    // sandbox still wakes on traffic is the deployment's business, not ours to
+    // claim.
+    const autoPause = body.autoPause ?? record.autoPause
+    let resumed: Awaited<ReturnType<CubeApiClient['resumeSandbox']>>
+    try {
+      resumed = await this.wakeSandbox(sandboxId, {
+        timeout: timeoutSeconds,
+        ...(autoPause === undefined ? {} : { autoPause }),
+      }, startClass)
+    } catch (error) {
+      // Cube thaws a paused guest on demand: any exec against it resumes it and
+      // consumes the pause snapshot, after which CubeAPI refuses an explicit
+      // resume with `no pause snapshot`. The caller asked for a running sandbox
+      // and has one, so resume is idempotent rather than an error.
+      if (!(error instanceof AppError) || error.statusCode !== 400) throw error
+      const info = await this.driver.getInfo(sandboxId).catch(() => undefined)
+      if (info?.state !== 'running') throw error
+      this.log.info({ sandboxId, ownerSub: user.sub }, 'resume was a no-op: already running')
+      // Metering still reopens. The sandbox is running whether or not this call is
+      // what started it, and an exec-thawed guest the ledger still thinks is paused
+      // is compute being given away until the next sweep notices.
+      await this.billing.recorder.sandboxResumed({
+        subjectId: subject,
+        sandboxId,
+        allocation: this.billing.allocationOf(info),
+        attributes: { template: info.templateId || record.template, source: 'resume-noop' },
+        openedByKeyId: this.billing.credentialKeyOf(user),
+        projectId: record.projectId ?? undefined,
+      })
+      // The resume was a no-op; the *lifetime* the caller asked for still is not,
+      // and a sandbox thawed by an exec kept whatever deadline it had before.
+      const endAt = await this.applyResumeLifetime(record, timeoutSeconds)
+      return {
+        status: 'running',
+        sandboxId,
+        template: info.templateId || record.template,
+        ...(info.envdVersion ? { envdVersion: info.envdVersion } : {}),
+        timeoutSeconds,
+        ...(endAt === undefined ? {} : { endAt }),
+      }
+    }
+    this.driver.forget(sandboxId)
+    // Upstream's resume body carries no CPU or memory figure, so the allocation is
+    // read back rather than assumed. A failed read falls through to the configured
+    // defaults and the next sweep corrects the magnitude by splitting the interval,
+    // which bounds the error at one sweep rather than at the sandbox's lifetime.
+    const resumedInfo = await this.driver.getInfo(sandboxId).catch(() => undefined)
+    await this.billing.recorder.sandboxResumed({
+      subjectId: subject,
+      sandboxId,
+      allocation: this.billing.allocationOf(resumedInfo ?? {}),
+      attributes: {
+        template: resumed.templateID || record.template,
+        source: 'resume',
+        ...(record.metadata?.run_id ? { run_id: record.metadata.run_id } : {}),
+        ...(record.metadata?.tenant_id ? { tenant_id: record.metadata.tenant_id } : {}),
+      },
+      openedByKeyId: this.billing.credentialKeyOf(user),
+      projectId: record.projectId ?? undefined,
+    })
+    if (body.autoPause !== undefined) record.autoPause = body.autoPause
+    record.state = 'running'
+    delete record.pausedAt
+    record.lastWakeLatencyMs = Math.max(0, Math.round(performance.now() - wakeStarted))
+    record.lastActivityAt = new Date().toISOString()
+    this.lastUpstreamIdleRefreshAt.set(sandboxId, Date.now())
+    const endAt = await this.applyResumeLifetime(record, timeoutSeconds)
+    this.log.info({ sandboxId, ownerSub: user.sub, timeoutSeconds, autoPause }, 'sandbox resumed')
+    await this.events.publish({
+      type: 'sandbox.resumed',
+      subjectId: subject,
+      ...(record.projectId === null ? {} : { projectId: record.projectId }),
+      sandboxId,
+    })
+    this.audit.record(user, {
+      action: 'sandbox.resume',
+      resourceType: 'sandbox',
+      resourceId: sandboxId,
+      details: { timeoutSeconds, autoPause },
+    })
+    return {
+      status: 'running',
+      sandboxId: resumed.sandboxID || sandboxId,
+      template: resumed.templateID || record.template,
+      ...(resumed.envdVersion ? { envdVersion: resumed.envdVersion } : {}),
+      timeoutSeconds,
+      ...(endAt === undefined ? {} : { endAt }),
+    }
+  }
+
+  /**
+   * Give a resumed sandbox the lifetime the caller asked for, and report the
+   * deadline that resulted.
+   *
+   * Cube v0.7.0 discarded the `timeout` on upstream's resume body — on a real
+   * host the deadline after a resume was whatever it was before the pause —
+   * so the lifetime had to be applied here with the one primitive that does
+   * move the deadline. v0.7.1 (#862) fixes upstream to honor its own field,
+   * which makes this re-assert redundant on the normal path but still wanted:
+   * it is what applies the requested lifetime on the exec-thawed no-op path
+   * (where upstream's resume never ran), it re-asserts the *same* `now +
+   * timeout` deadline rather than adding to one (so double application is
+   * idempotent), and it is the belt-and-braces if the upstream fix regresses.
+   *
+   * Best effort on purpose. The sandbox is already running, which is what was asked
+   * for; failing the whole call over the follow-up would tell a caller its resume
+   * did not happen when it did. So a failure is logged, the record is left showing
+   * the lifetime still actually in force, and `endAt` is omitted rather than guessed.
+   */
+  private async applyResumeLifetime(
+    record: SandboxRecord,
+    timeoutSeconds: number,
+  ): Promise<string | undefined> {
+    const { sandboxId } = record
+    try {
+      if (timeoutSeconds === -1) await this.cubeApi.setSandboxTimeout(sandboxId, -1)
+      else await this.cubeApi.refreshSandbox(sandboxId, timeoutSeconds)
+      record.timeoutSeconds = timeoutSeconds
+      await this.tokenStore.setConfiguration(sandboxId, this.durableConfiguration(record))
+    } catch (error) {
+      this.log.warn(
+        { sandboxId, err: error, timeoutSeconds },
+        'sandbox resumed but its requested lifetime could not be applied',
+      )
+      return undefined
+    }
+    try {
+      return (await this.driver.getInfo(sandboxId)).endAt
+    } catch (error) {
+      this.log.warn({ sandboxId, err: error }, 'lifetime applied but the deadline could not be re-read')
+      return undefined
+    }
+  }
+
+  /**
+   * Push the reclamation deadline out, as a keepalive means it.
+   *
+   * Every primitive upstream exposes *replaces* the deadline with `now + duration` —
+   * `POST /refreshes` and `POST /timeout` are the same operation under two names, and
+   * neither can add to what is left. A client wanting "five more minutes" therefore
+   * has to read the deadline, do the arithmetic and race itself between the two
+   * calls. This does that arithmetic on the short side of the round trip:
+   *
+   * - `extendBySeconds` adds to the lifetime still remaining, read from upstream
+   *   rather than from the request, so the answer does not depend on the caller's
+   *   clock agreeing with the host's.
+   * - an empty body resets the clock to the lifetime this sandbox was last given,
+   *   which is the whole point of a keepalive loop: it should not have to remember
+   *   the TTL it asked for at create, and it should not have to guess the
+   *   deployment's default either.
+   *
+   * The service ceiling applies to the result, and `clamped` says so out loud. A
+   * keepalive that asks for an hour, silently gets the maximum, and then sleeps for
+   * the hour it thinks it bought is exactly how a sandbox dies mid-job.
+   *
+   * Works on a paused sandbox and leaves it paused: this is a host-side write and a
+   * read, so unlike `/metrics` it never runs a command in the guest to find out.
+   */
+  async refreshSandbox(
+    user: AuthenticatedUser,
+    sandboxId: string,
+    body: RefreshBody,
+  ): Promise<SandboxRefreshResponse> {
+    const record = await this.assertOwnedSandboxBudget(user, sandboxId)
+    const previousEndAt = await this.readDeadline(sandboxId)
+
+    let requested: number
+    if (body.extendBySeconds === undefined) {
+      requested = record.timeoutSeconds ?? this.defaultSandboxTimeoutSeconds
+    } else {
+      if (previousEndAt === undefined) {
+        // No deadline to extend, and inventing one from the default would hand back
+        // a lifetime nobody asked for. Upstream omits `endAt` for a never-timeout
+        // sandbox, so this is also the honest answer for one that has none.
+        throw new AppError(
+          409,
+          'conflict',
+          `Sandbox ${sandboxId} has no reclamation deadline to extend. Send an empty body to set one, or POST /timeout to choose it outright.`,
+        )
+      }
+      // Floored at zero: an already-expired deadline extends from now, not from a
+      // moment in the past that would hand back less than was asked for. Nothing on
+      // this host reaps an expired sandbox, so a negative remainder is reachable.
+      const remaining = Math.max(0, Math.ceil((Date.parse(previousEndAt) - Date.now()) / 1000))
+      requested = remaining + body.extendBySeconds
+    }
+
+    const appliedSeconds = Math.min(requested, this.maxSandboxTimeoutSeconds)
+    if (appliedSeconds === -1) await this.cubeApi.setSandboxTimeout(sandboxId, -1)
+    else await this.cubeApi.refreshSandbox(sandboxId, appliedSeconds)
+    record.timeoutSeconds = appliedSeconds
+    await this.tokenStore.setConfiguration(sandboxId, this.durableConfiguration(record))
+    this.log.info(
+      { sandboxId, ownerSub: user.sub, requested, appliedSeconds },
+      'sandbox lifetime refreshed',
+    )
+
+    const endAt = await this.readDeadline(sandboxId)
+    return {
+      sandboxId,
+      appliedSeconds,
+      clamped: requested > appliedSeconds,
+      ...(previousEndAt === undefined ? {} : { previousEndAt }),
+      ...(endAt === undefined
+        ? {}
+        : { endAt, remainingSeconds: Math.round((Date.parse(endAt) - Date.now()) / 1000) }),
+    }
+  }
+
+  /**
+   * The reclamation instant upstream projects, or `undefined` if it will not say.
+   *
+   * Absent covers three different things and deliberately does not distinguish them
+   * on the wire: a never-timeout sandbox (upstream omits `endAt` rather than
+   * misreporting it as `startedAt`), a read that failed, and a timestamp that came
+   * back unparseable. In all three the truthful answer is "this process does not
+   * know the deadline", and a refresh reports the write it made instead of a
+   * deadline it computed for itself.
+   */
+  private async readDeadline(sandboxId: string): Promise<string | undefined> {
+    let endAt: string | undefined
+    try {
+      endAt = (await this.driver.getInfo(sandboxId)).endAt
+    } catch (error) {
+      this.log.warn({ sandboxId, err: error }, 'could not read the sandbox deadline')
+      return undefined
+    }
+    if (endAt === undefined || Number.isNaN(Date.parse(endAt))) return undefined
+    return endAt
+  }
+
+  /** Extends (or shortens) the remaining lifetime of a running sandbox. */
+  async setSandboxTimeout(
+    user: AuthenticatedUser,
+    sandboxId: string,
+    timeoutSeconds: number,
+    notAfter?: number,
+  ): Promise<SandboxDto> {
+    const record = await this.assertOwnedSandboxBudget(user, sandboxId)
+    if (notAfter !== undefined) {
+      timeoutSeconds = Math.min(timeoutSeconds, Math.floor((notAfter - Date.now()) / 1000))
+      if (!Number.isSafeInteger(notAfter) || timeoutSeconds <= 0) throw conflict('The runtime deadline has expired.')
+    }
+    await this.driver.setTimeout(sandboxId, timeoutSeconds * 1000)
+    // The record tracks the lifetime last applied, not the one chosen at create, so
+    // a later bare refresh resets to what this caller just asked for.
+    record.timeoutSeconds = timeoutSeconds
+    await this.tokenStore.setConfiguration(sandboxId, this.durableConfiguration(record))
+    try {
+      return this.toDto(await this.driver.getInfo(sandboxId), record)
+    } catch (error) {
+      // The timeout did land; only the read-back failed. Report what we know
+      // rather than turning a successful mutation into an error.
+      this.log.warn({ sandboxId, err: error }, 'timeout updated but read-back failed')
+      return this.recordToDto(record, 'running')
+    }
+  }
+
+  /**
+   * The sandbox's own lifecycle log, windowed to the most recent `limit` lines.
+   *
+   * The window is applied here, not upstream, and that is the whole design decision:
+   * CubeAPI ignores `cursor` and `direction` outright and its `limit` counts from the
+   * *oldest* line, so `limit=20` upstream returns the start of the boot sequence to a
+   * caller who asked for the last twenty lines. Reading the whole record and slicing
+   * the tail is the only way to answer the question that was actually asked. It is
+   * affordable because these are lifecycle events — a few dozen per sandbox — not
+   * guest output; `total` and `truncated` report what was left out.
+   */
+  async getSandboxLogs(
+    user: AuthenticatedUser,
+    sandboxId: string,
+    query: LogsQuery,
+  ): Promise<SandboxLogsResponse> {
+    await this.assertOwnedSandbox(user, sandboxId)
+    const limit = query.limit ?? DEFAULT_LOG_LIMIT
+    const { logs } = await this.cubeApi.getSandboxLogs(sandboxId)
+    const total = logs.length
+    const window = total > limit ? logs.slice(total - limit) : logs
+    return {
+      sandboxId,
+      logs: window.map(toLogEntry),
+      total,
+      truncated: window.length < total,
+    }
+  }
+
+  /**
+   * Snapshot catalog, filtered to the caller. CubeAPI's `/snapshots` is
+   * global, so the result is intersected with snapshots this service issued to
+   * this tenant; snapshots taken out-of-band are intentionally invisible.
+   */
+  async listSnapshots(
+    user: AuthenticatedUser,
+    query: ListSnapshotsQuery,
+  ): Promise<ListSnapshotsResponse> {
+    if (query.sandboxId !== undefined) await this.assertOwnedSandbox(user, query.sandboxId)
+
+    const page = await this.cubeApi.listSnapshots({
+      ...(query.sandboxId === undefined ? {} : { sandboxID: query.sandboxId }),
+      ...(query.name === undefined ? {} : { name: query.name }),
+      ...(query.limit === undefined ? {} : { limit: query.limit }),
+      ...(query.nextToken === undefined ? {} : { nextToken: query.nextToken }),
+      ...(query.backend === undefined ? {} : { backend: query.backend }),
+    })
+
+    const registry = new Map((await this.storageStore.all('snapshot')).map(record => [record.snapshotId, record]))
+    const candidates = page.items
+      .map((item) => registry.get(item.snapshotID))
+      .filter((record): record is SnapshotRecord => record !== undefined)
+    const visible = new Set(
+      (await this.projectResolver.filterAccessible(user, candidates)).map((r) => r.snapshotId),
+    )
+
+    const snapshots = page.items
+      .filter((item) => visible.has(item.snapshotID))
+      .map((item) => ({
+        snapshotId: item.snapshotID,
+        ...(item.mode === undefined ? {} : { mode: item.mode }),
+        names: item.names ?? [],
+        status: item.status ?? 'unknown',
+        ...(item.originSandboxID ? { originSandboxId: item.originSandboxID } : {}),
+        ...(item.createdAt ? { createdAt: item.createdAt } : {}),
+        ...(item.updatedAt ? { updatedAt: item.updatedAt } : {}),
+        ...(item.backend ? { backend: item.backend } : {}),
+        ...(item.remoteStatus ? { remoteStatus: item.remoteStatus } : {}),
+        ...(item.expiresAt === undefined ? {} : { expiresAt: item.expiresAt }),
+      }))
+
+    return { snapshots, ...(page.nextToken ? { nextToken: page.nextToken } : {}) }
+  }
+
+  // ── Template registry ───────────────────────────────────────────────────
+
+  /** Native snapshots share the registry; publication and ownership are separate gates. */
+  private templateKind(templateId: string): 'template' | 'snapshot' {
+    return templateId.startsWith('snap-') ? 'snapshot' : 'template'
+  }
+
+  private toTemplateSummary(item: CubeTemplateSummary): TemplateSummary {
+    const summary: TemplateSummary = {
+      templateId: item.templateID,
+      status: item.status ?? 'unknown',
+      public: item.public ?? false,
+      aliases: item.aliases ?? [],
+      kind: this.templateKind(item.templateID),
+    }
+    if (item.instanceType) summary.instanceType = item.instanceType
+    if (item.version) summary.version = item.version
+    if (item.imageInfo) summary.image = item.imageInfo
+    if (item.createdAt) summary.createdAt = item.createdAt
+    const changedAt = item.updatedAt || item.createdAt
+    if (changedAt) summary.updatedAt = changedAt
+    if (item.lastError) summary.lastError = item.lastError
+    if (item.jobID) summary.jobId = item.jobID
+    return summary
+  }
+
+  /**
+   * Upstream's `status` in a form a client can switch on.
+   *
+   * The three vocabularies CubeAPI uses do not agree — create answers `PENDING`,
+   * the status endpoint answers lowercase `building` | `ready` | `error`, and the
+   * template list answers `READY` | `BUILDING` | `FAILED` — so they are folded
+   * here, case-insensitively, and anything unrecognised becomes `unknown` rather
+   * than being rounded to the nearest familiar word.
+   */
+  private toBuildState(status: string | null | undefined): TemplateBuildState {
+    switch ((status ?? '').toLowerCase()) {
+      case 'pending':
+      case 'queued':
+      case 'accepted':
+        return 'queued'
+      case 'building':
+      case 'running':
+        return 'building'
+      case 'ready':
+      case 'succeeded':
+      case 'success':
+        return 'ready'
+      case 'error':
+      case 'failed':
+        return 'failed'
+      default:
+        return 'unknown'
+    }
+  }
+
+  private toBuildJob(job: CubeTemplateBuildJob): TemplateBuildJob {
+    const mapped: TemplateBuildJob = {
+      templateId: job.templateID,
+      buildId: job.jobID,
+      status: job.status,
+      state: this.toBuildState(job.status),
+      progress: job.progress ?? 0,
+    }
+    if (job.phase) mapped.phase = job.phase
+    return mapped
+  }
+
+  /**
+   * Build a template from a container image.
+   *
+   * Returns as soon as CubeMaster has accepted the job, because a build takes
+   * minutes and holding the request open for it would time out somewhere in the
+   * middle with nothing to show. The caller polls `getTemplateBuildStatus` with the
+   * `buildId` this returns.
+   *
+   * Two things are worth knowing before calling it. `GET /templates/{id}` **404s
+   * until the build finishes** — the id in this response is real, but the template
+   * behind it does not exist yet — so status is the only endpoint that will answer
+   * during a build. And a build that reaches `READY` does not promise a bootable
+   * sandbox: CubeMaster wraps the image, it does not add to it, so an image with no
+   * long-lived PID 1 (a bare `alpine`, say) produces a template that builds
+   * perfectly and then fails at `POST /sandboxes`. Build from an image that runs
+   * envd if the sandbox is meant to accept commands or files.
+   */
+  async createTemplate(
+    user: AuthenticatedUser,
+    body: CreateTemplateBody,
+  ): Promise<TemplateBuildJob> {
+    const wantsGuestAgentInjection = body.injectGuestAgent === true
+    if (wantsGuestAgentInjection) {
+      if (!this.ociGuestAgentInjector) {
+        throw new AppError(
+          503,
+          'template_oci_unavailable',
+          'Automatic guest-agent (envd) injection is not enabled on this deployment. Configure CUBE_MASTER_URL and CUBE_ENVD_BINARY_PATH, or build via /templates/docker + /templates/from-sandbox.',
+        )
+      }
+    } else if (!this.nativeTemplateBuilds) {
+      throw new AppError(
+        503,
+        'template_oci_unavailable',
+        'Customer OCI builds are unavailable because the native builder cannot enforce funded resource limits. Set injectGuestAgent: true (when enabled) or capture a funded disposable build sandbox with /templates/from-sandbox.',
+      )
+    }
+    // Attribute builds to the requested project, or the workspace Default.
+    // The resolver also enforces project-bound keys before the native build.
+    const projectId = await this.projectResolver.resolveForCreate(user, body.projectId)
+    const subject = this.billing.subjectOf(user)
+    await this.assertProjectBudget(subject, projectId)
+    if (wantsGuestAgentInjection) {
+      await this.billing.assertCanCreateSandbox(subject, {
+        requestedCpuMilli: body.cpu,
+        requestedMemoryMib: body.memory,
+      })
+    }
+    const request: CreateTemplateRequest = {
+      image: body.image,
+      writableLayerSize: body.writableLayerSize,
+    }
+    if (body.name !== undefined) request.name = body.name
+    if (body.backend !== undefined) request.backend = body.backend
+    if (body.user !== undefined) request.user = body.user
+    if (body.qos !== undefined) request.qos = body.qos
+    if (body.lifecycle !== undefined) request.lifecycle = body.lifecycle
+    if (body.cpu !== undefined) request.cpu = body.cpu
+    if (body.memory !== undefined) request.memory = body.memory
+    if (body.maxCpu !== undefined) request.maxCpu = body.maxCpu
+    if (body.maxMemory !== undefined) request.maxMemory = body.maxMemory
+    // Upstream takes environment as KEY=VALUE strings, not a map.
+    if (body.env !== undefined) {
+      request.env = Object.entries(body.env).map(([key, value]) => `${key}=${value}`)
+    }
+    if (body.command !== undefined) request.command = body.command
+    if (body.args !== undefined) request.args = body.args
+    // The guest agent's ports are always exposed, whatever the caller asked for.
+    // Measured: a template built without them boots and then refuses every command
+    // and file call with a transport-level failure, because nothing routes to envd
+    // — the installer's own base template exposes exactly these two. A caller's
+    // `exposedPorts` are about their application, so the two sets are merged rather
+    // than one overriding the other.
+    const exposedPorts = [...new Set([...ENVD_PORTS, ...(body.exposedPorts ?? [])])].sort(
+      (left, right) => left - right,
+    )
+    request.exposedPorts = exposedPorts
+    if (body.probePort !== undefined) request.probePort = body.probePort
+    if (body.probePath !== undefined) request.probePath = body.probePath
+    if (body.allowInternetAccess !== undefined) {
+      request.allowInternetAccess = body.allowInternetAccess
+    }
+    if (body.allowOut !== undefined) request.allowOut = body.allowOut
+    if (body.denyOut !== undefined) request.denyOut = body.denyOut
+    if (body.dns !== undefined) request.dns = body.dns
+    if (body.registryUsername !== undefined) request.registryUsername = body.registryUsername
+    if (body.registryPassword !== undefined) request.registryPassword = body.registryPassword
+    if (body.instanceType !== undefined) request.instanceType = body.instanceType
+
+    const job = wantsGuestAgentInjection
+      ? await this.ociGuestAgentInjector!.createTemplateWithEnvd(request)
+      : await this.cubeApi.createTemplate(request)
+    try { await this.templateStore.insert({
+      source: 'user', alias: null, published: false,
+      templateId: job.templateID,
+      ownerSub: user.sub,
+      organizationId: user.organizationId ?? null,
+      projectId,
+      createdAt: new Date().toISOString(),
+      image: body.image,
+      buildId: job.jobID,
+      ...(body.name === undefined ? {} : { name: body.name }),
+    }, user.apiKeyId) } catch (error) {
+      // A failed ownership write must never return a publicly usable build.
+      await this.cubeApi.deleteTemplate(job.templateID).catch(cleanup => this.log.error({ templateId: job.templateID, err: cleanup }, 'unregistered build requires operator cleanup'))
+      throw error
+    }
+    // Registry credentials are never logged, here or anywhere: they are the one
+    // field in the request that is a secret rather than a setting.
+    this.log.info(
+      { templateId: job.templateID, buildId: job.jobID, ownerSub: user.sub, image: body.image },
+      'template build accepted',
+    )
+    this.audit.record(user, { action: 'template.build', resourceType: 'template', resourceId: job.templateID })
+    return this.toBuildJob(job)
+  }
+
+  /** Capture only a clean, dedicated build VM; native operator authority stays here. */
+  private async assertDockerBuildSource(user: AuthenticatedUser, sandboxId: string): Promise<void> {
+    const source = await this.assertOwnedSandbox(user, sandboxId)
+    const info = await this.driver.getInfo(sandboxId)
+    if (source.template === this.internalTemplate || info.metadata['velos.conversation'] || info.metadata['corevelos.templateBuild'] !== 'true' || info.state !== 'running' || info.volumeMounts?.length) {
+      throw new AppError(409, 'template_source_invalid', 'Use a running disposable build sandbox with corevelos.templateBuild=true and no customer volume mounts or live Velos state.')
+    }
+    if (!this.captureTemplate) throw new AppError(503, 'template_capture_unavailable', 'Template capture must be enabled before preparing an image build.')
+  }
+
+  async prepareDockerTemplate(user: AuthenticatedUser, sandboxId: string, buildId: string, body: PrepareDockerTemplateBody) {
+    await this.assertOwnedSandboxBudget(user, sandboxId)
+    await this.assertDockerBuildSource(user, sandboxId)
+    return prepareDockerTemplate(this.driver, sandboxId, buildId, body)
+  }
+
+  async getDockerTemplatePreparation(user: AuthenticatedUser, sandboxId: string, buildId: string) {
+    await this.assertDockerBuildSource(user, sandboxId)
+    return getDockerTemplatePreparation(this.driver, sandboxId, buildId)
+  }
+
+  templateBuildCapabilities(): {
+    sandboxCapture: boolean
+    ociImport: boolean
+    ociGuestAgentInjection: boolean
+    capturePreservesMemory: true
+  } {
+    return {
+      sandboxCapture: this.captureTemplate !== undefined,
+      ociImport: this.nativeTemplateBuilds,
+      ociGuestAgentInjection: this.ociGuestAgentInjector !== undefined,
+      capturePreservesMemory: true,
+    }
+  }
+
+  async createTemplateFromSandbox(user: AuthenticatedUser, body: CreateTemplateFromSandboxBody): Promise<TemplateBuildJob> {
+    const source = await this.assertOwnedSandboxBudget(user, body.sandboxId)
+    if (!this.captureTemplate) throw new AppError(503, 'template_capture_unavailable', 'Sandbox template capture is disabled. The operator must configure CUBE_TEMPLATE_COMMIT_CLI. Use an available platform template until capture is enabled.')
+    const info = await this.driver.getInfo(body.sandboxId)
+    if (info.metadata.corevelosHostedRelease) throw conflict('Managed release runtimes cannot be exported as templates.')
+    if (source.template === this.internalTemplate || info.metadata['velos.conversation']) throw new AppError(409, 'template_source_invalid', 'The live Velos agent workspace cannot be captured. Create a separate clean build sandbox.')
+    if (info.metadata['corevelos.templateBuild'] !== 'true') throw new AppError(409, 'template_source_invalid', 'Use a disposable sandbox created with metadata corevelos.templateBuild=true.')
+    if (info.state !== 'running') throw new AppError(409, 'template_source_invalid', 'The build sandbox must be running before capture.')
+    if (info.volumeMounts?.length) throw new AppError(409, 'template_source_invalid', 'Build sandboxes must not mount persistent customer volumes.')
+    if (body.dockerBuildId) {
+      try {
+        const prepared = await getDockerTemplatePreparation(this.driver, body.sandboxId, body.dockerBuildId)
+        if (prepared.state !== 'ready' || !prepared.imageId) throw new Error('not ready')
+        const binding = `python3 -c 'import json; p=json.load(open("/var/lib/corevelos-image/image.json")); assert p["buildId"] == "${body.dockerBuildId}" and p["imageId"] == "${prepared.imageId}"'`
+        const stopped = await this.driver.runCommand(body.sandboxId, { command: `${binding} && flock -n /var/lib/corevelos-image/build.lock corevelos-image stop && sync`, timeoutMs: 30_000 })
+        if (stopped.exitCode !== 0) throw new Error('not stopped')
+      } catch {
+        // This refusal is definitive: the native adapter has NOT been called.
+        // A guest read/stop timeout must not become an unknown native capture.
+        throw new AppError(409, 'template_source_invalid', 'Could not confirm a ready Docker preparation and clean daemon stop. Inspect this build sandbox and retry capture with the same key after resolving it.')
+      }
+    }
+    const job = await this.captureTemplate(body.sandboxId)
+    try {
+      await this.templateStore.insert({
+        source: 'user', alias: null, published: false, templateId: job.templateID,
+        ownerSub: user.sub, organizationId: source.organizationId, projectId: source.projectId,
+        createdAt: new Date().toISOString(), buildId: job.jobID, image: '', captureSandboxId: body.sandboxId,
+        ...(body.name === undefined ? {} : { name: body.name }),
+      }, user.apiKeyId)
+    } catch (error) {
+      await this.cubeApi.deleteTemplate(job.templateID).catch(() => this.log.error({ templateId: job.templateID }, 'unregistered capture requires operator cleanup'))
+      throw error
+    }
+    await this.billing.recorder.snapshotCreated({ subjectId: source.organizationId ?? source.ownerSub,
+      resourceId: job.templateID, attributes: { sandboxId: body.sandboxId, source: 'template_capture' },
+      openedByKeyId: this.billing.credentialKeyOf(user), projectId: source.projectId ?? undefined })
+    this.audit.record(user, { action: 'template.build', resourceType: 'template', resourceId: job.templateID, details: { sourceSandboxId: body.sandboxId } })
+    return this.toBuildJob(job)
+  }
+
+  /**
+   * Rebuild a template from the spec it already has.
+   *
+   * Useful for one thing: picking up a moved tag, or a host whose guest components
+   * have been upgraded since the template was built. It does not re-pull — the
+   * phase reported is `SNAPSHOTTING` — and it cannot change the spec, so the
+   * request body is empty by contract.
+   */
+  async rebuildTemplate(user: AuthenticatedUser, templateId: string): Promise<TemplateBuildJob> {
+    const record = await this.assertOwnedTemplate(user, templateId)
+    if (!this.nativeTemplateBuilds) throw new AppError(503, 'template_oci_unavailable', 'Customer native rebuilds are unavailable. Prepare and capture a new funded build sandbox instead.')
+    const job = await this.cubeApi.rebuildTemplate(record.templateId)
+    await this.templateStore.update(record.templateId, { buildId: job.jobID })
+    this.log.info(
+      { templateId, buildId: job.jobID, ownerSub: user.sub },
+      'template rebuild accepted',
+    )
+    return this.toBuildJob(job)
+  }
+
+  async getTemplateBuildStatus(
+    user: AuthenticatedUser,
+    templateId: string,
+    buildId: string,
+  ): Promise<TemplateBuildStatus> {
+    const record = await this.assertOwnedTemplate(user, templateId)
+    if (record.buildId !== buildId) throw notFound('Template build was not found.')
+    const status = await this.cubeApi.getTemplateBuildStatus(record.templateId, buildId)
+    const mapped: TemplateBuildStatus = {
+      templateId: status.templateID || templateId,
+      buildId: status.buildID || buildId,
+      status: status.status,
+      state: this.toBuildState(status.status),
+      progress: status.progress ?? 0,
+    }
+    if (status.message) mapped.message = status.message
+    return mapped
+  }
+
+  /**
+   * What upstream has to say about a build.
+   *
+   * Not a build log in the Docker sense, and the response schema says so: CubeMaster
+   * reports the phase it is in, so `lines` is one or two entries like
+   * `[building] UNPACKING` rather than a transcript. It is exposed anyway because it
+   * is the only place a failure reason appears alongside the phase it failed in, and
+   * because a client polling for progress should not have to guess which endpoint
+   * will eventually carry real output if upstream starts capturing it.
+   */
+  async getTemplateBuildLogs(
+    user: AuthenticatedUser,
+    templateId: string,
+    buildId: string,
+  ): Promise<TemplateBuildLogs> {
+    const record = await this.assertOwnedTemplate(user, templateId)
+    if (record.buildId !== buildId) throw notFound('Template build was not found.')
+    const logs = await this.cubeApi.getTemplateBuildLogs(record.templateId, buildId)
+    return {
+      templateId,
+      buildId: logs.buildID || buildId,
+      status: logs.status ?? 'unknown',
+      state: this.toBuildState(logs.status),
+      progress: logs.progress ?? 0,
+      lines: (logs.lines ?? []).filter((line): line is string => typeof line === 'string'),
+    }
+  }
+
+  private toTemplateDetail(detail: CubeTemplateDetail): TemplateDetail {
+    const mapped: TemplateDetail = this.toTemplateSummary(detail)
+    if (detail.networkType) mapped.networkType = detail.networkType
+    if (detail.storageBackend) mapped.storageBackend = detail.storageBackend
+    if (detail.configuredQos) mapped.configuredQos = detail.configuredQos
+    if (typeof detail.allowInternetAccess === 'boolean') {
+      mapped.allowInternetAccess = detail.allowInternetAccess
+    }
+    if (Array.isArray(detail.replicas)) mapped.replicaCount = detail.replicas.length
+    const annotations = detail.createRequest?.annotations
+    if (annotations && Object.keys(annotations).length > 0) mapped.annotations = annotations
+    return mapped
+  }
+
+  private catalogSummary(item: CubeTemplateSummary, record?: TemplateRecord): TemplateSummary {
+    const summary = this.toTemplateSummary(item)
+    if (summary.templateId === this.defaultTemplate) summary.isDefault = true
+    summary.source = record?.source ?? 'snapshot'
+    summary.canManage = record?.source === 'user'
+    // Native public flags/aliases do not confer platform authorization.
+    summary.public = record?.source === 'platform' && record.published
+    if (record) {
+      summary.aliases = record.alias ? [record.alias] : []
+      if (record.name) summary.name = record.name
+      if (record.source === 'user') summary.createdBy = record.createdBy ?? 'user'
+      if (record.source === 'user' && record.projectId) summary.projectId = record.projectId
+      if (record.buildId) summary.jobId = record.buildId
+      const updatedAt = [record.updatedAt, summary.updatedAt, summary.createdAt, record.createdAt]
+        .filter((value): value is string => value !== undefined && Number.isFinite(Date.parse(value)))
+        .sort((left, right) => Date.parse(right) - Date.parse(left))[0]
+      if (updatedAt) summary.updatedAt = updatedAt
+    }
+    return summary
+  }
+
+  async listTemplates(user: AuthenticatedUser, query: ListTemplatesQuery): Promise<ListTemplatesResponse> {
+    const [items, records] = await Promise.all([this.cubeApi.listTemplates(query.instanceType), this.catalogRecords()])
+    const visible = new Map((await this.projectResolver.filterAccessible(user, records.filter(r => r.source === 'user'))).map(r => [r.templateId,r]))
+    for (const r of records) if (r.source === 'platform' && r.published) visible.set(r.templateId,r)
+    const snapshots = new Set((await this.projectResolver.filterAccessible(user, await this.storageStore.all('snapshot'))).map(r => r.snapshotId))
+    const templates: TemplateSummary[] = []
+    for (const item of items) {
+      const kind = this.templateKind(item.templateID)
+      if (query.kind !== 'all' && query.kind !== kind) continue
+      const record = visible.get(item.templateID)
+      if (kind === 'snapshot' ? !snapshots.has(item.templateID) : !record) continue
+      if (query.source && query.source !== 'all' && record?.source !== query.source) continue
+      templates.push(this.catalogSummary(item,record))
+    }
+    if (query.offset === undefined && query.limit === undefined) return { templates }
+
+    templates.sort((left, right) => left.templateId.localeCompare(right.templateId))
+    const offset = query.offset ?? 0
+    const end = offset + (query.limit ?? 50)
+    return {
+      templates: templates.slice(offset, end),
+      ...(end < templates.length ? { nextOffset: end } : {}),
+    }
+  }
+
+  async getTemplate(user: AuthenticatedUser, reference: string): Promise<TemplateDetail> {
+    let record: TemplateRecord | undefined
+    if (this.templateKind(reference) === 'snapshot') await this.assertOwnedSnapshot(user, reference)
+    else record = await this.ownTemplate(user, reference)
+    const detail = await this.cubeApi.getTemplate(record?.templateId ?? reference)
+    return { ...this.toTemplateDetail(detail), ...this.catalogSummary(detail,record) }
+  }
+
+  /** Admin inventory includes quarantined native entries, but never promotes them. */
+  async adminTemplateCatalog(): Promise<{ templates: Array<TemplateSummary & { registered: boolean; published: boolean }> }> {
+    const [items,records] = await Promise.all([this.cubeApi.listTemplates(),this.catalogRecords()])
+    const byId = new Map(records.map(r => [r.templateId,r]))
+    return { templates: items.filter(i => this.templateKind(i.templateID) === 'template').map(i => {
+      const r = byId.get(i.templateID)
+      return { ...this.toTemplateSummary(i), ...(r ? this.catalogSummary(i,r) : {}), registered: !!r, published: r?.published ?? false, canManage: false }
+    }) }
+  }
+
+  async publishPlatformTemplate(templateId: string, name: string, alias: string | null, published: boolean): Promise<TemplateDetail> {
+    if (!published) alias = null
+    if (alias && !/^corevelos-[a-z0-9][a-z0-9-]{0,53}$/.test(alias)) throw conflict('Platform aliases must start with corevelos-')
+    if (published && templateId === this.internalTemplate && templateId !== this.defaultTemplate) throw conflict('The Velos Agent runtime must remain private')
+    const existing = await this.templateStore.get(templateId)
+    if (existing?.source === 'user') throw conflict('A workspace template cannot be promoted through platform publication')
+    const detail = await this.cubeApi.getTemplate(templateId)
+    if (detail.templateID !== templateId || this.templateKind(templateId) !== 'template') throw notFound('Use the canonical template ID')
+    if (published && (detail.status !== 'READY' || !(await this.templateReadiness(detail)))) {
+      throw conflict('Publication requires a READY replica on a healthy, schedulable node')
+    }
+    if (templateId === this.defaultTemplate && !published) throw conflict('The configured default template must remain published')
+    await this.templateStore.publishPlatform({ templateId, source: 'platform', ownerSub: '', organizationId: null, projectId: null,
+      createdAt: existing?.createdAt ?? detail.createdAt ?? new Date().toISOString(), image: detail.imageInfo ?? '',
+      buildId: detail.jobID ?? '', name, alias, published }, this.defaultTemplate)
+    const record = await this.templateStore.get(templateId)
+    return { ...this.toTemplateDetail(detail), ...this.catalogSummary(detail,record) }
+  }
+
+  /** Workspace aliases live in Postgres, never Cube's global namespace.
+   * Resolve and authorize the canonical ID before touching the native image.
+   * A native detail must exist before aliasing a build that has not finished.
+   */
+  async setTemplateAlias(
+    user: AuthenticatedUser,
+    templateId: string,
+    alias: string | null,
+  ): Promise<TemplateDetail> {
+    const record = await this.assertOwnedTemplate(user, templateId)
+    const normalised = alias === null || alias === '' ? null : alias
+    if (normalised && (normalised.startsWith('corevelos-') || normalised.startsWith('tpl-') || normalised.startsWith('snap-') ||
+      (await this.catalogRecords()).some(r => r.source === 'platform' && r.alias === normalised))) {
+      throw conflict('That alias is reserved for the platform catalog')
+    }
+    const detail = await this.cubeApi.getTemplate(record.templateId)
+    await this.templateStore.update(record.templateId, { alias: normalised })
+    this.audit.record(user, { action: 'template.alias', resourceType: 'template', resourceId: record.templateId, details: { alias: normalised } })
+    this.log.info({ templateId: record.templateId, ownerSub: user.sub, alias: normalised }, 'workspace template alias set')
+    const updated = await this.templateStore.get(record.templateId)
+    return { ...this.toTemplateDetail(detail), ...this.catalogSummary(detail, updated ?? record) }
+  }
+
+  /**
+   * Reclaim a template built through this API.
+   *
+   * Only those: an id this service did not issue is the operator's, and reclaiming
+   * the deployment's base image on a caller's request would take every other
+   * tenant's sandboxes with it. A **failed** build is deletable for the same reason
+   * it is listable — it holds an artifact and a registry row, and leaving it as the
+   * only trace of a mistyped image would make the catalog grow forever.
+   *
+   * `sync=true` again, so a 200 means the extents are gone rather than queued.
+   */
+  async deleteTemplate(
+    user: AuthenticatedUser,
+    templateId: string,
+  ): Promise<DeleteTemplateResponse> {
+    const record = await this.assertOwnedTemplate(user, templateId)
+    templateId = record.templateId
+    try {
+      await this.cubeApi.deleteTemplate(templateId)
+    } catch (error) {
+      if (isSnapshotInUse(error)) {
+        throw new AppError(
+          409,
+          'conflict',
+          `Template ${templateId} is still the copy-on-write base of a running sandbox. Kill the sandboxes booted from it first, then reclaim the template.`,
+          { cause: error, details: { templateId } },
+        )
+      }
+      // Retain durable ownership on ambiguous/transient upstream failure.
+      if (!(error instanceof AppError && error.statusCode === 404)) throw error
+    }
+    await this.templateStore.delete(templateId)
+    await this.billing.recorder.snapshotDeleted({ resourceId: templateId })
+    this.audit.record(user, { action: 'template.delete', resourceType: 'template', resourceId: templateId })
+    this.log.info({ templateId, ownerSub: user.sub }, 'template deleted')
+    return { status: 'deleted', templateId }
+  }
+
+  /**
+   * Reclaim a snapshot's storage.
+   *
+   * CubeAPI has no `DELETE /snapshots/{id}`; snapshots are registry entries whose
+   * ids carry a `snap-` prefix, so the delete goes through the template route.
+   * Before this existed the catalog could only grow — a snapshot taken by this
+   * service was reclaimable only with `cubemastercli` on the host.
+   *
+   * The registry entry is dropped once the upstream delete has been attempted, for
+   * the same reason `kill` does it: if that delete failed, this process must not
+   * keep advertising a snapshot it can no longer roll back to.
+   *
+   * One failure is the exception, and `fork` is what makes it common: a snapshot a
+   * running sandbox booted from is that sandbox's copy-on-write base, and upstream
+   * refuses to reclaim it while the reference is held. That snapshot is not lost —
+   * it is in use — so forgetting it would strand storage the caller owns with no
+   * way left to reclaim it. The entry survives, and the caller is told to kill the
+   * sandbox first rather than being handed an upstream error code.
+   */
+  async deleteSnapshot(
+    user: AuthenticatedUser,
+    snapshotId: string,
+  ): Promise<DeleteSnapshotResponse> {
+    if (!snapshotId.startsWith('snap-')) {
+      const matching = new Set<string>()
+      let nextToken: string | undefined
+      const seen = new Set<string>()
+      for (let page = 0; page < 50; page++) {
+        const result = await this.listSnapshots(user, { name: snapshotId, limit: 100, ...(nextToken ? { nextToken } : {}) })
+        for (const row of result.snapshots) if (row.names.includes(snapshotId)) matching.add(row.snapshotId)
+        if (matching.size > 1) throw conflict('More than one accessible snapshot has that name. Delete using its snapshot ID.')
+        if (!result.nextToken) break
+        if (seen.has(result.nextToken) || page === 49) throw new AppError(503, 'upstream_error', 'Snapshot name lookup did not finish.')
+        seen.add(result.nextToken)
+        nextToken = result.nextToken
+      }
+      const resolved = [...matching][0]
+      if (!resolved) throw notFound(`Snapshot ${snapshotId} was not found.`)
+      snapshotId = resolved
+    }
+    await this.assertOwnedSnapshot(user, snapshotId)
+    try {
+      await this.cubeApi.deleteTemplate(snapshotId)
+    } catch (error) {
+      if (isSnapshotInUse(error)) {
+        this.log.info(
+          { snapshotId, ownerSub: user.sub },
+          'snapshot reclaim refused: still the boot base of a running sandbox',
+        )
+        // Cube v0.7.1 (#1620) made referenced-snapshot deletes succeed — the
+        // row goes immediately, storage is reclaimed after the last reference
+        // releases — so this 409 should no longer fire on a current fabric.
+        // It stays for a fabric that still refuses (or a rollback): mapping
+        // the refusal to a conflict with the remedy in it beats passing an
+        // opaque upstream 500 through.
+        throw new AppError(
+          409,
+          'conflict',
+          `Snapshot ${snapshotId} is still the copy-on-write base of a running sandbox — most likely one forked from it. Kill that sandbox first, then reclaim the snapshot.`,
+          { cause: error, details: { snapshotId } },
+        )
+      }
+      if (!(error instanceof AppError && error.statusCode === 404)) throw error
+    }
+    await this.storageStore.delete('snapshot', snapshotId)
+    await this.billing.recorder.snapshotDeleted({ resourceId: snapshotId })
+    this.log.info({ snapshotId, ownerSub: user.sub }, 'snapshot deleted')
+    return { status: 'deleted', snapshotId }
+  }
+
+  /** Reachability of the CubeAPI gateway, for `GET /health`. */
+  async checkCubeHealth(): Promise<{ reachable: boolean; latencyMs?: number; error?: string }> {
+    const startedAt = Date.now()
+    try {
+      await this.cubeApi.health()
+      return { reachable: true, latencyMs: Date.now() - startedAt }
+    } catch (error) {
+      const message = error instanceof AppError ? error.message : String(error)
+      return { reachable: false, latencyMs: Date.now() - startedAt, error: message }
+    }
+  }
+
+  async checkCubeReadiness(): Promise<void> {
+    await this.cubeApi.checkInventoryReadiness()
+  }
+
+  /**
+   * One pass of the never-billed-if-never-reachable rule.
+   *
+   * Public so a test can drive it deterministically and an operator endpoint could later
+   * force one, exactly like the canary's `probeOnce`. Never throws: the caller is a
+   * timer, and a sweep that throws would stop protecting every later sandbox.
+   *
+   * The order of the three checks is the safety argument. Cheapest and most certain
+   * first (has anything ever reached it), then upstream state (is this even an outage
+   * rather than an ordinary expiry), and only then a live probe. Nothing is killed on
+   * the strength of silence alone, and nothing is voided unless the kill was confirmed —
+   * an unconfirmed kill leaves a MicroVM that may still be burning hardware, and
+   * discarding usage for hardware still in use is the one error this file must not make.
+   */
+  async sweepOrphans(): Promise<OrphanSweepResult> {
+    const result: OrphanSweepResult = {
+      examined: 0,
+      reachable: 0,
+      reaped: 0,
+      skipped: 0,
+      undecided: 0,
+    }
+    const cutoff = Date.now() - this.orphanGraceMs
+    const candidates = [...this.sandboxes.values()]
+      .filter(
+        (record) =>
+          record.firstGuestContactAt === undefined && Date.parse(record.createdAt) <= cutoff,
+      )
+      // Bounded on purpose. A globally broken guest path makes every tracked sandbox a
+      // candidate at once; a sweep that tried to settle all of them would run for as
+      // long as the fleet is large. The rest are picked up by the next sweep.
+      .slice(0, ORPHAN_SWEEP_BATCH)
+
+    for (const record of candidates) {
+      result.examined += 1
+      const sandboxId = record.sandboxId
+
+      let state: DriverSandboxInfo['state'] | undefined
+      try {
+        state = (await withDeadline(this.driver.getInfo(sandboxId), PROBE_TIMEOUT_MS, 'getInfo'))
+          .state
+      } catch (error) {
+        // Could not tell. Upstream unreachable is not evidence about the guest path,
+        // and this is the branch where guessing costs a customer their sandbox.
+        this.log.warn({ sandboxId, err: error }, 'orphan sweep: upstream did not answer')
+        result.undecided += 1
+        continue
+      }
+      if (state !== 'running') {
+        result.skipped += 1
+        continue
+      }
+
+      let probeError: unknown
+      try {
+        // Any answer at all proves the path works; the witness stamps contact, so a
+        // pre-warmed sandbox that is merely idle is never examined again.
+        await withDeadline(this.driver.listFiles(sandboxId, '/', 1), PROBE_TIMEOUT_MS, 'probe')
+        result.reachable += 1
+        continue
+      } catch (error) {
+        probeError = error
+      }
+
+      const verdict = probeVerdict(probeError)
+      if (verdict !== 'unreachable') {
+        // Spared, and counted for what it was. Note that a spared-by-error sandbox is
+        // *not* stamped as contacted — only a probe that actually resolved is — so it
+        // is examined again next sweep. That costs one probe and keeps the exemption
+        // meaning exactly what it says.
+        if (verdict === 'answered') result.reachable += 1
+        else if (verdict === 'gone') result.skipped += 1
+        else {
+          this.log.warn(
+            { sandboxId, err: probeError },
+            'orphan sweep: the probe settled nothing — leaving the sandbox alone',
+          )
+          result.undecided += 1
+        }
+        continue
+      }
+
+      // Last look before doing anything irreversible. A probe is not instantaneous,
+      // and in that window the owner may have used the sandbox successfully (which
+      // disproves the whole finding) or killed it themselves (in which case its meters
+      // are already closed on the ordinary path and re-closing them as voided would
+      // erase usage that really happened).
+      const current = this.sandboxes.get(sandboxId)
+      if (current === undefined) {
+        result.skipped += 1
+        continue
+      }
+      if (current.firstGuestContactAt !== undefined) {
+        result.reachable += 1
+        continue
+      }
+
+      // Running upstream, unreachable from outside, never once used: the outage
+      // signature. Kill first — confirmation is what licenses the void below.
+      try {
+        await this.driver.kill(sandboxId)
+      } catch (killError) {
+        this.log.error(
+          { sandboxId, err: killError },
+          'orphan sweep: could not kill an unreachable sandbox — it stays billed until it expires',
+        )
+        result.undecided += 1
+        continue
+      }
+      this.sandboxes.delete(sandboxId)
+      this.lastUpstreamIdleRefreshAt.delete(sandboxId)
+      this.driver.forget(sandboxId)
+      this.forgetExposure(sandboxId)
+      await this.billing.recorder.sandboxVoided({ sandboxId })
+      result.reaped += 1
+      // Alertable. One of these is a customer who could not use what they asked for;
+      // a run of them is the platform being broken for everybody.
+      this.log.error(
+        {
+          sandboxId,
+          ownerSub: record.ownerSub,
+          template: record.template,
+          createdAt: record.createdAt,
+          err: probeError,
+        },
+        'reaped an unreachable sandbox and voided its metering — the guest path is broken',
+      )
+    }
+    return result
+  }
+
+  /** Sandboxes this process is currently responsible for. Used by shutdown. */
+  trackedSandboxIds(): string[] {
+    return [...this.sandboxes.keys()]
+  }
+
+  /**
+   * Graceful shutdown. Every tracked MicroVM is killed so its loopback storage
+   * extents are released instead of waiting for the idle timeout — the registry
+   * is in-memory, so a restart could never reclaim them itself. Kills run
+   * concurrently and failures are logged, never thrown: shutdown must complete.
+   */
+  async shutdown(): Promise<void> {
+    const tracked = this.trackedSandboxIds()
+    if (!this.killOnShutdown) {
+      if (tracked.length > 0) {
+        this.log.warn(
+          { count: tracked.length },
+          'leaving sandboxes running (KILL_TRACKED_SANDBOXES_ON_SHUTDOWN=false)',
+        )
+      }
+      this.driver.forgetAll()
+      return
+    }
+
+    if (tracked.length > 0) {
+      this.log.info({ count: tracked.length }, 'killing tracked sandboxes before shutdown')
+    }
+    await Promise.all(
+      tracked.map(async (sandboxId) => {
+        try {
+          await this.driver.kill(sandboxId)
+          await this.billing.recorder.sandboxTerminated({ sandboxId })
+        } catch (error) {
+          this.log.error({ sandboxId, err: error }, 'failed to kill sandbox during shutdown')
+        } finally {
+          this.sandboxes.delete(sandboxId)
+          this.lastUpstreamIdleRefreshAt.delete(sandboxId)
+          this.forgetExposure(sandboxId)
+        }
+      }),
+    )
+    this.lastUpstreamIdleRefreshAt.clear()
+    // Durable storage outlives API processes and sandbox shutdown.
+    this.driver.forgetAll()
+  }
+}

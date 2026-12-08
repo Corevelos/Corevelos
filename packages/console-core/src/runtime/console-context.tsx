@@ -1,0 +1,140 @@
+import { createContext, useContext, type ReactNode } from 'react'
+import type { Project, SandboxDetailDto } from '@corevelos/contract'
+
+import type { NavEntry } from '../components/layout/nav'
+
+/**
+ * Core console route paths shared across OSS and Cloud shells.
+ * Cloud-only paths (`/billing`, `/usage`, `/organization`, `/auth/*`) are
+ * supplied exclusively by the Cloud shell via `extraNavItems` and slots.
+ */
+export type CoreRoutePath =
+  | '/machines'
+  | '/machines/$sandboxId'
+  | '/templates'
+  | '/volumes'
+  | '/snapshots'
+  | '/hosting'
+  | '/keys'
+  | '/webhooks'
+  | '/schedules'
+  | '/velos-ai'
+  | '/settings'
+
+export interface ConsoleFeatureFlags {
+  /** Multi-organization workspace switching (disabled in single-tenant self-hosted mode). */
+  multiWorkspace: boolean
+  /** Billing, usage, hourly burn rate, and run-cost UI (Cloud SaaS only). */
+  billing: boolean
+  /** Per-key managed AI Gateway model access toggle (`aiAccess`; Cloud SaaS only). */
+  managedAiKeys: boolean
+  /** Bring-Your-Own-Credentials (BYOC) LLM provider keys for Velos AI (OSS self-host). */
+  velosByoc: boolean
+  /** Monthly USD spend-cap fields on project settings (Cloud SaaS only). */
+  projectSpendCaps: boolean
+  /** Team member assignment tab on project settings (Cloud SaaS only). */
+  projectMembers: boolean
+}
+
+export interface ConsoleSessionInfo {
+  authenticated: boolean
+  /** Logical workspace scope (`'local'` in OSS; `orgId ?? sub` in Cloud). */
+  scopeId: string | null
+  actorLabel: string | null
+  signOut: () => void
+}
+
+export interface ConsoleSlots {
+  /** Top-of-shell banner (Cloud: ImpersonationBanner; OSS: omitted). */
+  topBanner?: ReactNode
+  /** Header workspace/project control (Cloud: Org + Project WorkspaceSwitcher; OSS: lightweight ProjectPicker). */
+  headerWorkspace?: ReactNode
+  /** Sidebar footer account menu (Cloud: AccountMenu with org/billing links; OSS: local admin sign-out). */
+  accountMenu?: ReactNode | ((props: { onNavigate?: () => void }) => ReactNode)
+  /** Optional billing/usage rows injected into Sandbox Inspector Overview. */
+  sandboxInspectorRows?: (sandbox: SandboxDetailDto) => ReactNode
+  /** Optional detail/usage panel rendered above the API key table when a key is selected. */
+  keyDetailPanel?: (props: {
+    keyId: string
+    filter: Record<string, string | undefined>
+    onFilterChange: (patch: Record<string, string | undefined>) => void
+    onClose: () => void
+  }) => ReactNode
+  /** Optional extra security rows injected into Settings -> Security. */
+  settingsSecurityExtra?: ReactNode
+  /** Optional Cloud Workspace switcher & org link section in Settings -> Workspace. */
+  settingsWorkspaceSection?: ReactNode
+  /** Optional project usage spend row in Settings -> Projects -> Detail. */
+  projectUsageRow?: (projectId: string) => ReactNode
+  /** Optional project members access tab in Settings -> Projects -> Detail. */
+  projectMembersTab?: (project: Project) => ReactNode
+}
+
+export interface ConsoleNavigateOptions {
+  to?: string
+  params?: Record<string, string>
+  search?: Record<string, unknown> | ((prev: Record<string, unknown>) => Record<string, unknown>)
+  hash?: string
+  replace?: boolean
+}
+
+export interface ConsoleRuntimeConfig {
+  edition: 'oss' | 'cloud'
+  features: ConsoleFeatureFlags
+  session?: ConsoleSessionInfo
+  /** Full navigation items rendered in NavRail (defaults to edition-appropriate list). */
+  navItems?: readonly NavEntry[]
+  /** Extra leader shortcuts merged under `g <key>` in AppShell (e.g. `b` -> `/billing` in Cloud). */
+  extraLeaderShortcuts?: Record<string, () => void>
+  /** Named UI slots for shell-specific chrome without Cloud imports in core components. */
+  slots?: ConsoleSlots
+  /** Optional router navigation override (defaults to TanStack Router's `useNavigate`). */
+  navigate?: (options: ConsoleNavigateOptions) => void
+}
+
+export const DEFAULT_CLOUD_FEATURES: ConsoleFeatureFlags = {
+  multiWorkspace: true,
+  billing: true,
+  managedAiKeys: true,
+  velosByoc: false,
+  projectSpendCaps: true,
+  projectMembers: true,
+}
+
+export const DEFAULT_OSS_FEATURES: ConsoleFeatureFlags = {
+  multiWorkspace: false,
+  billing: false,
+  managedAiKeys: false,
+  velosByoc: true,
+  projectSpendCaps: false,
+  projectMembers: false,
+}
+
+const DEFAULT_RUNTIME: ConsoleRuntimeConfig = {
+  edition: 'cloud',
+  features: DEFAULT_CLOUD_FEATURES,
+}
+
+const ConsoleRuntimeContext = createContext<ConsoleRuntimeConfig>(DEFAULT_RUNTIME)
+
+export function ConsoleProvider({
+  value,
+  children,
+}: {
+  value: ConsoleRuntimeConfig
+  children?: ReactNode
+}) {
+  return <ConsoleRuntimeContext.Provider value={value}>{children}</ConsoleRuntimeContext.Provider>
+}
+
+export function useConsoleRuntime(): ConsoleRuntimeConfig {
+  return useContext(ConsoleRuntimeContext)
+}
+
+export function useConsoleFeatures(): ConsoleFeatureFlags {
+  return useContext(ConsoleRuntimeContext).features
+}
+
+export function useConsoleSlots(): ConsoleSlots {
+  return useContext(ConsoleRuntimeContext).slots ?? {}
+}

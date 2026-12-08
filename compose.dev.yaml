@@ -1,0 +1,30 @@
+name: corevelos-dev
+
+services:
+  postgres:
+    image: postgres:17-bookworm
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5432:5432"
+    environment:
+      POSTGRES_USER: corevelos
+      POSTGRES_PASSWORD: devpassword
+      POSTGRES_DB: corevelos_dev
+    volumes:
+      - corevelos_dev_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U corevelos -d corevelos_dev"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    profiles: ["redis"]
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:6379:6379"
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+
+volumes:
+  corevelos_dev_pgdata:

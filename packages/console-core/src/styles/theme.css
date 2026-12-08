@@ -1,0 +1,417 @@
+/**
+ * Corevelos dark-mode brand system. Brand anchor is for identity and accents;
+ * primary controls use a brighter fill with Deep Pine Ink labels. Fixed ramps
+ * live in @theme; semantic surface and status tokens remain theme-aware.
+ */
+
+@theme {
+  --font-sans:
+    ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial,
+    'Noto Sans', sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji';
+  --font-mono:
+    ui-monospace, 'JetBrains Mono', 'SFMono-Regular', 'SF Mono', Menlo, Monaco, Consolas,
+    'Liberation Mono', 'Courier New', monospace;
+
+  /* ── Responsive PaaS typography scale (rem bounds preserve OS text-scale) ─
+     Mobile (<640px) → Tablet (~768px) → Desktop (>=1280px) at 16px base:
+     xs:   12.5px → 13px   → 13.5px  (dense labels, meta, table headers, menu rows)
+     sm:   14px   → 14.5px → 15px    (body copy, inputs, buttons, table cells, nav)
+     base: 16px   → 16.5px → 17px    (card titles, section subheadings)
+     lg:   18px   → 19px   → 20px    (dialog titles, section headings H2)
+     xl:   20px   → 22px   → 24px    (dashboard page H1 benchmark)
+     2xl:  22px   → 25px   → 28px    (settings/auth H1, KPI figures)
+     3xl:  26px   → 30px   → 34px    (hero metrics)
+     4xl:  32px   → 36px   → 40px
+     5xl:  40px   → 45px   → 52px
+  */
+  --text-xs: clamp(0.78125rem, 0.754rem + 0.112vw, 0.84375rem);
+  --text-xs--line-height: 1.4;
+  --text-sm: clamp(0.875rem, 0.8475rem + 0.112vw, 0.9375rem);
+  --text-sm--line-height: 1.45;
+  --text-base: clamp(1rem, 0.9725rem + 0.112vw, 1.0625rem);
+  --text-base--line-height: 1.5;
+  --text-lg: clamp(1.125rem, 1.07rem + 0.225vw, 1.25rem);
+  --text-lg--line-height: 1.35;
+  --text-xl: clamp(1.25rem, 1.14rem + 0.45vw, 1.5rem);
+  --text-xl--line-height: 1.28;
+  --text-2xl: clamp(1.375rem, 1.21rem + 0.674vw, 1.75rem);
+  --text-2xl--line-height: 1.22;
+  --text-3xl: clamp(1.625rem, 1.406rem + 0.899vw, 2.125rem);
+  --text-3xl--line-height: 1.15;
+  --text-4xl: clamp(2rem, 1.725rem + 0.9vw, 2.5rem);
+  --text-4xl--line-height: 1.1;
+  --text-5xl: clamp(2.5rem, 2.1rem + 1.35vw, 3.25rem);
+  --text-5xl--line-height: 1.05;
+
+  /* ── Brand: the ribbon's warm end. Primary actions, focus, identity. ──── */
+  --color-brand-50: oklch(0.972 0.024 170);
+  --color-brand-100: oklch(0.94 0.045 170);
+  --color-brand-200: oklch(0.888 0.078 170);
+  --color-brand-300: oklch(0.812 0.148 168);
+  --color-brand-400: oklch(0.745 0.146 169);
+  --color-brand-500: oklch(0.672 0.14 172);
+  --color-brand-600: oklch(0.588 0.124 174);
+  --color-brand-700: oklch(0.492 0.104 176);
+  --color-brand-800: oklch(0.402 0.084 177);
+  --color-brand-900: oklch(0.325 0.066 178);
+  --color-brand-950: oklch(0.232 0.048 180);
+
+  /* ── Accent: the ribbon's cold end. Secondary emphasis, links, charts. ── */
+  --color-accent-50: oklch(0.968 0.02 220);
+  --color-accent-100: oklch(0.93 0.038 220);
+  --color-accent-200: oklch(0.872 0.062 220);
+  --color-accent-300: oklch(0.760 0.112 218);
+  --color-accent-400: oklch(0.760 0.112 218);
+  --color-accent-500: oklch(0.64 0.098 220);
+  --color-accent-600: oklch(0.556 0.09 222);
+  --color-accent-700: oklch(0.468 0.078 224);
+  --color-accent-800: oklch(0.386 0.062 226);
+  --color-accent-900: oklch(0.314 0.05 228);
+  --color-accent-950: oklch(0.226 0.038 230);
+
+  /*
+   * Neutrals, tinted toward the brand hue at very low chroma (0.003–0.013).
+   * A pure grey next to a saturated teal reads as slightly magenta; carrying a
+   * trace of the brand hue through the greys removes that. Named `ink` rather
+   * than `neutral` so it cannot be confused with — or silently override —
+   * Tailwind's stock `neutral` ramp. Extra 850/925/975 steps exist because a
+   * dark console needs finer separation at the bottom than the default scale
+   * provides.
+   */
+  --color-ink-50: oklch(0.984 0.003 178);
+  --color-ink-100: oklch(0.962 0.004 178);
+  --color-ink-200: oklch(0.922 0.006 178);
+  --color-ink-300: oklch(0.862 0.007 178);
+  --color-ink-400: oklch(0.702 0.009 178);
+  --color-ink-500: oklch(0.576 0.01 178);
+  --color-ink-600: oklch(0.468 0.011 178);
+  --color-ink-700: oklch(0.372 0.012 178);
+  --color-ink-800: oklch(0.276 0.013 178);
+  --color-ink-850: oklch(0.228 0.013 178);
+  --color-ink-900: oklch(0.196 0.012 178);
+  --color-ink-925: oklch(0.174 0.012 178);
+  --color-ink-950: oklch(0.148 0.011 178);
+  --color-ink-975: oklch(0.122 0.01 178);
+
+  /*
+   * Status hues, deliberately far from the brand hue in both directions so a
+   * badge is distinguishable from a brand chip at a glance and under the common
+   * red-green deficiencies. `warn` is amber, `danger` rose, `info` blue, and
+   * `agent` violet — the last reserved for the future sandbox-building agent so
+   * its surfaces never borrow the brand colour and imply general availability.
+   */
+  --color-warn-300: oklch(0.878 0.114 84);
+  --color-warn-400: oklch(0.836 0.136 80);
+  --color-warn-500: oklch(0.796 0.146 78);
+  --color-warn-600: oklch(0.7 0.136 68);
+  --color-warn-900: oklch(0.34 0.072 66);
+  --color-warn-950: oklch(0.256 0.056 64);
+
+  --color-danger-300: oklch(0.812 0.114 18);
+  --color-danger-400: oklch(0.736 0.162 18);
+  --color-danger-500: oklch(0.652 0.196 18);
+  --color-danger-600: oklch(0.572 0.196 20);
+  --color-danger-900: oklch(0.332 0.114 20);
+  --color-danger-950: oklch(0.252 0.086 20);
+
+  --color-info-300: oklch(0.822 0.084 250);
+  --color-info-400: oklch(0.75 0.114 250);
+  --color-info-500: oklch(0.68 0.14 250);
+  --color-info-600: oklch(0.594 0.148 252);
+  --color-info-900: oklch(0.336 0.09 254);
+  --color-info-950: oklch(0.252 0.07 256);
+
+  --color-agent-300: oklch(0.822 0.09 300);
+  --color-agent-400: oklch(0.75 0.126 300);
+  --color-agent-500: oklch(0.68 0.16 300);
+  --color-agent-600: oklch(0.594 0.164 302);
+  --color-agent-900: oklch(0.336 0.1 304);
+  --color-agent-950: oklch(0.252 0.078 306);
+
+  /* Interactive tokens: HEX references are the brand-guide sRGB equivalents. */
+  --color-brand-primary: var(--color-brand-500); /* #00B18C, identity only */
+  --color-primary: oklch(0.745 0.146 169); /* #16C99C */
+  --color-primary-hover: oklch(0.812 0.148 168); /* #36DFB3 */
+  --color-primary-active: oklch(0.672 0.140 172); /* #00B18C */
+  --color-secondary-base: oklch(0.640 0.098 220); /* #379AB5 */
+  --color-secondary-luminous: oklch(0.760 0.112 218); /* #4CC3E0 */
+  --color-secondary-ink: oklch(0.210 0.035 220); /* #041B24 */
+  --color-secondary-tint: oklch(0.640 0.098 220 / 0.12);
+  --color-secondary-border: oklch(0.640 0.098 220 / 0.35);
+  --color-secondary-hover: oklch(0.640 0.098 220 / 0.20);
+
+  /* ── Shape: compact details, crisp controls, slightly softer surfaces. ──── */
+  --radius-xs: 0.125rem;
+  --radius-sm: 0.1875rem;
+  --radius-md: 0.25rem;
+  --radius-lg: 0.375rem;
+  --radius-xl: 0.5rem;
+  --radius-2xl: 0.625rem;
+  --radius-3xl: 0.75rem;
+  --radius-4xl: 1rem;
+
+  /* Shadows are reserved for content that actually overlays the page. */
+  --shadow-overlay: 0 4px 8px oklch(0 0 0 / 0.42), 0 24px 56px -12px oklch(0 0 0 / 0.62);
+
+  /* ── Motion ───────────────────────────────────────────────────────────── */
+  --animate-pulse-state: pulse-state 1.6s ease-in-out infinite;
+  --animate-velos-in: velos-in 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+  --animate-velos-reveal: velos-reveal 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  --animate-velos-shimmer: velos-shimmer 1.8s linear infinite;
+  --animate-velos-dot: velos-dot 1.2s ease-in-out infinite;
+  --animate-velos-working: velos-working 1.8s ease-in-out infinite;
+  --animate-velos-status-in: velos-status-in 150ms ease-out;
+}
+
+@keyframes pulse-state {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.32;
+  }
+}
+
+/* No height/filter animation or persistent compositor-layer promotion. */
+@keyframes velos-reveal {
+  from {
+    opacity: 0.4;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes velos-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes velos-shimmer {
+  from {
+    background-position: -180% 0;
+  }
+  to {
+    background-position: 180% 0;
+  }
+}
+
+@keyframes velos-working {
+  0%, 100% { opacity: 0.55; transform: scale(0.94); }
+  50% { opacity: 1; transform: scale(1); }
+}
+
+@keyframes velos-status-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes velos-dot {
+  0%,
+  100% {
+    transform: translateY(0);
+    opacity: 0.4;
+  }
+  50% {
+    transform: translateY(-3px);
+    opacity: 1;
+  }
+}
+
+/*
+ * ── Semantic layer (dark is the default) ─────────────────────────────────
+ * A console is looked at for hours next to a terminal, so dark is the default
+ * rather than an option. Surfaces climb in lightness as they come forward:
+ * sunken (sidebar, terminal, code wells) → base (page, controls, menus) →
+ * raised (panels, cards) → overlay (other elevated surfaces).
+ * secondary-bg serves dialogs and other secondary surfaces, near the dark primary.
+ */
+:root {
+  color-scheme: dark;
+
+  --surface-sunken: oklch(0.112 0.01 178);
+  --surface-base: oklch(0.14 0.011 178);
+  --secondary-bg: oklch(0.147 0.014 184);
+  --secondary-bg-hover: oklch(0.18 0.023 184);
+  --surface-raised: oklch(0.176 0.012 178);
+  --surface-overlay: oklch(0.206 0.013 178);
+  /* Controls and menus match the page canvas, not the sidebar or terminal. */
+  --surface-control: var(--surface-base);
+  --surface-hover: oklch(1 0 0 / 0.045);
+  --surface-active: oklch(1 0 0 / 0.075);
+  --surface-selected: oklch(0.672 0.14 172 / 0.14);
+  --surface-inverted: var(--color-ink-100);
+
+  --border-subtle: oklch(1 0 0 / 0.06);
+  --border-default: oklch(1 0 0 / 0.1);
+  --border-strong: oklch(1 0 0 / 0.18);
+  --border-brand: oklch(0.672 0.14 172 / 0.55);
+
+  --text-primary: var(--color-ink-100);
+  --text-secondary: var(--color-ink-300);
+  --text-muted: var(--color-ink-400);
+  --text-faint: oklch(0.6 0.01 178);
+  --text-inverted: var(--color-ink-950);
+  /* Deep Pine Ink (#031C16) on every primary control. */
+  --text-on-brand: oklch(0.205 0.035 172);
+  --text-link: var(--color-secondary-luminous);
+
+  --tone-brand: var(--color-brand-500);
+  --tone-info: var(--color-info-300);
+  --tone-warning: var(--color-warn-300);
+  --tone-danger: var(--color-danger-300);
+  --tone-agent: var(--color-agent-300);
+
+  --control-border: var(--color-ink-600);
+  --control-border-hover: var(--color-ink-500);
+
+  --chart-1: var(--color-brand-400);
+  --chart-2: var(--color-secondary-base);
+  --chart-3: var(--color-brand-200);
+
+  /* Focus is always neutral; brand colors never outline focused controls. */
+  --focus-ring: oklch(0.72 0 0 / 0.9);
+
+  --state-running: var(--color-brand-400);
+  --state-running-bg: oklch(0.745 0.146 169 / 0.14);
+  --state-paused: var(--color-warn-400);
+  --state-paused-bg: oklch(0.836 0.136 80 / 0.14);
+  --state-pausing: var(--color-accent-300);
+  --state-pausing-bg: var(--color-secondary-tint);
+  --state-error: var(--color-danger-400);
+  --state-error-bg: oklch(0.736 0.162 18 / 0.14);
+  --state-unknown: var(--color-ink-400);
+  --state-unknown-bg: oklch(1 0 0 / 0.06);
+
+  --brand-gradient: linear-gradient(
+    135deg,
+    var(--color-secondary-base) 0%,
+    var(--color-brand-500) 52%,
+    var(--color-brand-300) 100%
+  );
+}
+
+/*
+ * Light theme. Not a colour inversion — the ramp steps are re-chosen so
+ * contrast holds. Two things stay pinned to the dark ramp on purpose: the
+ * terminal and code wells (`--surface-sunken`), because a light terminal
+ * defeats the point of ANSI colours, and `--text-on-brand`, because the brand
+ * fill itself does not change.
+ */
+[data-theme='light'] {
+  color-scheme: light;
+
+  --surface-sunken: var(--color-ink-100);
+  --surface-base: var(--color-ink-50);
+  --secondary-bg: var(--surface-base);
+  --secondary-bg-hover: oklch(0.955 0.012 184);
+  --surface-raised: oklch(1 0 0);
+  --surface-overlay: oklch(1 0 0);
+  --surface-control: var(--surface-base);
+  --surface-hover: oklch(0.148 0.011 178 / 0.045);
+  --surface-active: oklch(0.148 0.011 178 / 0.08);
+  --surface-selected: oklch(0.588 0.124 174 / 0.12);
+  --surface-inverted: var(--color-ink-900);
+
+  --border-subtle: oklch(0.148 0.011 178 / 0.08);
+  --border-default: oklch(0.148 0.011 178 / 0.14);
+  --border-strong: oklch(0.148 0.011 178 / 0.24);
+  --border-brand: oklch(0.588 0.124 174 / 0.6);
+
+  --text-primary: var(--color-ink-900);
+  --text-secondary: var(--color-ink-700);
+  --text-muted: var(--color-ink-600);
+  --text-faint: oklch(0.54 0.01 178);
+  --text-inverted: var(--color-ink-50);
+  --text-link: var(--color-accent-700);
+
+  --tone-brand: var(--color-brand-700);
+  --tone-info: var(--color-info-900);
+  --tone-warning: var(--color-warn-900);
+  --tone-danger: var(--color-danger-900);
+  --tone-agent: var(--color-agent-900);
+
+  --control-border: var(--color-ink-500);
+  --control-border-hover: var(--color-ink-600);
+
+  --chart-1: var(--color-brand-700);
+  --chart-2: var(--color-accent-700);
+  --chart-3: var(--color-brand-800);
+
+  --focus-ring: oklch(0.4 0 0 / 0.9);
+
+  --state-running: var(--color-brand-700);
+  --state-running-bg: oklch(0.492 0.104 176 / 0.12);
+  --state-paused: var(--color-warn-900);
+  --state-paused-bg: oklch(0.7 0.136 68 / 0.14);
+  --state-pausing: var(--color-accent-700);
+  --state-pausing-bg: oklch(0.468 0.078 224 / 0.12);
+  --state-error: var(--color-danger-900);
+  --state-error-bg: oklch(0.572 0.196 20 / 0.12);
+  --state-unknown: var(--color-ink-600);
+  --state-unknown-bg: oklch(0.148 0.011 178 / 0.07);
+}
+
+/*
+ * Register the semantic tokens as Tailwind colours. `inline` matters: it makes
+ * `bg-surface-raised` emit `background-color: var(--surface-raised)` rather than
+ * baking in the resolved value, so flipping `data-theme` re-themes the whole
+ * console without a second set of utilities.
+ */
+@theme inline {
+  --color-surface-sunken: var(--surface-sunken);
+  --color-surface-base: var(--surface-base);
+  --color-secondary-bg: var(--secondary-bg);
+  --color-secondary-bg-hover: var(--secondary-bg-hover);
+  --color-surface-raised: var(--surface-raised);
+  --color-surface-overlay: var(--surface-overlay);
+  --color-surface-control: var(--surface-control);
+  --color-surface-hover: var(--surface-hover);
+  --color-surface-active: var(--surface-active);
+  --color-surface-selected: var(--surface-selected);
+  --color-surface-inverted: var(--surface-inverted);
+
+  --color-border-subtle: var(--border-subtle);
+  --color-border-default: var(--border-default);
+  --color-border-strong: var(--border-strong);
+  --color-border-brand: var(--border-brand);
+
+  --color-text-primary: var(--text-primary);
+  --color-text-secondary: var(--text-secondary);
+  --color-text-muted: var(--text-muted);
+  --color-text-faint: var(--text-faint);
+  --color-text-inverted: var(--text-inverted);
+  --color-text-on-brand: var(--text-on-brand);
+  --color-text-link: var(--text-link);
+
+  --color-tone-brand: var(--tone-brand);
+  --color-tone-info: var(--tone-info);
+  --color-tone-warning: var(--tone-warning);
+  --color-tone-danger: var(--tone-danger);
+  --color-tone-agent: var(--tone-agent);
+
+  --color-control-border: var(--control-border);
+  --color-control-border-hover: var(--control-border-hover);
+
+  --color-focus-ring: var(--focus-ring);
+
+  --color-state-running: var(--state-running);
+  --color-state-running-bg: var(--state-running-bg);
+  --color-state-paused: var(--state-paused);
+  --color-state-paused-bg: var(--state-paused-bg);
+  --color-state-pausing: var(--state-pausing);
+  --color-state-pausing-bg: var(--state-pausing-bg);
+  --color-state-error: var(--state-error);
+  --color-state-error-bg: var(--state-error-bg);
+  --color-state-unknown: var(--state-unknown);
+  --color-state-unknown-bg: var(--state-unknown-bg);
+}

@@ -1,0 +1,13 @@
+.git
+**/.git
+**/node_modules
+**/dist
+**/console-dist
+**/*.tsbuildinfo
+.env
+.env.*
+!.env.example
+data
+*.log
+coverage
+docs

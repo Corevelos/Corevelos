@@ -1,0 +1,71 @@
+{
+  "name": "@corevelos/control-plane",
+  "version": "1.0.0",
+  "description": "Corevelos open-source control plane library — MicroVM lifecycle, execution, files, PTY, hosting, Velos agent, schedules, webhooks, and MCP",
+  "author": "Corevelos",
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./*.js": {
+      "types": "./dist/*.d.ts",
+      "import": "./dist/*.js"
+    },
+    "./*": {
+      "types": "./dist/*.d.ts",
+      "import": "./dist/*.js"
+    }
+  },
+  "files": [
+    "dist",
+    "migrations",
+    "deploy",
+    "native",
+    "skills"
+  ],
+  "scripts": {
+    "build": "tsc -b",
+    "typecheck": "tsc -b"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "peerDependencies": {
+    "fastify": "^5.0.0",
+    "pg": "^8.0.0",
+    "zod": "^4.0.0"
+  },
+  "dependencies": {
+    "@babel/parser": "7.29.8",
+    "@corevelos/contract": "workspace:*",
+    "@e2b/code-interpreter": "2.7.2",
+    "@fastify/cookie": "11.1.2",
+    "@fastify/cors": "11.3.0",
+    "@fastify/rate-limit": "11.2.0",
+    "@fastify/sensible": "6.0.5",
+    "@fastify/swagger": "9.8.1",
+    "@fastify/swagger-ui": "6.1.1",
+    "@fastify/websocket": "11.3.8",
+    "@modelcontextprotocol/server": "2.3.1",
+    "e2b": "2.53.1",
+    "fastify-plugin": "6.0.0",
+    "fastify-type-provider-zod": "7.0.0",
+    "ioredis": "6.0.0",
+    "light-my-request": "6.6.0",
+    "ws": "8.23.1"
+  },
+  "devDependencies": {
+    "@types/node": "26.4.1",
+    "@types/pg": "8.23.1",
+    "@types/ws": "8.18.1",
+    "fastify": "5.12.7",
+    "pg": "8.23.0",
+    "typescript": "7.0.2",
+    "zod": "4.6.7"
+  }
+}

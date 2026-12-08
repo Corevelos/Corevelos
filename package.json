@@ -1,0 +1,34 @@
+{
+  "name": "corevelos",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Corevelos — open-source MicroVM sandbox & cloud PaaS control plane",
+  "author": "Corevelos",
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "packageManager": "pnpm@11.25.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Corevelos/Corevelos.git"
+  },
+  "scripts": {
+    "preinstall": "node scripts/check-workspace.mjs",
+    "build": "tsc -b && pnpm --filter @corevelos/oss-console run build",
+    "build:api": "tsc -b",
+    "build:console": "pnpm --filter @corevelos/oss-console run build",
+    "typecheck": "tsc -b && tsc --noEmit -p packages/console-core/tsconfig.json && pnpm --filter @corevelos/oss-api run typecheck && pnpm --filter @corevelos/oss-console run typecheck",
+    "dev:api": "pnpm --filter @corevelos/oss-api run dev",
+    "dev:console": "pnpm --filter @corevelos/oss-console run dev",
+    "migrate": "pnpm --filter @corevelos/oss-api run migrate",
+    "test": "pnpm --filter @corevelos/oss-api run test && pnpm --filter @corevelos/oss-console run test",
+    "check:boundary": "node scripts/check-oss-boundary.mjs",
+    "check:licenses": "node scripts/check-licenses.mjs",
+    "test:ci": "pnpm run check:boundary && pnpm run typecheck && pnpm run test"
+  },
+  "devDependencies": {
+    "typescript": "7.0.2"
+  }
+}

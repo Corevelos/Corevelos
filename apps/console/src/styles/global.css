@@ -1,0 +1,6 @@
+@import 'tailwindcss';
+@import 'tw-animate-css';
+@import '@corevelos/console-core/theme.css';
+
+@source '../../src';
+@source '../../../packages/console-core/src';

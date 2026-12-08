@@ -1,0 +1,163 @@
+/**
+ * Pure core control-plane configuration schema (`CoreConfigSchema`).
+ *
+ * Contains ONLY environment variables required by `@corevelos/control-plane`
+ * (sandbox runtime, Postgres, Redis rate limits, webhooks, schedules, Velos,
+ * App Hosting, MCP, OTel). Contains ZERO WorkOS, Creem, Cloudflare AI Gateway,
+ * billing, or platform-admin variables, and intentionally omits Cloud's
+ * `BILLING_STORAGE_MEASUREMENT !== 'node-agent'` boot lock on
+ * `SANDBOX_START_ADMISSION` so self-hosted OSS nodes can enable admission
+ * control with `LocalNodeCapacityProbe`.
+ */
+import { DEFAULT_VELOS_MODEL_ID } from '@corevelos/contract'
+import { z } from 'zod'
+
+const booleanish = (fallback: boolean) =>
+  z
+    .union([z.boolean(), z.enum(['true', 'false', '1', '0', 'yes', 'no', ''])])
+    .optional()
+    .transform((v) => {
+      if (v === undefined || v === '') return fallback
+      if (typeof v === 'boolean') return v
+      return v === 'true' || v === '1' || v === 'yes'
+    })
+
+export const CoreEnvSchema = z.object({
+  NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+  HOST: z.string().min(1).default('0.0.0.0'),
+  PORT: z.coerce.number().int().min(1).max(65535).default(8787),
+  LOG_LEVEL: z
+    .enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'])
+    .default('info'),
+  TRUST_PROXY: booleanish(false),
+  CORS_ORIGIN: z.string().min(1).default('*'),
+  CONSOLE_ORIGIN: z.string().default(''),
+  PUBLIC_API_URL: z.string().default(''),
+  AUTH_COOKIE_SECURE: booleanish(false),
+  ENABLE_DOCS: booleanish(true),
+  BODY_LIMIT_BYTES: z.coerce.number().int().positive().default(1_048_576),
+
+  // ── PostgreSQL ──────────────────────────────────────────────────────────
+  DATABASE_URL: z
+    .string()
+    .min(1)
+    .default('postgres://corevelos:devpassword@127.0.0.1:5432/corevelos_dev'),
+  DATABASE_SCHEMA: z
+    .string()
+    .regex(/^[a-z_][a-z0-9_]*$/, 'DATABASE_SCHEMA must be a valid unquoted Postgres identifier')
+    .default('public'),
+  DATABASE_POOL_MAX: z.coerce.number().int().min(1).max(200).optional(),
+  DATABASE_CONNECTION_TIMEOUT_MS: z.coerce.number().int().min(500).max(60_000).default(5_000),
+  DATABASE_QUERY_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(120_000).default(15_000),
+  DATABASE_STATEMENT_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(120_000).default(15_000),
+  DATABASE_LOCK_TIMEOUT_MS: z.coerce.number().int().min(200).max(60_000).default(5_000),
+
+  // ── Rate limiting & Redis ───────────────────────────────────────────────
+  REDIS_URL: z
+    .string()
+    .default('')
+    .refine((value) => {
+      if (!value) return true
+      try {
+        return ['redis:', 'rediss:'].includes(new URL(value).protocol)
+      } catch {
+        return false
+      }
+    }, 'REDIS_URL must be a redis:// or rediss:// URL'),
+  RATE_LIMIT_MAX: z.coerce.number().int().positive().optional(),
+  RATE_LIMIT_SANDBOX_CREATE_MAX: z.coerce.number().int().positive().optional(),
+  RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(60_000),
+  RATE_LIMIT_NAMESPACE: z.string().max(100).regex(/^[a-zA-Z0-9:_-]*$/).default(''),
+  RATE_LIMIT_POLICY_TTL_MS: z.coerce.number().int().min(1_000).max(60_000).default(30_000),
+  RATE_LIMIT_REDIS_CONNECT_TIMEOUT_MS: z.coerce.number().int().min(100).max(5_000).default(1_000),
+  RATE_LIMIT_REDIS_COMMAND_TIMEOUT_MS: z.coerce.number().int().min(100).max(5_000).default(1_000),
+
+  // ── API keys & scoped preview tokens ────────────────────────────────────
+  API_KEY_PEPPER: z.string().min(16).default('dev-insecure-pepper-change-in-production'),
+
+  // ── Sandbox runtime (CubeSandbox / E2B-compatible) ──────────────────────
+  E2B_DOMAIN: z.string().min(1).default('localhost:3000'),
+  E2B_API_URL: z.string().url().default('http://127.0.0.1:3000'),
+  E2B_API_KEY: z.string().min(1).default('dev-cubeapi-placeholder'),
+  E2B_SANDBOX_URL: z.string().default(''),
+  CUBE_SANDBOX_GATEWAY: z.string().default(''),
+  CUBE_TEMPLATE_ID: z.string().min(1).default('base'),
+  CUBE_MASTER_URL: z.string().default(''),
+  CUBE_MASTER_TOKEN: z.string().default(''),
+  CUBE_ENVD_BINARY_PATH: z.string().default(''),
+  CUBE_REQUEST_TIMEOUT_MS: z.coerce.number().int().positive().default(30_000),
+  CUBE_LIFECYCLE_TIMEOUT_MS: z.coerce.number().int().positive().default(120_000),
+  CUBE_SNAPSHOT_TIMEOUT_MS: z.coerce.number().int().positive().default(240_000),
+  SDK_REQUEST_TIMEOUT_MS: z.coerce.number().int().positive().default(60_000),
+
+  // ── Execution budgets & admission ───────────────────────────────────────
+  DEFAULT_SANDBOX_TIMEOUT_SECONDS: z.coerce.number().int().positive().default(600),
+  MAX_SANDBOX_TIMEOUT_SECONDS: z.coerce.number().int().positive().default(86_400),
+  DEFAULT_PAUSED_SANDBOX_TTL_SECONDS: z.coerce
+    .number()
+    .int()
+    .min(0)
+    .max(90 * 86_400)
+    .default(7 * 86_400),
+  SANDBOX_AUTOPAUSE_DEFAULT: booleanish(true),
+  IDLE_REAPER_INTERVAL_MS: z.coerce.number().int().min(0).max(3_600_000).default(30_000),
+  ORPHAN_GRACE_SECONDS: z.coerce.number().int().min(60).default(300),
+  ORPHAN_SWEEP_INTERVAL_SECONDS: z.coerce.number().int().min(15).default(60),
+  DEFAULT_COMMAND_TIMEOUT_MS: z.coerce.number().int().positive().default(120_000),
+  MAX_COMMAND_TIMEOUT_MS: z.coerce.number().int().positive().default(600_000),
+  DEFAULT_CODE_TIMEOUT_MS: z.coerce.number().int().positive().default(120_000),
+  SANDBOX_START_ADMISSION: booleanish(false),
+  SANDBOX_START_CONCURRENCY: z.coerce.number().int().min(1).max(128).default(16),
+  SANDBOX_START_QUEUE_MAX: z.coerce.number().int().min(48).max(2_000).default(256),
+  SANDBOX_MINING_POOL_BLOCK_ENABLED: booleanish(false),
+  GUEST_BUFFER_BUDGET_MIB: z.coerce.number().int().min(128).max(8_192).default(1_024),
+  GUEST_RESPONSE_BUDGET_MIB: z.coerce.number().int().min(128).max(8_192).default(512),
+  MAX_SANDBOXES_PER_USER: z.coerce.number().int().positive().default(10_000),
+  MAX_FILE_READ_BYTES: z.coerce.number().int().positive().default(4 * 1024 * 1024),
+  MAX_UPLOAD_BYTES: z.coerce.number().int().positive().default(32 * 1024 * 1024),
+  MAX_DOWNLOAD_BYTES: z.coerce.number().int().positive().default(32 * 1024 * 1024),
+  KILL_TRACKED_SANDBOXES_ON_SHUTDOWN: booleanish(false),
+
+  // ── Webhooks, Schedules, Velos, MCP, OTel ───────────────────────────────
+  SCHEDULES_POLL_MS: z.coerce.number().int().min(500).max(300_000).default(5_000),
+  VELOS_ENCRYPTION_KEY: z.string().default(''),
+  VELOS_TEMPLATE_ID: z.string().optional(),
+  VELOS_DEFAULT_MODEL_ID: z.string().min(1).default(DEFAULT_VELOS_MODEL_ID),
+  VELOS_SANDBOX_TIMEOUT_SECONDS: z.coerce.number().int().min(60).default(3_600),
+  VELOS_MAX_RUN_SECONDS: z.coerce.number().int().min(360).default(86_400),
+  VELOS_CREDENTIAL_LEASE_SECONDS: z.coerce.number().int().min(60).default(900),
+  VELOS_OPENCODE_PORT: z.coerce.number().int().min(1).max(65535).default(4096),
+  VELOS_OPENCODE_HEALTH_TIMEOUT_MS: z.coerce.number().int().min(1_000).default(45_000),
+  VELOS_REAPER_POLL_MS: z.coerce.number().int().min(1_000).default(30_000),
+  VELOS_IDLE_PAUSE_SECONDS: z.coerce.number().int().min(60).default(900),
+  VELOS_IDLE_STOP_SECONDS: z.coerce.number().int().min(60).default(86_400),
+  VELOS_MCP_ENABLED: booleanish(true),
+  VELOS_MCP_URL: z.string().default(''),
+  VELOS_MCP_ALLOW_HOST: booleanish(false),
+
+  MCP_ENABLED: booleanish(true),
+  MCP_PUBLIC_URL: z.string().optional(),
+  MCP_ALLOWED_ORIGINS: z.string().default(''),
+  MCP_READ_SCOPE: z.string().default('mcp:read'),
+  MCP_WRITE_SCOPE: z.string().default('mcp:write'),
+  MCP_MAX_CONCURRENT: z.coerce.number().int().min(1).max(500).default(64),
+  MCP_MAX_CONCURRENT_PER_USER: z.coerce.number().int().min(1).max(100).default(8),
+  MCP_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(600_000).default(360_000),
+})
+
+export type CoreEnv = z.infer<typeof CoreEnvSchema>
+
+export function parseCoreConfig(source: NodeJS.ProcessEnv = process.env) {
+  const env = CoreEnvSchema.parse(source)
+  return {
+    ...env,
+    DATABASE_POOL_MAX: env.DATABASE_POOL_MAX ?? (env.NODE_ENV === 'production' ? 20 : 16),
+    RATE_LIMIT_MAX: env.RATE_LIMIT_MAX ?? (env.NODE_ENV === 'production' ? 1_200 : 6_000),
+    RATE_LIMIT_SANDBOX_CREATE_MAX:
+      env.RATE_LIMIT_SANDBOX_CREATE_MAX ?? (env.NODE_ENV === 'production' ? 300 : 6_000),
+    isProduction: env.NODE_ENV === 'production',
+    isTest: env.NODE_ENV === 'test',
+  } as const
+}
+
+export type CoreConfig = ReturnType<typeof parseCoreConfig>
