@@ -11,3 +11,6 @@ data
 *.log
 coverage
 docs
+certs
+deploy
+compose*.yaml

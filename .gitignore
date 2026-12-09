@@ -13,3 +13,6 @@ packages/control-plane/deploy/hosted-env-exec-*
 packages/control-plane/deploy/hosting-websockets.whl
 __pycache__/
 *.pyc
+certs/*.pem
+certs/*.crt
+certs/*.key

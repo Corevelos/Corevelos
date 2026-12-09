@@ -1,0 +1,3 @@
+# Optional custom CA certificates (for example, mkcert rootCA.pem from Corevelos Runtime)
+# are placed here by ./scripts/setup.sh and mounted read-only at /certs inside the container.
+# All *.pem, *.crt, and *.key files in this directory are ignored by Git.

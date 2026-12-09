@@ -14,7 +14,9 @@ COPY packages/console-core/package.json ./packages/console-core/package.json
 COPY apps/api/package.json ./apps/api/package.json
 COPY apps/console/package.json ./apps/console/package.json
 
-RUN pnpm install --frozen-lockfile --filter @corevelos/oss-api... --filter @corevelos/oss-console...
+RUN pnpm_config_fetch_timeout=300000 pnpm_config_fetch_retries=5 \
+    pnpm install --frozen-lockfile --network-concurrency 8 \
+      --filter @corevelos/oss-api... --filter @corevelos/oss-console...
 
 COPY tsconfig.base.json tsconfig.json ./
 COPY packages/contract ./packages/contract

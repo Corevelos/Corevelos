@@ -1,0 +1,43 @@
+# Optional Automatic HTTPS Reverse Proxy Overlay (Caddy)
+# -----------------------------------------------------------------------------
+# Intended for split Control Plane + Compute deployments where ports 80 & 443
+# are free on the control-plane host.
+#
+# NOTE: On a single all-in-one server running Corevelos Runtime on the same host,
+# CubeProxy already binds ports 80 & 443 for *.<E2B_DOMAIN>. Use a separate host
+# or proxy on another IP/interface before enabling this overlay.
+#
+# Usage:
+#   CADDY_DOMAIN=sandboxes.example.com CADDY_EMAIL=ops@example.com \
+#     docker compose -f compose.yaml -f compose.caddy.yaml up -d
+# -----------------------------------------------------------------------------
+services:
+  corevelos:
+    environment:
+      PUBLIC_URL: https://${CADDY_DOMAIN:?Set CADDY_DOMAIN in .env (e.g. sandboxes.example.com)}
+      PUBLIC_API_URL: https://${CADDY_DOMAIN}
+      CORS_ORIGIN: https://${CADDY_DOMAIN}
+      TRUST_PROXY: "true"
+      AUTH_COOKIE_SECURE: "true"
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      corevelos:
+        condition: service_healthy
+    environment:
+      CADDY_DOMAIN: ${CADDY_DOMAIN}
+      CADDY_EMAIL: ${CADDY_EMAIL:-}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  caddy_data:
+  caddy_config:

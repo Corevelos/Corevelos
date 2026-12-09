@@ -1,11 +1,16 @@
 # Corevelos Self-Hosted Control Plane (Standalone OSS)
 # -----------------------------------------------------------------------------
-# Quickstart:
-#   cp .env.example .env
-#   docker compose up -d
+# Guided first-time setup (recommended):
+#   ./scripts/setup.sh
+#
+# Manual quickstart:
+#   cp .env.example .env && docker compose up -d
 #
 # Optional Redis rate limiting (for multi-replica deployments):
 #   docker compose --profile redis up -d
+#
+# Optional automatic HTTPS reverse proxy (split control-plane host):
+#   docker compose -f compose.yaml -f compose.caddy.yaml up -d
 # -----------------------------------------------------------------------------
 name: corevelos
 
@@ -38,7 +43,9 @@ services:
       retries: 10
 
   corevelos:
-    image: ${COREVELOS_IMAGE:-corevelos/corevelos:local}
+    # Uses prebuilt multi-arch image when pulled (`docker compose pull`), or builds
+    # cleanly from `./Dockerfile` on first `docker compose up -d` if not yet present locally.
+    image: ${COREVELOS_IMAGE:-ghcr.io/corevelos/corevelos:latest}
     build:
       context: .
       dockerfile: Dockerfile
@@ -60,6 +67,9 @@ services:
       COREVELOS_DATA_DIR: /data
     volumes:
       - corevelos_state:/data
+      # Optional custom CA certificates (for example, mkcert rootCA.pem from Corevelos Runtime).
+      # Place readable PEM files in ./certs/ and set NODE_EXTRA_CA_CERTS=/certs/<file>.pem in .env.
+      - ./certs:/certs:ro
     # Allows reaching a Corevelos-runtime node running on the Docker host
     extra_hosts:
       - "host.docker.internal:host-gateway"

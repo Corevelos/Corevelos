@@ -1,80 +1,227 @@
 # Self-Hosting Guide
 
-Run the Corevelos control plane and web console on your own Linux server in minutes using Docker Compose and PostgreSQL 17.
+Deploy Corevelos on your own Linux server or cloud fleet with zero vendor lock-in, zero telemetry, and full Apache-2.0 source visibility.
 
-## Prerequisites
+Choose the track that matches your environment:
+- [**Track 1: 5-Minute Single-Server Quickstart**](#track-1-5-minute-single-server-quickstart) — Fastest way to get started on one KVM/PVM Linux host.
+- [**Track 2: Production & Enterprise Topology**](#track-2-production--enterprise-topology) — Split control plane + compute fleet, automatic HTTPS (Caddy), external Postgres/Redis HA, custom PKI, observability, and backups.
+- [**Track 3: Local Source Development**](#track-3-local-source-development) — Hot-reload API + Vite console for contributors.
 
-- **Docker Engine** & **Docker Compose v2**
-- **Corevelos Runtime** (`Corevelos/Corevelos-runtime`, `v0.9.0-corevelos.2` or newer) running on a KVM-enabled Linux host reachable from the control plane container.
+---
 
-## Quickstart
+## Track 1: 5-Minute Single-Server Quickstart
+
+### Step 1: Install Corevelos Runtime & Build a Starter Template
+
+Corevelos boots hardware-isolated MicroVMs through [**Corevelos Runtime**](https://github.com/Corevelos/Corevelos-runtime) (bare-metal KVM on `x86_64`/`ARM64`, or any standard `x86_64` cloud VM via PVM).
+
+1. Follow the [**Corevelos Runtime Quick Start**](https://github.com/Corevelos/Corevelos-runtime/blob/main/docs/guide/quickstart.md). By default, the one-click installer exposes:
+   - **CubeAPI:** `:3000`
+   - **CubeOps:** `:3010`
+   - **CubeMaster:** `:8089`
+   - **CubeProxy:** `:443` (`*.cube.app` with an auto-generated `mkcert` root CA)
+
+2. Build at least one starter `READY` template on your runtime host (so Corevelos can boot Machines immediately):
+
+```bash
+cubemastercli tpl create-from-image \
+  --image cube-sandbox-int.tencentcloudcr.com/cube-sandbox/sandbox-code:latest \
+  --writable-layer-size 1G \
+  --expose-port 49999 \
+  --expose-port 49983 \
+  --probe 49999
+
+# Wait until status is READY
+cubemastercli tpl watch --job-id <job_id>
+```
+
+### Step 2: Run Guided Setup
 
 ```bash
 git clone https://github.com/Corevelos/Corevelos.git
 cd Corevelos
-cp .env.example .env
+./scripts/setup.sh
 ```
 
-Edit `.env` and set the runtime connection variables:
+What `./scripts/setup.sh` does automatically:
+1. Checks Docker Engine & Docker Compose v2.
+2. Generates a strong, URL-safe `POSTGRES_PASSWORD` (preventing special-character `DATABASE_URL` parse issues).
+3. Auto-detects a local Corevelos Runtime on `:3000`/`:3010` and copies any readable `mkcert` root CA into `./certs/cube-ca.pem` (`0644`, mounted read-only at `/certs/cube-ca.pem` inside the container).
+4. Writes `.env` with `0600` permissions (keeping `PUBLIC_URL`, `PUBLIC_API_URL`, and `CORS_ORIGIN` aligned).
+5. Pulls the prebuilt multi-arch image (`ghcr.io/corevelos/corevelos:latest`), or falls back automatically to building `./Dockerfile` locally.
+6. Starts PostgreSQL 17 and Corevelos, runs database migrations, generates cryptographic secrets in `/data/secrets.json` (`0600`), creates a `Default` project, syncs all `READY` runtime templates, and mints a first-boot API key at `/data/bootstrap-api-key.txt`.
 
-```env
-E2B_API_URL=http://host.docker.internal:8080
-E2B_API_KEY=your-cube-api-token
-CUBEOPS_URL=http://host.docker.internal:8081
-POSTGRES_PASSWORD=replace-with-strong-password
-```
+> **Automation / CI:** Run `./scripts/setup.sh --non-interactive --yes` with environment overrides (`E2B_API_URL`, `E2B_API_KEY`, `E2B_DOMAIN`, `PUBLIC_URL`).
 
-Start PostgreSQL 17 and the all-in-one control plane + console container:
+### Step 3: Verify & Open the Console
+
+Run the 7-layer doctor including a real end-to-end MicroVM boot, guest command, and cleanup:
 
 ```bash
-docker compose up -d
+./scripts/doctor.sh --live
 ```
 
-Open `http://localhost:8787` to create your local administrator account. On first boot, Corevelos automatically:
-1. Generates and persists cryptographic keys (`API_KEY_PEPPER`, `SESSION_SECRET`, `VELOS_ENCRYPTION_KEY`) in `/data/secrets.json` (`0600`) if unset in `.env`.
-2. Runs PostgreSQL schema migrations.
-3. Creates a `Default` project and mints an initial CLI/SDK API key saved to `/data/bootstrap-api-key.txt` (`0600`) and printed once in startup logs.
+Open **`http://localhost:8787`** in your browser to create your local admin account.
 
-## Authentication Modes
+---
+
+## Track 2: Production & Enterprise Topology
+
+For production workloads, separate the stateless Control Plane from your MicroVM Compute Fleet:
+
+```text
+Internet / Corporate VPN
+         │  HTTPS (443)
+         ▼
+┌──────────────────────────────────────────────────────────┐
+│  Control Plane Host (no KVM required)                    │
+│  ┌──────────────┐   ┌───────────────────────────────┐    │
+│  │ Caddy (TLS)  │──▶│ Corevelos Control Plane :8787 │    │
+│  └──────────────┘   │  API · Console · MCP · PTY    │    │
+│                     └──────┬─────────────┬──────────┘    │
+│                            │             │               │
+│                 Managed PostgreSQL 17   Redis (optional) │
+└────────────────────────────┼─────────────┼───────────────┘
+                             │ Private VPC / WireGuard
+                             ▼
+┌──────────────────────────────────────────────────────────┐
+│  Compute Fleet (Corevelos Runtime — Bare-Metal / K8s)    │
+│  • CubeAPI (:3000) + CubeOps (:3010)                     │
+│  • CubeProxy (:443, *.sandbox.example.com)               │
+│  • N KVM Compute Nodes (Cubelet + CubeHypervisor)        │
+└──────────────────────────────────────────────────────────┘
+```
+
+### Automatic HTTPS With Caddy (`compose.caddy.yaml`)
+
+On a dedicated control-plane host where ports `80` and `443` are free:
+
+```bash
+# In .env:
+#   CADDY_DOMAIN=sandboxes.example.com
+#   CADDY_EMAIL=ops@example.com
+#   E2B_API_URL=http://10.0.1.10:3000
+#   CUBEOPS_URL=http://10.0.1.10:3010
+#   E2B_DOMAIN=sandbox.example.com
+#   CUBE_SANDBOX_GATEWAY=dns    # when wildcard DNS resolves *.sandbox.example.com
+
+docker compose -f compose.yaml -f compose.caddy.yaml up -d
+```
+
+`compose.caddy.yaml` automatically enables `TRUST_PROXY=true`, `AUTH_COOKIE_SECURE=true`, HTTP/3, Let's Encrypt TLS, unbuffered SSE streams, and WebSocket upgrades for PTY terminals and live previews.
+
+> **Single-host note:** On an all-in-one host where Corevelos Runtime runs on the same machine, CubeProxy already binds ports `80` and `443`. Do not enable `compose.caddy.yaml` on that host unless CubeProxy is bound to a separate interface/IP.
+
+### Pinning Container Releases & Supply-Chain Verification
+
+Prebuilt multi-arch images (`linux/amd64`, `linux/arm64`) are published to GitHub Container Registry with build provenance attestations:
+
+```env
+# Pin an immutable release tag or digest in .env:
+COREVELOS_IMAGE=ghcr.io/corevelos/corevelos:v0.1.0
+```
+
+Verify image provenance with GitHub CLI:
+
+```bash
+gh attestation verify oci://ghcr.io/corevelos/corevelos:latest --owner Corevelos
+```
+
+### Custom CA / Corporate PKI Trust
+
+Place any PEM-encoded root CA inside `./certs/` (for example, `./certs/cube-ca.pem`, readable `chmod 644`) and set:
+
+```env
+NODE_EXTRA_CA_CERTS=/certs/cube-ca.pem
+```
+
+`./certs` is mounted read-only at `/certs` inside the non-root `node` container, and Corevelos merges the CA with Node's default roots so both internal runtime TLS and external HTTPS (webhooks, GitHub, LLM providers) validate cleanly.
+
+### Authentication Modes
 
 Set `COREVELOS_AUTH_MODE` in `.env`:
 
 | Mode | Behavior |
 | :--- | :--- |
-| `local` *(default)* | Single local admin email/password (`scrypt` hashed in PostgreSQL) with `HttpOnly; SameSite=Lax` session cookies and double-submit CSRF protection. First boot opens `/setup` until one admin is created. |
-| `api-key` | Browser dashboard signs in directly with any valid `cv_...` API key, stored sealed in an `HttpOnly` cookie. |
+| `local` *(default)* | Single local admin email/password (`scrypt` hashed in PostgreSQL) with `HttpOnly; SameSite=Lax` session cookies and double-submit CSRF protection. First boot opens the setup screen until one admin exists. |
+| `api-key` | Browser dashboard signs in directly with any valid `cv_...` API key, sealed with AES-256-GCM in an `HttpOnly` cookie. |
 | `none` | Pre-authenticated local operator mode. Strictly restricted to loopback (`127.0.0.1` / `::1`) unless `COREVELOS_ALLOW_INSECURE_NO_AUTH=true` is explicitly set. |
 
 All modes accept `Authorization: Bearer cv_...` for REST, SDK, CLI, and `/mcp` traffic.
 
-## Exposing Behind a Reverse Proxy (Caddy / Nginx / Traefik)
+### Multi-Replica Scaling, Observability & Backups
 
-When terminating TLS at a reverse proxy:
+- **Redis rate limits (multi-replica):**
+  ```bash
+  REDIS_URL=redis://redis:6379 docker compose --profile redis up -d
+  ```
+- **External PostgreSQL:** Override `DATABASE_URL` in a compose override or run the container directly against RDS / Cloud SQL / self-managed Postgres 17.
+- **OpenTelemetry:** Set `OTEL_EXPORTER_OTLP_ENDPOINT` (and optional `OTEL_EXPORTER_OTLP_HEADERS`) to export control-plane traces and metrics to Grafana Tempo, Datadog, Honeycomb, or Jaeger.
+- **PostgreSQL backup:**
+  ```bash
+  docker compose exec -T postgres pg_dump -U "${POSTGRES_USER:-corevelos}" "${POSTGRES_DB:-corevelos}" \
+    | gzip > "corevelos-backup-$(date +%Y%m%d%H%M%S).sql.gz"
+  ```
+- **Secrets persistence:** Back up the `corevelos_state` Docker volume (`/data/secrets.json`) or provide explicit `API_KEY_PEPPER`, `SESSION_SECRET`, and `VELOS_ENCRYPTION_KEY` via your secret manager (Vault, AWS Secrets Manager, SOPS).
 
-```env
-PUBLIC_URL=https://sandboxes.example.com
-PUBLIC_API_URL=https://sandboxes.example.com
-CORS_ORIGIN=https://sandboxes.example.com
-TRUST_PROXY=true
-AUTH_COOKIE_SECURE=true
-```
+### Security Posture Checklist
 
-Ensure WebSocket upgrades (`Upgrade` and `Connection` headers) are forwarded for `/api/v1/sandboxes/:id/pty` and `/api/v1/preview/*`.
+- Non-root container runtime (`USER node`), zero shell required for `HEALTHCHECK`.
+- Internal cryptographic keys persisted at `0600` or injected from secret stores.
+- Control plane binds `127.0.0.1:8787` by default unless fronted by Caddy or explicitly bound via `COREVELOS_BIND`.
+- Restricted sandboxes (`exposure: "restricted"`, default) require per-sandbox CubeProxy traffic tokens on every port including `envd` (`49983`) and Jupyter (`49999`).
+- Zero telemetry, zero license server checks, zero external phone-home calls.
 
-## Optional Redis Rate Limiting
+### Upgrading
 
-For multi-replica deployments, enable the built-in Redis Compose profile:
-
-```bash
-REDIS_URL=redis://redis:6379 docker compose --profile redis up -d
-```
-
-## Upgrading
+Using prebuilt images:
 
 ```bash
 git pull
 docker compose pull
+docker compose up -d
+```
+
+Building from source:
+
+```bash
+git pull
 docker compose up -d --build
 ```
 
 Database migrations run automatically on startup (`COREVELOS_AUTO_MIGRATE=true`).
+
+---
+
+## Track 3: Local Source Development
+
+For contributors running the API and Vite console directly on their workstation:
+
+```bash
+# 1. Start local Postgres 17 (127.0.0.1:5432)
+docker compose -f compose.dev.yaml up -d
+
+# 2. Configure root .env (automatically loaded by pnpm run dev:api)
+cp .env.example .env
+# Set DATABASE_URL=postgres://corevelos:devpassword@127.0.0.1:5432/corevelos_dev
+# Set E2B_API_URL=http://127.0.0.1:3000 and CUBEOPS_URL=http://127.0.0.1:3010
+
+# 3. Install & run
+pnpm install
+pnpm run dev:api      # http://127.0.0.1:8787
+pnpm run dev:console  # http://localhost:5174 (proxies /api and /health to :8787)
+```
+
+---
+
+## Troubleshooting
+
+Run `./scripts/doctor.sh` first — it pinpoints the failing layer in seconds. Common issues:
+
+| Symptom | Cause | Fix |
+| :--- | :--- | :--- |
+| `CubeAPI unreachable` from Docker while `curl 127.0.0.1:3000` works on host | CubeAPI is bound to `127.0.0.1:3000` only, or host firewall blocks Docker bridge (`172.17.0.0/16`) | Bind CubeAPI to `0.0.0.0:3000` (`CUBE_API_BIND=0.0.0.0:3000`) and allow traffic from the Docker bridge interface on ports `3000`, `3010`, `443`. |
+| VMs create (`201`), but commands/files return `502` / `unable to verify the first certificate` | Container does not trust the runtime's `mkcert` root CA for `*.cube.app` | Copy `/root/.local/share/mkcert/rootCA.pem` to `./certs/cube-ca.pem` (`chmod 644`), set `NODE_EXTRA_CA_CERTS=/certs/cube-ca.pem` in `.env`, and run `docker compose up -d`. |
+| `0 READY templates` banner or `404: template ... not found` | Fresh runtime install has no built templates yet | Build a starter template with `cubemastercli tpl create-from-image ...` (see Track 1, Step 1), then click **Sync from runtime** in the Console. |
+| `DATABASE_URL` parse error on container boot | `POSTGRES_PASSWORD` contains URL-reserved characters (`@`, `/`, `#`, `?`, `%`) | Use URL-safe alphanumeric characters (or run `./scripts/setup.sh`). |
+| Caddy fails to bind ports `80`/`443` | CubeProxy is already running on the same host | Use `compose.caddy.yaml` on a separate control-plane host, or put Corevelos behind your existing reverse proxy. |

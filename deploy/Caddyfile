@@ -1,0 +1,14 @@
+{
+	email {$CADDY_EMAIL}
+}
+
+{$CADDY_DOMAIN} {
+	encode zstd gzip
+
+	# WebSockets (PTY & live previews) and Server-Sent Events (SSE streams,
+	# /files/watch, Velos AI streams) require unbuffered flushing.
+	reverse_proxy corevelos:8787 {
+		flush_interval -1
+		header_up X-Real-IP {remote_host}
+	}
+}
