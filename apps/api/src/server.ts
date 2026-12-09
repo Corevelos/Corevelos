@@ -1,11 +1,25 @@
-import 'dotenv/config'
-import { getAppDb } from '@corevelos/control-plane/db/pool.js'
+import { existsSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { config as loadDotenv } from 'dotenv'
+import { getAppDb, probeSandboxGateway } from '@corevelos/control-plane'
 import { createOssApp } from './app.js'
 import { runOssBootstrap } from './bootstrap.js'
 import { parseOssConfig } from './config.js'
 import { runOssMigrations } from './migrate.js'
+import { configureOssSandboxTransport } from './sandboxTransport.js'
+
+const caCertsFromLaunchEnv = process.env.NODE_EXTRA_CA_CERTS
+// Load app-local `.env` first, then fall back to repo-root `.env` so
+// `cp .env.example .env && pnpm run dev:api` works without copying twice.
+// Existing shell environment variables always take precedence.
+const localEnvPath = resolve(process.cwd(), '.env')
+const repoRootEnvPath = fileURLToPath(new URL('../../../.env', import.meta.url))
+if (existsSync(localEnvPath)) loadDotenv({ path: localEnvPath })
+if (repoRootEnvPath !== localEnvPath && existsSync(repoRootEnvPath)) loadDotenv({ path: repoRootEnvPath })
 
 const config = parseOssConfig(process.env)
+const transport = configureOssSandboxTransport(config, { caCertsFromLaunchEnv })
 
 const db = getAppDb({
   connectionString: config.DATABASE_URL,
@@ -41,6 +55,17 @@ console.info(`  • Console / API : ${baseUrl}`)
 console.info(`  • Health        : ${baseUrl}/health`)
 console.info(`  • MCP endpoint  : ${baseUrl}/mcp`)
 console.info(`  • Auth mode     : ${config.COREVELOS_AUTH_MODE}`)
+console.info(
+  `  • Sandbox proxy : ${transport.sandboxGateway?.address ?? '(host DNS)'} (*.${config.E2B_DOMAIN})`,
+)
+if (app.templateSync.totalReady > 0) {
+  const defaultLabel = app.templateSync.defaultTemplateName
+    ? `${app.templateSync.defaultTemplateName} (${app.templateSync.defaultTemplateId})`
+    : app.templateSync.defaultTemplateId
+  console.info(`  • Templates     : ${app.templateSync.totalReady} ready · default: ${defaultLabel}`)
+} else if (app.templateSync.reachable) {
+  console.info('  • Templates     : 0 READY on Cube host — build one on /templates before creating VMs')
+}
 if (bootstrap.seededAdminEmail) {
   console.info(`  • Local admin   : ${bootstrap.seededAdminEmail} (seeded from env)`)
 }
@@ -55,6 +80,26 @@ if (bootstrap.bootstrapApiKey) {
   console.info('  ──────────────────────────────────────────────────────────')
 }
 console.info('')
+
+void probeSandboxGateway(transport.sandboxGateway ?? { domain: config.E2B_DOMAIN }).then(
+  (result) => {
+    const detail = {
+      domain: config.E2B_DOMAIN,
+      probed: result.hostname,
+      via: transport.sandboxGateway?.address ?? '(host resolver)',
+      reason: result.reason,
+      detail: result.detail,
+      remedy: result.remedy,
+      trafficAuthPatched: transport.sandboxTrafficAuth.patched,
+    }
+    if (result.reachable) app.log.info(detail, 'sandbox gateway reachable')
+    else
+      app.log.warn(
+        detail,
+        'sandbox gateway unreachable — sandboxes will start but exec, files and PTY will fail',
+      )
+  },
+)
 
 const shutdown = async (signal: string) => {
   app.log.info({ signal }, 'shutting down Corevelos OSS control plane')

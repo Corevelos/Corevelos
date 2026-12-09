@@ -6,11 +6,14 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { AddressInfo } from 'node:net'
 import { test } from 'node:test'
+import { AppError, mapSdkError } from '@corevelos/control-plane/errors.js'
+import { registerSandboxTrafficToken, unregisterSandboxTrafficToken } from '@corevelos/control-plane/sandboxEnvdAuth.js'
 
 import { parseOssConfig } from '../src/config.js'
 import { createOssApp } from '../src/app.js'
 import { runOssBootstrap } from '../src/bootstrap.js'
 import { createOssSchemaDb } from '../src/migrate.js'
+import { configureOssSandboxTransport } from '../src/sandboxTransport.js'
 import { InMemorySandboxDriver, startInMemoryCubeDouble } from './helpers/inMemoryRuntime.js'
 
 const TEST_DB_URL = process.env.DATABASE_URL ?? 'postgres://corevelos:devpassword@127.0.0.1:5432/corevelos_dev'
@@ -599,5 +602,233 @@ test('OSS COREVELOS_AUTH_MODE=api-key and COREVELOS_AUTH_MODE=none loopback guar
   } finally {
     await cube.close()
     await schema.drop()
+  }
+})
+
+test('OSS automatically syncs READY host Cube templates, resolves default template from host, and supports on-demand resync', async () => {
+  const schema = await createOssSchemaDb({ connectionString: TEST_DB_URL })
+  const driver = new InMemorySandboxDriver()
+  const cube = await startInMemoryCubeDouble(driver, [
+    {
+      templateID: 'tpl-local-base-0001',
+      status: 'READY',
+      public: true,
+      aliases: ['corevelos-local-base-clean'],
+      imageInfo: '127.0.0.1:15000/corevelos-local/base:clean@sha256:aaa',
+      createdAt: '2026-12-08T10:00:00Z',
+    },
+    {
+      templateID: 'tpl-local-docker-0002',
+      status: 'READY',
+      public: true,
+      aliases: ['corevelos-local-docker-clean'],
+      imageInfo: '127.0.0.1:15000/corevelos-local/docker:clean@sha256:bbb',
+      createdAt: '2026-12-08T11:00:00Z',
+    },
+    {
+      templateID: 'tpl-local-building-0003',
+      status: 'BUILDING',
+      public: true,
+      aliases: ['building-template'],
+      imageInfo: '127.0.0.1:15000/corevelos-local/building:latest',
+      createdAt: '2026-12-08T12:00:00Z',
+    },
+    {
+      templateID: 'snap-should-skip-0004',
+      status: 'READY',
+      public: false,
+      aliases: [],
+      imageInfo: '',
+      createdAt: '2026-12-08T12:00:00Z',
+    },
+    {
+      templateID: 'tpl-private-velos-0005',
+      status: 'READY',
+      public: false,
+      aliases: ['velos-internal'],
+      imageInfo: '127.0.0.1:15000/corevelos-local/velos:clean',
+      createdAt: '2026-12-08T12:00:00Z',
+    },
+  ])
+
+  const env: NodeJS.ProcessEnv = {
+    NODE_ENV: 'test',
+    COREVELOS_AUTH_MODE: 'none',
+    DATABASE_URL: TEST_DB_URL,
+    DATABASE_SCHEMA: schema.schema,
+    E2B_API_URL: cube.baseUrl,
+    E2B_API_KEY: 'oss-test-cube-key',
+    VELOS_TEMPLATE_ID: 'tpl-private-velos-0005',
+    // CUBE_TEMPLATE_ID intentionally omitted (defaults to 'base', which does not exist on Cube)
+  }
+
+  const app = await createOssApp({
+    config: parseOssConfig(env),
+    env,
+    db: schema.db,
+    ownsDb: false,
+    driver,
+    cubeApi: cube.client,
+    logger: false,
+  })
+
+  try {
+    // 1. Only READY non-snapshot, non-private-internal templates were synced, and Base was chosen as default
+    assert.equal(app.templateSync.syncedCount, 2)
+    assert.equal(app.templateSync.totalReady, 2)
+    assert.equal(app.templateSync.defaultTemplateId, 'tpl-local-base-0001')
+    assert.equal(app.templateSync.defaultResolvedFromHost, true)
+
+    // 2. GET /api/v1/templates returns both templates with Base marked as default
+    const listRes = await app.inject({
+      method: 'GET',
+      url: '/api/v1/templates?kind=template',
+      remoteAddress: '127.0.0.1',
+    })
+    assert.equal(listRes.statusCode, 200)
+    const listed = listRes.json() as {
+      templates: Array<{ templateId: string; name?: string; aliases: string[]; isDefault?: boolean }>
+    }
+    assert.equal(listed.templates.length, 2)
+    const baseTpl = listed.templates.find((t) => t.templateId === 'tpl-local-base-0001')
+    const dockerTpl = listed.templates.find((t) => t.templateId === 'tpl-local-docker-0002')
+    assert.ok(baseTpl)
+    assert.equal(baseTpl.name, 'Base')
+    assert.equal(baseTpl.isDefault, true)
+    assert.ok(baseTpl.aliases.includes('corevelos-base'))
+    assert.ok(dockerTpl)
+    assert.equal(dockerTpl.name, 'Docker')
+    assert.ok(dockerTpl.aliases.includes('corevelos-docker'))
+
+    // 3. Creating a VM with omitted template uses the resolved real host template ID (not phantom 'base')
+    const defaultCreate = await app.inject({
+      method: 'POST',
+      url: '/api/v1/sandboxes',
+      remoteAddress: '127.0.0.1',
+      payload: { metadata: { name: 'default-vm' } },
+    })
+    assert.equal(defaultCreate.statusCode, 201)
+    assert.equal((defaultCreate.json() as { template: string }).template, 'tpl-local-base-0001')
+
+    // 4. Creating a VM by explicit canonical template ID and by derived platform alias both work
+    const byIdCreate = await app.inject({
+      method: 'POST',
+      url: '/api/v1/sandboxes',
+      remoteAddress: '127.0.0.1',
+      payload: { template: 'tpl-local-docker-0002', metadata: { name: 'docker-vm' } },
+    })
+    assert.equal(byIdCreate.statusCode, 201)
+    assert.equal((byIdCreate.json() as { template: string }).template, 'tpl-local-docker-0002')
+
+    const byAliasCreate = await app.inject({
+      method: 'POST',
+      url: '/api/v1/sandboxes',
+      remoteAddress: '127.0.0.1',
+      payload: { template: 'corevelos-docker', metadata: { name: 'alias-vm' } },
+    })
+    assert.equal(byAliasCreate.statusCode, 201)
+    assert.equal((byAliasCreate.json() as { template: string }).template, 'tpl-local-docker-0002')
+
+    // 5. Adding another READY template on Cube later and calling POST /api/v1/templates/sync registers it idempotently
+    cube.templates.push({
+      templateID: 'tpl-local-chromium-0006',
+      status: 'READY',
+      public: true,
+      aliases: ['corevelos-local-chromium-clean'],
+      imageInfo: '127.0.0.1:15000/corevelos-local/chromium:clean@sha256:ccc',
+      createdAt: '2026-12-08T13:00:00Z',
+    })
+    const syncRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/templates/sync',
+      remoteAddress: '127.0.0.1',
+    })
+    assert.equal(syncRes.statusCode, 200)
+    const syncBody = syncRes.json() as { syncedCount: number; totalReady: number; defaultTemplateId: string }
+    assert.equal(syncBody.syncedCount, 1)
+    assert.equal(syncBody.totalReady, 3)
+    assert.equal(syncBody.defaultTemplateId, 'tpl-local-base-0001')
+  } finally {
+    await app.close()
+    await cube.close()
+    await schema.drop()
+  }
+})
+
+test('CubeApiClient and mapSdkError classify 404 template-not-found on create as not_found rather than sandbox_not_found or 502', async () => {
+  const driver = new InMemorySandboxDriver()
+  const cube = await startInMemoryCubeDouble(driver, [])
+  try {
+    // Native POST /sandboxes 404 (missing template) must NOT be misclassified as sandbox_not_found
+    await assert.rejects(
+      () => cube.client.createSandbox({ templateID: 'missing-tpl' }),
+      (error: unknown) => {
+        assert.ok(error instanceof AppError)
+        assert.equal(error.statusCode, 404)
+        assert.equal(error.code, 'not_found')
+        assert.match(error.message, /template missing-tpl not found/i)
+        return true
+      },
+    )
+
+    // POST /sandboxes/:id/pause 404 must still be classified as sandbox_not_found
+    await assert.rejects(
+      () => cube.client.pauseSandbox('sbx-does-not-exist'),
+      (error: unknown) => {
+        assert.ok(error instanceof AppError)
+        assert.equal(error.statusCode, 404)
+        assert.equal(error.code, 'sandbox_not_found')
+        return true
+      },
+    )
+
+    // SDK SandboxError('404: template base not found...') must map to 404 not_found (not 502 upstream_error)
+    const mapped = mapSdkError(
+      new Error('404: template base not found: failed to resolve template identifier "base": template not found'),
+      'create sandbox from template base',
+    )
+    assert.equal(mapped.statusCode, 404)
+    assert.equal(mapped.code, 'not_found')
+  } finally {
+    await cube.close()
+  }
+})
+
+test('configureOssSandboxTransport arms SDK env, gateway pin, and restricted envd traffic-token auth', () => {
+  const savedEnv = {
+    E2B_API_URL: process.env.E2B_API_URL,
+    E2B_API_KEY: process.env.E2B_API_KEY,
+    E2B_DOMAIN: process.env.E2B_DOMAIN,
+    E2B_SANDBOX_URL: process.env.E2B_SANDBOX_URL,
+  }
+  try {
+    const state = configureOssSandboxTransport({
+      E2B_API_URL: 'http://127.0.0.1:3000',
+      E2B_API_KEY: 'test-cube-key',
+      E2B_DOMAIN: 'sandbox.corevelos.test',
+      E2B_SANDBOX_URL: '',
+      CUBE_SANDBOX_GATEWAY: '',
+      NODE_EXTRA_CA_CERTS: '',
+    })
+
+    // 1. SDK env values are exported for @e2b/code-interpreter
+    assert.equal(process.env.E2B_API_URL, 'http://127.0.0.1:3000')
+    assert.equal(process.env.E2B_API_KEY, 'test-cube-key')
+    assert.equal(process.env.E2B_DOMAIN, 'sandbox.corevelos.test')
+
+    // 2. Empty CUBE_SANDBOX_GATEWAY falls back to E2B_API_URL host (127.0.0.1)
+    assert.ok(state.sandboxGateway !== null)
+    assert.equal(state.sandboxGateway.address, '127.0.0.1')
+
+    // 3. Restricted sandbox traffic-token auth patches global fetch + SDK undici
+    const allSeen = [...state.sandboxTrafficAuth.patched, ...state.sandboxTrafficAuth.skipped]
+    assert.ok(allSeen.includes('global') || state.sandboxTrafficAuth.patched.length > 0)
+    registerSandboxTrafficToken('sbx-transport-test', 'tok_test_123')
+    unregisterSandboxTrafficToken('sbx-transport-test')
+  } finally {
+    for (const [k, v] of Object.entries(savedEnv)) {
+      if (v === undefined) delete process.env[k]
+      else process.env[k] = v
+    }
   }
 })

@@ -483,13 +483,20 @@ export class CubeApiClient {
           `CubeAPI rejected the gateway credentials on ${where} — check E2B_API_KEY.`,
           { details: detail },
         )
-      case 404:
+      case 404: {
+        // Only operations addressed to a specific sandbox resource mean that a
+        // sandbox has vanished; a 404 on `POST /sandboxes`, `/templates`, or
+        // `/volumes` refers to a missing template or storage resource instead.
+        const isSandboxTarget = /^\/(?:v2\/)?sandboxes\/[^/]+/.test(options.path)
         return new AppError(
           404,
-          isVolume ? 'not_found' : 'sandbox_not_found',
-          `CubeAPI reports not found on ${where}.`,
+          isSandboxTarget ? 'sandbox_not_found' : 'not_found',
+          isSandboxTarget
+            ? `CubeAPI reports not found on ${where}.`
+            : `CubeAPI reports not found on ${where}: ${upstream}`,
           { details: detail },
         )
+      }
       case 408:
         return new AppError(504, 'sandbox_timeout', `CubeAPI timed out on ${where}: ${upstream}`, {
           details: detail,

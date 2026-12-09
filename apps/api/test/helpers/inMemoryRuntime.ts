@@ -2,7 +2,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { once } from 'node:events'
 import type { AddressInfo } from 'node:net'
 import { notFound, sandboxNotFound } from '@corevelos/control-plane/errors.js'
-import { CubeApiClient } from '@corevelos/control-plane/services/cubeApiClient.js'
+import { CubeApiClient, type CubeTemplateSummary } from '@corevelos/control-plane/services/cubeApiClient.js'
 import type {
   DriverCommandResult,
   DriverCreateOptions,
@@ -236,6 +236,7 @@ export class InMemorySandboxDriver implements SandboxDriver {
 export interface InMemoryCubeDouble {
   baseUrl: string
   client: CubeApiClient
+  templates: CubeTemplateSummary[]
   pauseCalls: string[]
   resumeCalls: string[]
   close: () => Promise<void>
@@ -252,7 +253,11 @@ async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknow
   }
 }
 
-export async function startInMemoryCubeDouble(driver: InMemorySandboxDriver): Promise<InMemoryCubeDouble> {
+export async function startInMemoryCubeDouble(
+  driver: InMemorySandboxDriver,
+  initialTemplates: CubeTemplateSummary[] = [],
+): Promise<InMemoryCubeDouble> {
+  const templates: CubeTemplateSummary[] = [...initialTemplates]
   const pauseCalls: string[] = []
   const resumeCalls: string[] = []
   const snapshots = new Map<string, { snapshotID: string; sandboxID: string; createdAt: string }>()
@@ -349,7 +354,48 @@ export async function startInMemoryCubeDouble(driver: InMemorySandboxDriver): Pr
 
     // Templates
     if (method === 'GET' && path === '/templates') {
-      return sendJson(res, 200, [])
+      return sendJson(res, 200, templates)
+    }
+
+    // Native sandbox create (used to test 404 template-not-found mapping)
+    if (method === 'POST' && (path === '/sandboxes' || path === '/v2/sandboxes')) {
+      const body = await readJsonBody(req)
+      const requestedTemplate = typeof body.templateID === 'string' ? body.templateID : ''
+      const match = templates.find(
+        (t) => t.templateID === requestedTemplate || t.aliases.includes(requestedTemplate),
+      )
+      if (!match) {
+        return sendJson(res, 404, {
+          message: `template ${requestedTemplate} not found: failed to resolve template identifier "${requestedTemplate}": template not found`,
+        })
+      }
+      const created = await driver.create({
+        template: match.templateID,
+        timeoutMs: typeof body.timeout === 'number' ? body.timeout * 1000 : 300_000,
+        metadata: (body.metadata as Record<string, string>) ?? {},
+        autoPause: false,
+      })
+      return sendJson(res, 201, {
+        sandboxID: created.sandboxId,
+        templateID: created.templateId,
+        clientID: 'oss-client',
+        startedAt: created.startedAt,
+        endAt: created.endAt,
+      })
+    }
+
+    const sandboxDetailMatch = /^\/(?:v2\/)?sandboxes\/([^/]+)$/.exec(path)
+    if (method === 'GET' && sandboxDetailMatch) {
+      const id = decodeURIComponent(sandboxDetailMatch[1]!)
+      const entry = driver.sandboxes.get(id)
+      if (!entry) return sendJson(res, 404, { message: 'sandbox not found' })
+      return sendJson(res, 200, {
+        sandboxID: id,
+        templateID: entry.info.templateId,
+        clientID: 'oss-client',
+        startedAt: entry.info.startedAt,
+        endAt: entry.info.endAt,
+      })
     }
 
     return sendJson(res, 404, { message: `Unhandled cube double route: ${method} ${path}` })
@@ -370,6 +416,7 @@ export async function startInMemoryCubeDouble(driver: InMemorySandboxDriver): Pr
   return {
     baseUrl,
     client,
+    templates,
     pauseCalls,
     resumeCalls,
     close: () => new Promise<void>((resolve) => server.close(() => resolve())),

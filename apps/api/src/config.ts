@@ -32,6 +32,7 @@ export const OssEnvSchema = CoreEnvSchema.extend({
   COREVELOS_BOOTSTRAP_API_KEY: z.string().trim().default(''),
   COREVELOS_DATA_DIR: z.string().trim().default(''),
   COREVELOS_AUTO_MIGRATE: booleanish(true),
+  COREVELOS_AUTO_SYNC_TEMPLATES: booleanish(true),
   COREVELOS_SERVE_CONSOLE: booleanish(false),
   OSS_CONSOLE_DIST_DIR: z.string().trim().default(''),
   SESSION_SECRET: z.string().default(''),
@@ -39,11 +40,12 @@ export const OssEnvSchema = CoreEnvSchema.extend({
   AUTH_CSRF_COOKIE_NAME: z.string().min(1).default('cv-csrf'),
   SESSION_TTL_SECONDS: z.coerce.number().int().min(300).max(90 * 86_400).default(7 * 86_400),
   MAX_API_KEYS_PER_SUBJECT: z.coerce.number().int().min(1).max(1_000).default(50),
-  CUBEOPS_URL: z.string().url().default('http://127.0.0.1:8081'),
+  CUBEOPS_URL: z.string().url().default('http://127.0.0.1:3010'),
   CUBELET_METRICS_PORT: z.coerce.number().int().min(1).max(65535).default(9998),
   CUBELET_METRICS_TIMEOUT_MS: z.coerce.number().int().min(100).max(30_000).default(3_000),
   LOG_STREAM_POLL_MS: z.coerce.number().int().min(200).max(60_000).default(3_000),
   PUBLIC_URL: z.string().trim().default(''),
+  NODE_EXTRA_CA_CERTS: z.string().trim().default(''),
   OTEL_EXPORTER_OTLP_ENDPOINT: z.string().trim().default(''),
   OTEL_EXPORTER_OTLP_HEADERS: z.string().trim().default(''),
   // Optional env-seeded BYOC LLM keys for Velos AI Agent
@@ -104,6 +106,7 @@ export function parseOssConfig(source: NodeJS.ProcessEnv = process.env) {
     'RATE_LIMIT_MAX',
     'RATE_LIMIT_SANDBOX_CREATE_MAX',
     'MCP_PUBLIC_URL',
+    'CUBE_TEMPLATE_ID',
     'VELOS_TEMPLATE_ID',
   ]) {
     if (normalized[key] !== undefined && normalized[key]!.trim() === '') {

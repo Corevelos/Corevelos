@@ -533,7 +533,7 @@ export class CubeSandboxService {
   private readonly cpuRate = new CpuRateTracker()
   private readonly cpuAbuse = new SustainedCpuAbuseTracker()
   private readonly cpuReviewLoggedAt = new Map<string, number>()
-  private readonly defaultTemplate: string
+  private defaultTemplate: string
   private readonly defaultVolumeDriver: string | undefined
   private readonly allowedVolumeDrivers: ReadonlySet<string> | undefined
   private readonly defaultSandboxTimeoutSeconds: number
@@ -4562,6 +4562,16 @@ export class CubeSandboxService {
       if (updatedAt) summary.updatedAt = updatedAt
     }
     return summary
+  }
+
+  getDefaultTemplate(): string {
+    return this.defaultTemplate
+  }
+
+  /** Allows single-tenant self-hosted deployments to update the resolved default after host template sync. */
+  setDefaultTemplate(templateId: string): void {
+    const trimmed = templateId.trim()
+    if (trimmed.length > 0) this.defaultTemplate = trimmed
   }
 
   async listTemplates(user: AuthenticatedUser, query: ListTemplatesQuery): Promise<ListTemplatesResponse> {

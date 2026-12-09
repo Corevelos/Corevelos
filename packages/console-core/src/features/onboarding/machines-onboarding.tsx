@@ -1,4 +1,5 @@
 import { ConsoleLink } from '../../runtime/console-link'
+import { useConsoleRuntime } from '../../runtime/console-context'
 import { ArrowRight, Bot, Layers, Plus, Rocket, Terminal } from 'lucide-react'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { ApiKeyInfo, TemplateSummary } from '@corevelos/contract'
@@ -260,7 +261,11 @@ export function CodingAgentDock({
 
   useEffect(() => () => window.clearTimeout(timerRef.current), [])
 
-  const { apiUrl, consoleKeysUrl } = useMemo(() => resolveCodingAgentEndpoints(), [])
+  const runtime = useConsoleRuntime()
+  const { apiUrl, consoleKeysUrl } = useMemo(
+    () => resolveCodingAgentEndpoints({ edition: runtime.edition }),
+    [runtime.edition],
+  )
   const promptText = useMemo(
     () =>
       buildCodingAgentPrompt({

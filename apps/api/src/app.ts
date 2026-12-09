@@ -114,6 +114,14 @@ import {
 import { parseOssConfig, type OssConfig } from './config.js'
 import localAuthPlugin from './localAuthPlugin.js'
 import { assertOssMigrationsCurrent } from './migrate.js'
+import { configureOssSandboxTransport } from './sandboxTransport.js'
+import { syncOssHostTemplates, type OssTemplateSyncResult } from './templatesSync.js'
+
+declare module 'fastify' {
+  interface FastifyInstance {
+    templateSync: OssTemplateSyncResult
+  }
+}
 
 const STATIC_MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -123,6 +131,10 @@ const STATIC_MIME: Record<string, string> = {
   '.json': 'application/json; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
+  '.webp': 'image/webp',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.avif': 'image/avif',
   '.ico': 'image/x-icon',
   '.woff': 'font/woff',
   '.woff2': 'font/woff2',
@@ -343,6 +355,13 @@ export async function createOssApp(opts: CreateOssAppOptions = {}) {
     (config.isTest ? 128 : config.GUEST_RESPONSE_BUDGET_MIB) * 1024 * 1024,
   )
 
+  // When running against a real Cube runtime (no injected test driver), arm
+  // SDK env export, custom CA trust, sandbox-domain DNS pin, and restricted
+  // traffic-token injection before E2bSandboxDriver makes its first call.
+  if (opts.driver === undefined) {
+    configureOssSandboxTransport(config)
+  }
+
   const cubeApi =
     opts.cubeApi ??
     new CubeApiClient({
@@ -410,6 +429,24 @@ export async function createOssApp(opts: CreateOssAppOptions = {}) {
         })
       : undefined
 
+  const templateStore = new PgTemplateStore(db)
+  const templateSync: OssTemplateSyncResult = config.COREVELOS_AUTO_SYNC_TEMPLATES
+    ? await syncOssHostTemplates({
+        cubeApi,
+        templateStore,
+        configuredDefault: config.CUBE_TEMPLATE_ID,
+        internalTemplate: config.VELOS_TEMPLATE_ID,
+        logger: app.log,
+      })
+    : {
+        syncedCount: 0,
+        totalReady: 0,
+        defaultTemplateId: config.CUBE_TEMPLATE_ID,
+        defaultResolvedFromHost: false,
+        reachable: true,
+      }
+  const effectiveDefaultTemplate = templateSync.defaultTemplateId
+
   const sandboxes = instrumentSandboxService(
     new CubeSandboxService({
       driver,
@@ -418,7 +455,7 @@ export async function createOssApp(opts: CreateOssAppOptions = {}) {
       miningPoolBlockEnabled: config.SANDBOX_MINING_POOL_BLOCK_ENABLED,
       cubeletMetricsPort: config.CUBELET_METRICS_PORT,
       cubeletMetricsTimeoutMs: config.CUBELET_METRICS_TIMEOUT_MS,
-      defaultTemplate: config.CUBE_TEMPLATE_ID,
+      defaultTemplate: effectiveDefaultTemplate,
       defaultPausedTtlSeconds: config.DEFAULT_PAUSED_SANDBOX_TTL_SECONDS,
       defaultSandboxTimeoutSeconds: config.DEFAULT_SANDBOX_TIMEOUT_SECONDS,
       defaultAutoPause: config.SANDBOX_AUTOPAUSE_DEFAULT,
@@ -444,7 +481,7 @@ export async function createOssApp(opts: CreateOssAppOptions = {}) {
             [volumeId],
           )
         ).rows[0]?.id,
-      templateStore: new PgTemplateStore(db),
+      templateStore,
       templateReadiness: async (detail) => hasSchedulableReplica(detail, await cubeOps.listNodes()),
       internalTemplate: config.VELOS_TEMPLATE_ID,
       events: webhooks,
@@ -501,7 +538,7 @@ export async function createOssApp(opts: CreateOssAppOptions = {}) {
     projects,
     audit,
     logger: app.log,
-    template: config.VELOS_TEMPLATE_ID ?? config.CUBE_TEMPLATE_ID,
+    template: config.VELOS_TEMPLATE_ID ?? effectiveDefaultTemplate,
     defaultModelId: config.VELOS_DEFAULT_MODEL_ID,
     sandboxTimeoutSeconds: Math.min(config.VELOS_SANDBOX_TIMEOUT_SECONDS, config.MAX_SANDBOX_TIMEOUT_SECONDS),
     maxRunSeconds: config.VELOS_MAX_RUN_SECONDS,
@@ -546,6 +583,7 @@ export async function createOssApp(opts: CreateOssAppOptions = {}) {
   app.decorate('projects', projects)
   app.decorate('cubeOps', cubeOps)
   app.decorate('nodeCapacity', nodeCapacity)
+  app.decorate('templateSync', templateSync)
 
   app.addHook('onClose', async () => {
     idleReaper.stop()
@@ -594,6 +632,23 @@ export async function createOssApp(opts: CreateOssAppOptions = {}) {
   await app.register(streamRoutes, { prefix: `${API_PREFIX}/sandboxes` })
   await app.register(snapshotRoutes, { prefix: `${API_PREFIX}/snapshots` })
   await app.register(templateRoutes, { prefix: `${API_PREFIX}/templates` })
+  app.post(
+    `${API_PREFIX}/templates/sync`,
+    { preHandler: app.authenticate },
+    async () => {
+      const synced = await syncOssHostTemplates({
+        cubeApi,
+        templateStore,
+        configuredDefault: config.CUBE_TEMPLATE_ID,
+        internalTemplate: config.VELOS_TEMPLATE_ID,
+        logger: app.log,
+      })
+      if (synced.defaultTemplateId) {
+        sandboxes.setDefaultTemplate(synced.defaultTemplateId)
+      }
+      return synced
+    },
+  )
   await app.register(volumeRoutes, { prefix: `${API_PREFIX}/volumes` })
   await app.register(keyRoutes, { prefix: `${API_PREFIX}/keys` })
   await app.register(projectRoutes, {
@@ -670,7 +725,7 @@ export async function createOssApp(opts: CreateOssAppOptions = {}) {
       }
       const candidate = resolve(consoleDist, reqPath || 'index.html')
       if (candidate.startsWith(`${consoleDist}${sep}`) && existsSync(candidate) && statSync(candidate).isFile()) {
-        const mime = STATIC_MIME[extname(candidate)] ?? 'application/octet-stream'
+        const mime = STATIC_MIME[extname(candidate).toLowerCase()] ?? 'application/octet-stream'
         const immutable = reqPath.startsWith('assets/')
         reply.header('content-type', mime)
         reply.header('cache-control', immutable ? 'public, max-age=31536000, immutable' : 'no-cache')

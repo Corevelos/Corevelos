@@ -1,4 +1,5 @@
 import {
+  API_PREFIX,
   LocalAuthSessionSchema,
   LocalAuthStatusResponseSchema,
   type LocalAuthMode,
@@ -32,7 +33,8 @@ export interface LocalAuthState {
   signOut: (notice?: string) => Promise<void>
 }
 
-const API_BASE = ((import.meta as { env?: Record<string, string> }).env?.VITE_API_BASE_URL ?? '').replace(/\/$/, '')
+const rawApiBase = (import.meta as { env?: Record<string, string> }).env?.VITE_API_BASE_URL?.trim()
+const API_BASE = (rawApiBase && rawApiBase.length > 0 ? rawApiBase : API_PREFIX).replace(/\/$/, '')
 const CSRF_COOKIE_NAME = 'cv-csrf'
 
 function readCsrfCookie(): string | null {
@@ -104,7 +106,7 @@ export const useLocalAuthStore = create<LocalAuthState>((set, get) => ({
 
   hydrate: async () => {
     try {
-      const res = await authFetch('/api/v1/auth/status')
+      const res = await authFetch('/auth/status')
       if (!res.ok) {
         const next = { hydrated: true, mode: 'local' as const, needsSetup: false, authenticated: false, user: null }
         set(next)
@@ -129,7 +131,7 @@ export const useLocalAuthStore = create<LocalAuthState>((set, get) => ({
   },
 
   setup: async (email, password) => {
-    const res = await authFetch('/api/v1/auth/setup', {
+    const res = await authFetch('/auth/setup', {
       method: 'POST',
       body: JSON.stringify({ email, password }),
     })
@@ -154,7 +156,7 @@ export const useLocalAuthStore = create<LocalAuthState>((set, get) => ({
   },
 
   login: async (email, password) => {
-    const res = await authFetch('/api/v1/auth/login', {
+    const res = await authFetch('/auth/login', {
       method: 'POST',
       body: JSON.stringify({ email, password }),
     })
@@ -179,7 +181,7 @@ export const useLocalAuthStore = create<LocalAuthState>((set, get) => ({
   },
 
   loginWithApiKey: async (apiKey) => {
-    const res = await authFetch('/api/v1/auth/api-key', {
+    const res = await authFetch('/auth/api-key', {
       method: 'POST',
       body: JSON.stringify({ apiKey }),
     })
@@ -205,7 +207,7 @@ export const useLocalAuthStore = create<LocalAuthState>((set, get) => ({
 
   signOut: async (notice?: string) => {
     try {
-      await authFetch('/api/v1/auth/logout', { method: 'POST' })
+      await authFetch('/auth/logout', { method: 'POST' })
     } catch {
       // always clear local UI state even if server is unreachable
     }

@@ -104,6 +104,7 @@ const LOCAL_DEV_API_URL = 'http://127.0.0.1:8787'
 export function resolveCodingAgentEndpoints(locationLike?: {
   origin?: string
   hostname?: string
+  edition?: 'oss' | 'cloud'
 }): { apiUrl: string; consoleKeysUrl: string } {
   const origin = locationLike?.origin
     ?? (typeof window !== 'undefined' ? window.location.origin : undefined)
@@ -111,16 +112,28 @@ export function resolveCodingAgentEndpoints(locationLike?: {
     ?? (typeof window !== 'undefined' ? window.location.hostname : undefined)
   const isLocalHost = hostname === '127.0.0.1' || hostname === 'localhost'
 
-  const apiUrl = consoleEnv.apiBaseUrl.startsWith('http://') || consoleEnv.apiBaseUrl.startsWith('https://')
-    ? consoleEnv.apiBaseUrl
-    : isLocalHost
+  const trimmedOrigin = origin?.replace(/\/$/, '')
+  const absoluteEnvApi =
+    consoleEnv.apiBaseUrl.startsWith('http://') || consoleEnv.apiBaseUrl.startsWith('https://')
+      ? consoleEnv.apiBaseUrl.replace(/\/api\/v1\/?$/, '').replace(/\/$/, '')
+      : undefined
+
+  let apiUrl: string
+  if (absoluteEnvApi) {
+    apiUrl = absoluteEnvApi
+  } else if (locationLike?.edition === 'oss') {
+    // Self-hosted control plane serves the console and API from the same origin.
+    apiUrl = trimmedOrigin ?? LOCAL_DEV_API_URL
+  } else {
+    apiUrl = isLocalHost
       ? LOCAL_DEV_API_URL
       : origin?.startsWith('https://app.')
         ? origin.replace('://app.', '://api.')
         : origin ?? LOCAL_DEV_API_URL
+  }
 
-  const consoleOrigin = origin ?? LOCAL_DEV_API_URL
-  return { apiUrl, consoleKeysUrl: `${consoleOrigin.replace(/\/$/, '')}/keys` }
+  const consoleOrigin = trimmedOrigin ?? LOCAL_DEV_API_URL
+  return { apiUrl, consoleKeysUrl: `${consoleOrigin}/keys` }
 }
 
 /**

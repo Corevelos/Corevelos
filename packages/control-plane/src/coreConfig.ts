@@ -76,7 +76,7 @@ export const CoreEnvSchema = z.object({
   API_KEY_PEPPER: z.string().min(16).default('dev-insecure-pepper-change-in-production'),
 
   // ── Sandbox runtime (CubeSandbox / E2B-compatible) ──────────────────────
-  E2B_DOMAIN: z.string().min(1).default('localhost:3000'),
+  E2B_DOMAIN: z.string().min(1).default('cube.app'),
   E2B_API_URL: z.string().url().default('http://127.0.0.1:3000'),
   E2B_API_KEY: z.string().min(1).default('dev-cubeapi-placeholder'),
   E2B_SANDBOX_URL: z.string().default(''),

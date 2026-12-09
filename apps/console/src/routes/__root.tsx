@@ -22,6 +22,7 @@ import {
   type ConsoleRuntimeConfig,
 } from '@corevelos/console-core/runtime/console-context'
 import { LocalAccountMenu } from '@/components/local-account-menu'
+import { OssRuntimeBanner } from '@/components/oss-runtime-banner'
 import { LocalAuthScreen } from '@/features/auth/local-auth-screen'
 import { useLocalAuthStore } from '@/lib/local-auth'
 
@@ -60,6 +61,7 @@ function OssRootLayout() {
         },
       },
       slots: {
+        topBanner: <OssRuntimeBanner />,
         headerWorkspace: <ProjectPicker />,
         accountMenu: ({ onNavigate }) => <LocalAccountMenu onNavigate={onNavigate} />,
       },

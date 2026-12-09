@@ -296,6 +296,9 @@ export function mapSdkError(error: unknown, context: string): AppError {
   if (error instanceof NotFoundError) {
     return new AppError(404, 'not_found', `${context}: ${error.message}`, { cause: error })
   }
+  if (error instanceof Error && /^404:\s*template\b.*not found/i.test(error.message)) {
+    return new AppError(404, 'not_found', `${context}: ${error.message}`, { cause: error })
+  }
   if (error instanceof TimeoutError) {
     return new AppError(504, 'sandbox_timeout', `${context}: ${error.message}`, { cause: error })
   }

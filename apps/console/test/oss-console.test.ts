@@ -1,14 +1,22 @@
 import assert from 'node:assert/strict'
+import { existsSync, readFileSync } from 'node:fs'
 import { createElement } from 'react'
 import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
 import { renderToStaticMarkup } from 'react-dom/server'
 
+import { API_PREFIX } from '@corevelos/contract'
 import { CORE_NAV } from '@corevelos/console-core/components/layout/nav'
+import { resolveCodingAgentEndpoints } from '@corevelos/console-core/features/onboarding/onboarding-config'
 import {
   ConsoleProvider,
   DEFAULT_OSS_FEATURES,
 } from '@corevelos/console-core/runtime/console-context'
+import { consoleEnv } from '@corevelos/console-core/runtime/env'
+import { LocalAccountMenuView } from '../src/components/local-account-menu'
+import { OssRuntimeBannerView } from '../src/components/oss-runtime-banner'
 import { LocalAuthView } from '../src/features/auth/local-auth-screen'
+import { initOssConsoleRuntime } from '../src/lib/local-auth'
 
 const noopAsync = async () => {}
 
@@ -94,4 +102,94 @@ test('ConsoleProvider mounts cleanly with DEFAULT_OSS_FEATURES', () => {
     ),
   )
   assert.ok(html.includes('oss-ready'))
+})
+
+test('initOssConsoleRuntime preserves the /api/v1 API prefix by default', () => {
+  initOssConsoleRuntime()
+  assert.equal(consoleEnv.apiBaseUrl, API_PREFIX)
+})
+
+test('Quickstart coding-agent icon assets exist as valid WebP images in public/coding-agents', () => {
+  const publicDir = fileURLToPath(new URL('../public', import.meta.url))
+  for (const name of ['claude.webp', 'codex.webp', 'cursor.webp']) {
+    const filePath = `${publicDir}/coding-agents/${name}`
+    assert.ok(existsSync(filePath), `Missing quickstart icon asset: ${filePath}`)
+    const bytes = readFileSync(filePath)
+    assert.ok(bytes.length > 100, `Quickstart icon asset ${name} is unexpectedly small`)
+    assert.equal(bytes.subarray(0, 4).toString('ascii'), 'RIFF', `${name} must start with RIFF header`)
+    assert.equal(bytes.subarray(8, 12).toString('ascii'), 'WEBP', `${name} must carry WEBP signature`)
+  }
+})
+
+test('LocalAccountMenuView renders single-row flex-1 trigger without duplicate border-t divider', () => {
+  const html = renderToStaticMarkup(
+    createElement(LocalAccountMenuView, {
+      mode: 'none',
+      email: 'admin@localhost',
+      open: false,
+      onOpenChange: () => {},
+      onOpenShortcuts: () => {},
+      onSignOut: () => {},
+    }),
+  )
+  // NavRail owns the single full-width footer divider; LocalAccountMenu must never draw a second border-t
+  assert.ok(!html.includes('border-t'), 'LocalAccountMenuView must not render a duplicate border-t')
+  // Must carry min-w-0 flex-1 so long emails truncate without clipping NotificationButton
+  assert.ok(html.includes('min-w-0'), 'LocalAccountMenuView trigger must include min-w-0')
+  assert.ok(html.includes('flex-1'), 'LocalAccountMenuView trigger must include flex-1')
+  assert.ok(html.includes('aria-label="Account menu for admin@localhost"'))
+  assert.ok(html.includes('admin@localhost'))
+  assert.ok(html.includes('No auth (local)'))
+})
+
+test('OssRuntimeBannerView stays invisible when healthy and guides operators when runtime or templates are missing', () => {
+  const okHtml = renderToStaticMarkup(
+    createElement(OssRuntimeBannerView, { state: { kind: 'ok' } }),
+  )
+  assert.equal(okHtml, '')
+
+  const downHtml = renderToStaticMarkup(
+    createElement(OssRuntimeBannerView, {
+      state: { kind: 'runtime-unreachable', apiUrl: 'http://host.docker.internal:3000' },
+      onRetry: () => {},
+    }),
+  )
+  assert.ok(downHtml.includes('Corevelos Runtime is unreachable'))
+  assert.ok(downHtml.includes('./scripts/doctor.sh'))
+  assert.ok(downHtml.includes('Retry'))
+
+  const noTplHtml = renderToStaticMarkup(
+    createElement(OssRuntimeBannerView, {
+      state: { kind: 'no-templates' },
+      onSyncTemplates: () => {},
+    }),
+  )
+  assert.ok(noTplHtml.includes('no <strong'))
+  assert.ok(noTplHtml.includes('Sync from runtime'))
+})
+
+test('resolveCodingAgentEndpoints preserves single-origin self-hosted URLs in OSS edition', () => {
+  initOssConsoleRuntime()
+  assert.deepEqual(
+    resolveCodingAgentEndpoints({
+      origin: 'http://localhost:9000',
+      hostname: 'localhost',
+      edition: 'oss',
+    }),
+    {
+      apiUrl: 'http://localhost:9000',
+      consoleKeysUrl: 'http://localhost:9000/keys',
+    },
+  )
+  assert.deepEqual(
+    resolveCodingAgentEndpoints({
+      origin: 'https://app.internal.company.com',
+      hostname: 'app.internal.company.com',
+      edition: 'oss',
+    }),
+    {
+      apiUrl: 'https://app.internal.company.com',
+      consoleKeysUrl: 'https://app.internal.company.com/keys',
+    },
+  )
 })
