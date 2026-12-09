@@ -69,6 +69,7 @@ export const MACHINE_PRESETS: Readonly<Record<CreateMachinePreset['id'], CreateM
     namePlaceholder: 'agent-workspace',
     candidateAliases: [
       'corevelos-claude-code',
+      'corevelos-codex-cli',
       'corevelos-openhands',
       'corevelos-hermes-agent',
       'corevelos-opencode',

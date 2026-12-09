@@ -11,6 +11,7 @@ import { parseOssConfig } from '../src/config.js'
 import { createOssApp } from '../src/app.js'
 import { runOssBootstrap } from '../src/bootstrap.js'
 import { createOssSchemaDb } from '../src/migrate.js'
+import { deriveOssTemplateMetadata } from '../src/templatesSync.js'
 import { InMemorySandboxDriver, startInMemoryCubeDouble } from './helpers/inMemoryRuntime.js'
 
 const TEST_DB_URL = process.env.DATABASE_URL ?? 'postgres://corevelos:devpassword@127.0.0.1:5432/corevelos_dev'
@@ -177,4 +178,27 @@ test('GET /api/v1/templates/:id exposes cpu, memory, maxCpu, and maxMemory from 
     await cube.close()
     await schema.drop()
   }
+})
+
+test('deriveOssTemplateMetadata recognizes codex-cli and desktop-cua templates', () => {
+  assert.deepEqual(
+    deriveOssTemplateMetadata({
+      templateID: 'tpl-codex001',
+      status: 'READY',
+      public: true,
+      aliases: ['corevelos-codex-cli'],
+      imageInfo: '127.0.0.1:15000/corevelos-local/codex-cli:v1',
+    }),
+    { name: 'OpenAI Codex CLI', alias: 'corevelos-codex-cli', isBase: false },
+  )
+  assert.deepEqual(
+    deriveOssTemplateMetadata({
+      templateID: 'tpl-desktop001',
+      status: 'READY',
+      public: true,
+      aliases: ['corevelos-desktop-cua'],
+      imageInfo: '127.0.0.1:15000/corevelos-local/desktop-cua:v1',
+    }),
+    { name: 'Linux Desktop (Computer-Use)', alias: 'corevelos-desktop-cua', isBase: false },
+  )
 })

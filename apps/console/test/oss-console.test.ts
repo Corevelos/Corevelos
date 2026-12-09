@@ -8,6 +8,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { API_PREFIX } from '@corevelos/contract'
 import { CORE_NAV } from '@corevelos/console-core/components/layout/nav'
 import { resolveCodingAgentEndpoints } from '@corevelos/console-core/features/onboarding/onboarding-config'
+import { templateGuide } from '@corevelos/console-core/lib/template-guides'
 import {
   ConsoleProvider,
   DEFAULT_OSS_FEATURES,
@@ -192,4 +193,19 @@ test('resolveCodingAgentEndpoints preserves single-origin self-hosted URLs in OS
       consoleKeysUrl: 'https://app.internal.company.com/keys',
     },
   )
+})
+
+test('templateGuide resolves OpenAI Codex CLI and Linux Desktop (Computer-Use) platform guides', () => {
+  const codex = templateGuide({ source: 'platform', aliases: ['corevelos-codex-cli'], name: 'OpenAI Codex CLI' })
+  assert.ok(codex)
+  assert.equal(codex.title, 'OpenAI Codex CLI')
+  assert.ok(codex.start.includes('corevelos-codex-configure'))
+  assert.ok(codex.start.includes('--dangerously-bypass-approvals-and-sandbox'))
+
+  const desktop = templateGuide({ source: 'platform', aliases: ['corevelos-desktop-cua'], name: 'Linux Desktop (Computer-Use)' })
+  assert.ok(desktop)
+  assert.equal(desktop.title, 'Linux Desktop (Computer-Use)')
+  assert.ok(desktop.start.includes('6080'))
+  assert.ok(desktop.start.includes('9222'))
+  assert.ok(desktop.start.includes('AT-SPI2'))
 })

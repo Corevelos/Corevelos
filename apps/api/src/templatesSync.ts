@@ -30,6 +30,8 @@ const KNOWN_TEMPLATES: readonly KnownTemplateSpec[] = [
   { slug: 'openai-agents', name: 'OpenAI Agents SDK', alias: 'corevelos-openai-agents' },
   { slug: 'openai', name: 'OpenAI Agents SDK', alias: 'corevelos-openai-agents' },
   { slug: 'pi-agent', name: 'Pi Agent', alias: 'corevelos-pi-agent' },
+  { slug: 'codex-cli', name: 'OpenAI Codex CLI', alias: 'corevelos-codex-cli' },
+  { slug: 'desktop-cua', name: 'Linux Desktop (Computer-Use)', alias: 'corevelos-desktop-cua' },
   { slug: 'claude-code', name: 'Claude Code', alias: 'corevelos-claude-code' },
   { slug: 'openhands', name: 'OpenHands', alias: 'corevelos-openhands' },
   { slug: 'hermes-agent', name: 'Hermes Agent', alias: 'corevelos-hermes-agent' },

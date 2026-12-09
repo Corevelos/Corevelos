@@ -47,6 +47,20 @@ export const templateGuides: Readonly<Record<string, TemplateGuide>> = {
     description: 'An interactive and headless coding workspace with Pi Agent preinstalled.',
     start: 'Create a machine and open its terminal. Supply your model provider credentials at runtime, then run pi for the interactive agent or pi --print --mode json for a headless task. Work in /workspace. Pi state under /root/.pi/agent and your workspace persist through pause and resume. No provider key is included in the template.',
   },
+  'corevelos-codex-cli': {
+    title: 'OpenAI Codex CLI',
+    description: 'Interactive and headless coding-agent workspace with the native OpenAI Codex CLI, ripgrep, fd, git, bubblewrap, Python 3 + uv, and Node.js 24 LTS + pnpm.',
+    start: 'Create a machine and open its terminal or Commands. Supply CODEX_API_KEY or OPENAI_API_KEY at runtime (no API keys or auth tokens are baked into the image).\n\nFor a custom OpenAI-compatible endpoint, run:\ncorevelos-codex-configure --base-url https://your-proxy.example.com/v1\n\nRecommended non-interactive run inside the MicroVM:\ncodex exec --dangerously-bypass-approvals-and-sandbox --skip-git-repo-check --json -C /workspace "Inspect the repository and run tests"\n\nWorkspace: /workspace. Codex configuration under $CODEX_HOME (/root/.codex) and /workspace persist across pause and resume.',
+    source: 'https://github.com/openai/codex',
+    sourceLabel: 'Official OpenAI Codex CLI',
+  },
+  'corevelos-desktop-cua': {
+    title: 'Linux Desktop (Computer-Use)',
+    description: 'CPU-only 1920x1080 Linux desktop MicroVM (XFCE4, Xvfb, x11vnc, noVNC, AT-SPI2) with Chrome, LibreOffice, VS Code, GIMP, VLC, Thunderbird, and GUI automation tools.',
+    start: 'Create a machine and connect to the live desktop through a restricted preview on port 6080 (noVNC) or port 5900 (VNC). Keep exposure restricted.\n\nGUI automation runs on DISPLAY=:99 (1920x1080x24, software rendering) with pyautogui, xdotool, scrot, maim, wmctrl, xclip, and AT-SPI2 (pyatspi).\n\nPreinstalled apps: Google Chrome, LibreOffice (Calc, Writer, Impress), VS Code (code-cua), GIMP, VLC, and Thunderbird. Start Chrome with remote debugging on port 9222 using:\nchrome-cdp about:blank\n(or supervisorctl start chrome-cdp)\n\nWorkspace: /workspace; desktop user: user.',
+    source: 'https://github.com/xlang-ai/OSWorld-V2',
+    sourceLabel: 'OSWorld benchmark reference',
+  },
   'corevelos-openhands': {
     title: 'OpenHands',
     description: 'OpenHands Agent Server and CLI inside the MicroVM. Connect an externally hosted Agent Canvas or use the authenticated host SDK.',
