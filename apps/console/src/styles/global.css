@@ -1,6 +1,10 @@
-@import 'tailwindcss';
+@import 'tailwindcss' source(none);
 @import 'tw-animate-css';
-@import '@corevelos/console-core/theme.css';
+@import '@corevelos/console-core/styles.css';
 
+/*
+ * Scan only the OSS shell's own source files here; `@corevelos/console-core/styles.css`
+ * registers `@corevelos/console-core/src` automatically.
+ */
 @source '../../src';
-@source '../../../packages/console-core/src';
+@source not '../../src/routeTree.gen.ts';

@@ -7,6 +7,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./styles.css": "./src/styles/styles.css",
     "./theme.css": "./src/styles/theme.css",
     "./components/brand-mark": "./src/components/brand-mark.tsx",
     "./components/confirm-dialog": "./src/components/confirm-dialog.tsx",

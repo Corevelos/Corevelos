@@ -1,0 +1,201 @@
+@import './theme.css';
+
+/*
+ * Register `@corevelos/console-core/src` for Tailwind v4 utility class scanning
+ * from inside the package itself. Paths in `@source` resolve relative to this
+ * stylesheet, so every consuming console shell automatically compiles all shared
+ * component and page utilities regardless of workspace or submodule layout.
+ */
+@source '..';
+
+@layer base {
+  html {
+    -webkit-text-size-adjust: 100%;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  body {
+    background-color: var(--surface-base);
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    font-size: var(--text-sm);
+    line-height: var(--text-sm--line-height);
+    font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+    /* The console owns its own scroll regions; the document must not scroll. */
+    overflow: hidden;
+    overscroll-behavior: none;
+    text-rendering: optimizeLegibility;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  #root {
+    height: 100dvh;
+    isolation: isolate;
+  }
+
+  /*
+   * Buttons and other non-text controls use neutral keyboard focus. Text fields
+   * keep their normal resting border and never gain a second focus outline.
+   */
+  :focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+    border-radius: var(--radius-xs);
+  }
+
+  /* Applies to shared and native text fields. Do not clear box-shadow here:
+   * shared inputs use a single inset ring as their normal, always-visible border.
+   * Removing that ring on focus would remove the resting border as well.
+   */
+  :where(
+    input:not([type='checkbox'], [type='radio'], [type='range'], [type='color'], [type='file'], [type='button'], [type='submit'], [type='reset']),
+    textarea,
+    [role='textbox'],
+    [contenteditable='true'],
+    [contenteditable='plaintext-only']
+  ):is(:focus, :focus-visible) {
+    outline: none;
+  }
+
+  ::selection {
+    background-color: oklch(0.672 0.14 172 / 0.32);
+    color: var(--text-primary);
+  }
+
+  /*
+   * Thin, low-contrast scrollbars. Firefox gets the standard properties; the
+   * WebKit pseudo-elements are the only way to reach the same result in
+   * Chromium, so both are declared rather than one or the other.
+   */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--border-strong) transparent;
+  }
+
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background-color: var(--border-strong);
+    border: 3px solid transparent;
+    background-clip: content-box;
+    border-radius: 9999px;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background-color: var(--text-faint);
+  }
+
+  ::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+
+  /* Numeric columns must not reflow as digits change during polling. */
+  [data-numeric] {
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: 'tnum';
+  }
+}
+
+@layer components {
+  /* Keep compact control and menu labels legible. */
+  .bg-surface-control {
+    --text-faint: var(--text-muted);
+  }
+
+  /*
+   * xterm ships its own stylesheet (imported by the terminal component). These
+   * are the two things it cannot know: the surrounding surface colour, and that
+   * its viewport should use the console's scrollbar rather than the platform's.
+   */
+  .xterm {
+    padding: 0.75rem 1rem;
+    font-variant-ligatures: none;
+    font-feature-settings: 'liga' 0, 'calt' 0;
+    letter-spacing: 0 !important;
+  }
+
+  /* Keep DOM-renderer fallbacks aligned with the xterm canvas/WebGL metrics. */
+  .xterm .xterm-screen,
+  .xterm .xterm-rows,
+  .xterm .xterm-helpers {
+    letter-spacing: 0 !important;
+  }
+
+  .xterm-viewport {
+    background-color: transparent !important;
+    scrollbar-width: thin;
+    scrollbar-color: var(--border-strong) transparent;
+  }
+
+  .terminal-panel:fullscreen {
+    min-height: 100vh;
+    overflow: hidden;
+    background-color: var(--surface-sunken);
+  }
+
+  /*
+   * Monaco measures itself against its container, so the container must have a
+   * definite size before the editor mounts or the first layout pass is wrong.
+   */
+  .monaco-host {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+  }
+
+  .monaco-editor .margin,
+  .monaco-editor-background {
+    background-color: var(--surface-sunken) !important;
+  }
+}
+
+/*
+ * Respect the OS setting. The state badges rely on an animated dot for
+ * `pausing`; the label and glyph carry the same information without it, so
+ * stopping the animation loses nothing.
+ */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Sonner's unlayered defaults need the shared shape tokens as well. */
+[data-sonner-toast][data-styled='true'] {
+  border-radius: var(--radius-md);
+}
+[data-sonner-toast][data-styled='true'] [data-button] {
+  border-radius: var(--radius-sm);
+}
+
+/* Sonner's unlayered defaults otherwise override Tailwind action colors/focus. */
+[data-sonner-toast][data-styled='true'] [data-button]:not([data-cancel]) {
+  background: var(--color-primary);
+  color: var(--text-on-brand);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+[data-sonner-toast][data-styled='true'] [data-button]:not([data-cancel]):hover {
+  background: var(--color-primary-hover);
+}
+[data-sonner-toast][data-styled='true'] [data-button]:not([data-cancel]):active {
+  background: var(--color-primary-active);
+}
+[data-sonner-toast][data-styled='true'] [data-button]:not(:disabled):focus-visible,
+[data-sonner-toast][data-styled='true'] [data-close-button]:not(:disabled):focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+  box-shadow: none;
+}
