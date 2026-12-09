@@ -56,7 +56,16 @@ type ReleaseRow = {
 }
 
 export type ReleaseWork = ReleaseRow & { project_id: string, port: number | null, mode: HostedService['mode'], catalog_app?: string | null, catalog_volume_id?: string | null, active_sandbox_id?: string | null }
-export type ReleaseProbe = Pick<ReleaseRow, 'id' | 'service_id'> & { sandbox_id: string, archived: boolean }
+export type ReleaseProbe = Pick<ReleaseRow, 'id' | 'service_id' | 'actor_sub' | 'organization_id' | 'expires_at'> & { sandbox_id: string, archived: boolean }
+
+export interface RecordLossOptions {
+  /** When false, never auto-enqueue a recovery deployment. */
+  allowRecovery?: boolean
+  /** Terminal status recorded when recovery is disallowed (defaults to 'retired'). */
+  status?: 'failed' | 'retired'
+  /** Human-readable stop/failure message stored on the release row. */
+  reason?: string
+}
 
 const deployLeaseSeconds = 10 * 60
 export const hostedBuildSeconds = 20 * 60
@@ -423,6 +432,23 @@ export class HostedReleaseStore {
     [release.id, release.lease_token, seconds])
   }
 
+  /**
+   * Stamps a hard wall-clock runtime deadline (`expires_at`) on a deploying
+   * release when the workspace policy imposes a finite VM lifetime. Uses
+   * `COALESCE` so retries within the same release cannot push the deadline out.
+   */
+  async beginRuntimeDeadline(release: ReleaseWork, seconds: number): Promise<Date> {
+    const capped = Math.max(1, Math.floor(seconds))
+    const { rows: [window] } = await this.db.query<{ expires_at: Date }>(`
+      UPDATE hosted_releases
+      SET expires_at=COALESCE(expires_at, now() + $3::int * interval '1 second'),
+          updated_at=now()
+      WHERE id=$1 AND lease_token=$2 AND status='deploying' AND lease_until>now()
+      RETURNING expires_at`, [release.id, release.lease_token, capped])
+    if (!window) throw conflict('The deployment is no longer pending.')
+    return window.expires_at
+  }
+
   async recordBuilder(release: ReleaseWork, sandboxId: string) {
     return (await this.db.query(`UPDATE hosted_releases SET builder_sandbox_id=$3,build_phase='checkout',updated_at=now()
       WHERE id=$1 AND lease_token=$2 AND status='deploying' AND lease_until>now()
@@ -555,6 +581,94 @@ export class HostedReleaseStore {
       WHERE id=$1 AND lease_token=$2`, [release.id, release.lease_token])
   }
 
+  /**
+   * Retires any active or deploying hosted release bound to `sandboxId` after
+   * an authoritative runtime deadline or policy enforcement termination. Never
+   * enqueues an automatic recovery deployment.
+   */
+  async retireActiveBySandbox(sandboxId: string, reason: string): Promise<number> {
+    const affected = await this.db.withTransaction(async tx => {
+      const { rows: services } = await tx.query<{ service_id: string }>(`
+        SELECT DISTINCT service_id FROM hosted_releases
+        WHERE sandbox_id=$1 AND status IN ('active','deploying')
+        ORDER BY service_id`, [sandboxId])
+      const transitioned: string[] = []
+      for (const { service_id } of services) {
+        await tx.query('SELECT id FROM hosted_services WHERE id=$1 FOR UPDATE', [service_id])
+        const { rows: updated } = await tx.query<{ id: string }>(`
+          UPDATE hosted_releases
+          SET status=CASE WHEN status='active' THEN 'retired' ELSE 'failed' END,
+              failure=$3,
+              lease_token=NULL,
+              lease_until=NULL,
+              cleanup_at=now(),
+              updated_at=now()
+          WHERE service_id=$1 AND sandbox_id=$2 AND status IN ('active','deploying')
+          RETURNING id`, [service_id, sandboxId, reason])
+        if (!updated.length) continue
+        for (const row of updated) transitioned.push(row.id)
+        await tx.query(`
+          UPDATE hosted_services
+          SET sandbox_id=CASE WHEN sandbox_id=$2 THEN NULL ELSE sandbox_id END,
+              publisher_hash=CASE WHEN sandbox_id=$2 THEN NULL ELSE publisher_hash END,
+              candidate_sandbox_id=CASE WHEN candidate_sandbox_id=$2 THEN NULL ELSE candidate_sandbox_id END,
+              candidate_hash=CASE WHEN candidate_sandbox_id=$2 THEN NULL ELSE candidate_hash END,
+              revision=CASE WHEN sandbox_id=$2 THEN revision+1 ELSE revision END
+          WHERE id=$1 AND (sandbox_id=$2 OR candidate_sandbox_id=$2)`, [service_id, sandboxId])
+      }
+      return transitioned
+    })
+    for (const id of affected) this.onTransition?.(id)
+    return affected.length
+  }
+
+  /**
+   * Retires active releases and cancels pending releases across all hosted
+   * services in a workspace (e.g. after workspace suspension/kill enforcement).
+   * Never enqueues automatic recovery deployments.
+   */
+  async retireActiveByWorkspace(workspaceId: string, reason: string): Promise<number> {
+    const affected = await this.db.withTransaction(async tx => {
+      const { rows: services } = await tx.query<{ id: string }>(`
+        SELECT s.id FROM hosted_services s
+        JOIN projects p ON p.id=s.project_id
+        WHERE p.workspace_id=$1 AND s.deleted_at IS NULL
+          AND (
+            s.sandbox_id IS NOT NULL
+            OR s.candidate_sandbox_id IS NOT NULL
+            OR EXISTS (SELECT 1 FROM hosted_releases r WHERE r.service_id=s.id AND r.status IN ('queued','deploying','active'))
+          )
+        ORDER BY s.id
+        FOR UPDATE OF s`, [workspaceId])
+      const transitioned: string[] = []
+      for (const { id: serviceId } of services) {
+        const { rows: updated } = await tx.query<{ id: string }>(`
+          UPDATE hosted_releases
+          SET status=CASE WHEN status='active' THEN 'retired' ELSE 'cancelled' END,
+              failure=$2,
+              lease_token=NULL,
+              lease_until=NULL,
+              build_claim_until=CASE WHEN builder_sandbox_id IS NULL THEN NULL ELSE build_claim_until END,
+              cleanup_at=CASE WHEN sandbox_id IS NOT NULL THEN now() ELSE cleanup_at END,
+              updated_at=now()
+          WHERE service_id=$1 AND status IN ('queued','deploying','active')
+          RETURNING id`, [serviceId, reason])
+        for (const row of updated) transitioned.push(row.id)
+        await tx.query(`
+          UPDATE hosted_services
+          SET sandbox_id=NULL,
+              publisher_hash=NULL,
+              candidate_sandbox_id=NULL,
+              candidate_hash=NULL,
+              revision=revision+1
+          WHERE id=$1 AND (sandbox_id IS NOT NULL OR candidate_sandbox_id IS NOT NULL)`, [serviceId])
+      }
+      return transitioned
+    })
+    for (const id of affected) this.onTransition?.(id)
+    return affected.length
+  }
+
   async claimProbe() {
     const { rows: [probe] } = await this.db.query<ReleaseProbe>(`
       WITH candidate AS (
@@ -564,7 +678,7 @@ export class HostedReleaseStore {
         ORDER BY r.probe_after LIMIT 1 FOR UPDATE OF r SKIP LOCKED
       )
       UPDATE hosted_releases r SET probe_after=now()+interval '30 seconds'
-      FROM candidate c WHERE r.id=c.id RETURNING r.id,r.service_id,r.sandbox_id,c.archived`)
+      FROM candidate c WHERE r.id=c.id RETURNING r.id,r.service_id,r.sandbox_id,r.actor_sub,r.organization_id,r.expires_at,c.archived`)
     return probe
   }
 
@@ -572,38 +686,54 @@ export class HostedReleaseStore {
     await this.db.query(`UPDATE hosted_releases SET missing_at=NULL WHERE id=$1 AND status='active' AND missing_at IS NOT NULL`, [probe.id])
   }
 
-  async recordLoss(probe: ReleaseProbe) {
-    await this.db.withTransaction(async tx => {
+  async recordLoss(probe: ReleaseProbe, options?: RecordLossOptions) {
+    const allowRecovery = options?.allowRecovery ?? true
+    const fallbackStatus = allowRecovery ? 'failed' : (options?.status ?? 'retired')
+    const fallbackReason =
+      options?.reason ??
+      (allowRecovery ? 'The runtime disappeared from the compute fleet.' : 'The free app reached its runtime deadline.')
+    const transitioned = await this.db.withTransaction(async tx => {
       const { rows: [binding] } = await tx.query<{ archived: boolean }>(`
         SELECT p.archived_at IS NOT NULL AS archived FROM hosted_services s JOIN projects p ON p.id=s.project_id
         WHERE s.id=$1 AND (s.mode='worker' OR s.sandbox_id=$2) AND s.deleted_at IS NULL FOR UPDATE OF s`, [probe.service_id, probe.sandbox_id])
-      if (!binding) return
+      if (!binding) return [] as string[]
+      const ids: string[] = []
       if (binding.archived) {
         await this.retire(tx, probe.service_id)
       } else {
-        if (probe.archived) return
+        if (probe.archived) return [] as string[]
         const { rows: [seen] } = await tx.query<{ confirmed: boolean }>(`
           UPDATE hosted_releases SET missing_at=COALESCE(missing_at,now()) WHERE id=$1 AND status='active'
-          RETURNING missing_at < now()-interval '20 seconds' AS confirmed`, [probe.id])
-        if (!seen?.confirmed) return
+          RETURNING (missing_at < now()-interval '20 seconds' OR (expires_at IS NOT NULL AND expires_at<=now())) AS confirmed`, [probe.id])
+        if (!seen?.confirmed) return [] as string[]
         const { rows: [lost] } = await tx.query<ReleaseRow & { may_recover: boolean }>(`
-          UPDATE hosted_releases SET status='failed',failure='The runtime disappeared from the compute fleet.',updated_at=now()
+          UPDATE hosted_releases
+          SET status=CASE WHEN expires_at IS NOT NULL AND expires_at<=now() THEN 'retired' ELSE $2::text END,
+              failure=CASE WHEN expires_at IS NOT NULL AND expires_at<=now() THEN 'The free app reached its runtime deadline.' ELSE $3::text END,
+              updated_at=now()
           WHERE id=$1 AND status='active' RETURNING *,
-            expires_at IS NULL AND (recovery_from IS NULL OR activated_at<now()-interval '10 minutes') AS may_recover`, [probe.id])
-        if (!lost) return
-        if (lost.may_recover) await tx.query(`INSERT INTO hosted_releases
-          (id,service_id,request_id,spec,recovery_from,actor_sub,organization_id,key_id,actor_role,environment_revision_id,built_image,build_phase,trigger_kind,commit_message,commit_author,pr_number,railpack_info)
-          SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,CASE WHEN $11::jsonb IS NOT NULL THEN 'complete' END,'recovery',$12,$13,$14,$15 WHERE NOT EXISTS (
-            SELECT 1 FROM hosted_releases WHERE service_id=$2 AND status IN ('queued','deploying')
-          ) AND NOT EXISTS (
-            SELECT 1 FROM hosted_environment_revisions WHERE id=$10 AND revoked_at IS NOT NULL
-          )`, [randomUUID(), probe.service_id, randomUUID(), lost.spec, lost.id,
-          lost.actor_sub, lost.organization_id, lost.key_id, lost.actor_role, lost.environment_revision_id, lost.built_image,
-          lost.commit_message, lost.commit_author, lost.pr_number, lost.railpack_info])
+            ($4::boolean AND expires_at IS NULL AND (recovery_from IS NULL OR activated_at<now()-interval '10 minutes')) AS may_recover`,
+        [probe.id, fallbackStatus, fallbackReason, allowRecovery])
+        if (!lost) return [] as string[]
+        ids.push(lost.id)
+        if (lost.may_recover) {
+          const { rows: [queued] } = await tx.query<{ id: string }>(`INSERT INTO hosted_releases
+            (id,service_id,request_id,spec,recovery_from,actor_sub,organization_id,key_id,actor_role,environment_revision_id,built_image,build_phase,trigger_kind,commit_message,commit_author,pr_number,railpack_info)
+            SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,CASE WHEN $11::jsonb IS NOT NULL THEN 'complete' END,'recovery',$12,$13,$14,$15 WHERE NOT EXISTS (
+              SELECT 1 FROM hosted_releases WHERE service_id=$2 AND status IN ('queued','deploying')
+            ) AND NOT EXISTS (
+              SELECT 1 FROM hosted_environment_revisions WHERE id=$10 AND revoked_at IS NOT NULL
+            ) RETURNING id`, [randomUUID(), probe.service_id, randomUUID(), lost.spec, lost.id,
+            lost.actor_sub, lost.organization_id, lost.key_id, lost.actor_role, lost.environment_revision_id, lost.built_image,
+            lost.commit_message, lost.commit_author, lost.pr_number, lost.railpack_info])
+          if (queued) ids.push(queued.id)
+        }
       }
       await tx.query(`UPDATE hosted_services SET sandbox_id=NULL,publisher_hash=NULL,revision=revision+1,
         candidate_sandbox_id=CASE WHEN $2 THEN NULL ELSE candidate_sandbox_id END,
         candidate_hash=CASE WHEN $2 THEN NULL ELSE candidate_hash END WHERE id=$1`, [probe.service_id, binding.archived])
+      return ids
     })
+    for (const id of transitioned) this.onTransition?.(id)
   }
 }

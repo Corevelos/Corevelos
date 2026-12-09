@@ -283,7 +283,34 @@ export class HostedReleaseRunner {
     try {
       await this.sandboxes.probeDriver.getInfo(probe.sandbox_id)
     } catch (error) {
-      if (error instanceof AppError && error.statusCode === 404) return this.hosting.releases.recordLoss(probe)
+      if (error instanceof AppError && error.statusCode === 404) {
+        const subjectId = probe.organization_id ?? probe.actor_sub
+        const hasDeadline = probe.expires_at !== null
+        const recovery = await this.billing?.canRecoverHostedRelease?.(subjectId, probe.sandbox_id, { hasDeadline })
+        if (recovery && !recovery.allowed) {
+          return this.hosting.releases.recordLoss(probe, {
+            allowRecovery: false,
+            ...(recovery.status ? { status: recovery.status } : {}),
+            ...(recovery.reason ? { reason: recovery.reason } : {}),
+          })
+        }
+        if (hasDeadline) {
+          return this.hosting.releases.recordLoss(probe, {
+            allowRecovery: false,
+            status: 'failed',
+            reason: 'The runtime disappeared from the compute fleet.',
+          })
+        }
+        const hardMax = await this.billing?.hardMaxLifetimeSecondsFor?.(subjectId)
+        if (hardMax !== null && hardMax !== undefined && hardMax > 0) {
+          return this.hosting.releases.recordLoss(probe, {
+            allowRecovery: false,
+            status: 'retired',
+            reason: 'The free app reached its runtime deadline.',
+          })
+        }
+        return this.hosting.releases.recordLoss(probe)
+      }
       await this.hosting.releases.clearMissing(probe)
       throw error
     }
@@ -331,9 +358,14 @@ export class HostedReleaseRunner {
       }
       failure = 'Sandbox provisioning failed unexpectedly.'
       if (!await this.hosting.releases.ownsDeployment(release)) return
+      const subjectId = this.billing?.subjectOf(actor) ?? actor.organizationId ?? actor.sub
+      const hardMaxLifetime = await this.billing?.hardMaxLifetimeSecondsFor?.(subjectId) ?? null
+      if (hardMaxLifetime !== null && hardMaxLifetime > 0) {
+        release.expires_at = await this.hosting.releases.beginRuntimeDeadline(release, hardMaxLifetime)
+      }
       const deadline = release.expires_at?.getTime()
       const startupSeconds = deadline === undefined ? Math.min(900, this.maxSandboxTimeoutSeconds)
-        : Math.min(this.maxSandboxTimeoutSeconds, Math.floor((deadline - Date.now()) / 1000))
+        : Math.floor((deadline - Date.now()) / 1000)
       if (startupSeconds <= 0) {
         failure = 'The deployment exceeded its runtime deadline before starting.'
         throw conflict(failure)

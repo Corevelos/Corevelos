@@ -144,6 +144,14 @@ export interface TenantPolicyHooks {
   ): Promise<Array<{ subjectId: string; projectId: string; tenantId: string; pausedCount: number }>>
 }
 
+export interface HostedRecoveryDecision {
+  allowed: boolean
+  /** Terminal status to record when recovery is disallowed ('retired' for planned/policy stop, 'failed' for crash). */
+  status?: 'retired' | 'failed'
+  /** Human-readable reason stored on the release when recovery is disallowed. */
+  reason?: string
+}
+
 export interface ResourcePolicyHooks {
   readonly enabled: boolean
   readonly enforcesEntitlements?: boolean
@@ -168,6 +176,16 @@ export interface ResourcePolicyHooks {
   assertCanUseAi?(subjectId: string): Promise<void>
   /** Hard max VM lifetime (seconds) for the subject's effective policy, or null if unlimited. */
   hardMaxLifetimeSecondsFor?(subjectId: string): Promise<number | null>
+  /**
+   * Decides whether a hosted release whose runtime vanished may enqueue an
+   * automatic recovery deployment. Disallows recovery after hard lifetime
+   * deadlines, quota/credit exhaustion, or runtime enforcement stops.
+   */
+  canRecoverHostedRelease?(
+    subjectId: string,
+    sandboxId: string,
+    options?: { hasDeadline?: boolean },
+  ): Promise<HostedRecoveryDecision>
   /** Returns 'paid' or 'free' admission priority class for the subject. */
   startClassFor?(subjectId: string): Promise<'free' | 'paid'>
   /**
@@ -231,6 +249,7 @@ export const noopResourcePolicyHooks: ResourcePolicyHooks = {
   assertCanCreateVolume: async () => {},
   assertCanUseAi: async () => {},
   hardMaxLifetimeSecondsFor: async () => null,
+  canRecoverHostedRelease: async () => ({ allowed: true }),
   startClassFor: async () => 'paid',
   hostingEdgeTierFor: async () => 'paid',
   getBuildEntitlements: async () => null,
