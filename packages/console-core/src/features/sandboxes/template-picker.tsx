@@ -1,4 +1,4 @@
-import { Check, ChevronDown, Search } from 'lucide-react'
+import { Check, ChevronDown, Layers, Search } from 'lucide-react'
 import { useEffect, useId, useRef, useState } from 'react'
 
 import { Button } from '../../components/ui/button'
@@ -14,10 +14,12 @@ export function TemplatePicker({
   value,
   onChange,
   error,
+  label = 'Base template',
 }: {
   value: string
   onChange: (value: string) => void
   error?: string
+  label?: string
 }) {
   const templates = useTemplates({ kind: 'template' })
   const [open, setOpen] = useState(false)
@@ -68,24 +70,52 @@ export function TemplatePicker({
     setOpen(false)
   }
 
+  const selectedTag = customSelected
+    ? 'Custom'
+    : selected?.source === 'user' || selected?.source === 'snapshot'
+      ? 'Private'
+      : selected?.isDefault || value === ''
+        ? 'Default'
+        : undefined
+
   return (
-    <div className="flex min-w-0 flex-col gap-1.5">
-      <Field label={<span className="font-semibold text-text-primary">Template</span>} className="min-w-0 gap-1" error={customSelected ? undefined : error}>
+    <div className="flex min-w-0 flex-col gap-2">
+      <Field label={label} className="min-w-0" error={customSelected ? undefined : error}>
         {(control) => (
           <Popover open={open} onOpenChange={changeOpen}>
             <PopoverTrigger
               {...control}
               aria-haspopup="listbox"
               aria-controls={open ? listId : undefined}
-              className={cn(inputClassName, dialogTextFieldClassName, 'h-9 items-center justify-between gap-2 text-left text-xs shadow-none')}
+              className={cn(
+                inputClassName,
+                dialogTextFieldClassName,
+                'h-9 cursor-pointer items-center justify-between gap-2 text-left text-sm shadow-none hover:bg-secondary-bg-hover data-[state=open]:bg-secondary-bg-hover',
+              )}
             >
-              <span className="min-w-0 flex-1 truncate">
-                {customSelected ? 'Custom template' : selected ? templateName(selected) : 'Base template'}
+              <span className="flex min-w-0 flex-1 items-center gap-2">
+                <Layers className="size-3.5 shrink-0 text-text-muted" aria-hidden />
+                <span className="min-w-0 truncate text-text-primary">
+                  {customSelected ? 'Custom template' : selected ? templateName(selected) : 'Base template'}
+                </span>
               </span>
-              <ChevronDown className="size-3.5 shrink-0 text-text-muted" aria-hidden />
+              <span className="flex shrink-0 items-center gap-1.5">
+                {selectedTag ? (
+                  <span className="rounded-sm bg-surface-hover px-1.5 py-0.5 text-[11px] font-medium text-text-muted">
+                    {selectedTag}
+                  </span>
+                ) : null}
+                <ChevronDown
+                  className={cn(
+                    'size-3.5 shrink-0 text-text-muted motion-safe:transition-transform motion-safe:duration-150',
+                    open && 'rotate-180',
+                  )}
+                  aria-hidden
+                />
+              </span>
             </PopoverTrigger>
             <PopoverContent
-              className="flex max-h-(--radix-popover-content-available-height) w-(--radix-popover-trigger-width) min-w-64 max-w-[calc(100vw-3rem)] flex-col overflow-hidden p-0"
+              className="flex max-h-(--radix-popover-content-available-height) w-(--radix-popover-trigger-width) min-w-64 max-w-[calc(100vw-3rem)] flex-col overflow-hidden bg-secondary-bg p-0"
               onOpenAutoFocus={(event) => {
                 event.preventDefault()
                 searchRef.current?.focus()
@@ -207,18 +237,18 @@ export function TemplatePicker({
         )}
       </Field>
       {customSelected ? (
-        <Field label={<span className="font-semibold text-text-primary">Template ID or alias</span>} error={error} required>
+        <Field label="Template ID or alias" error={error} required>
           {(control) => (
             <Input
               {...control}
               ref={customRef}
               value={value}
               onChange={(event) => onChange(event.target.value)}
-              placeholder="Template, snapshot ID, or workspace alias"
+              placeholder="tpl-… , snap-… , or workspace alias"
               spellCheck={false}
               autoComplete="off"
               autoCapitalize="off"
-              className="h-8 font-mono text-xs"
+              className="h-9 font-mono text-xs"
             />
           )}
         </Field>

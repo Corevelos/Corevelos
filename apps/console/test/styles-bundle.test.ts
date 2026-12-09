@@ -62,8 +62,8 @@ test('OSS console stylesheet scans @corevelos/console-core and emits shared base
       assert.ok(css.includes(token), `Compiled CSS is missing animation token "${token}"`)
     }
 
-    // Shared theme, base layout, xterm/Monaco, and Sonner rules owned by @corevelos/console-core/styles.css
-    for (const rule of ['#root', 'height: 100dvh', '--surface-base', '--secondary-bg', '.xterm', '.monaco-host', '[data-sonner-toast]']) {
+    // Shared theme, base layout, xterm/Monaco, VM creation, and Sonner rules owned by @corevelos/console-core/styles.css
+    for (const rule of ['#root', 'height: 100dvh', '--surface-base', '--secondary-bg', '.xterm', '.monaco-host', '[data-vm-size-card]', '[data-vm-disclosure]', '[data-sonner-toast]']) {
       assert.ok(css.includes(rule), `Compiled CSS is missing shared base/theme rule "${rule}"`)
     }
 

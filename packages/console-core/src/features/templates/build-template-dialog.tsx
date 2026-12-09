@@ -81,6 +81,8 @@ function ExistingTemplateDialog({
   const [name, setName] = useState('')
   const [cpu, setCpu] = useState('')
   const [memory, setMemory] = useState('')
+  const [maxCpu, setMaxCpu] = useState('')
+  const [maxMemory, setMaxMemory] = useState('')
   const [layer, setLayer] = useState('1G')
   const [envText, setEnvText] = useState('')
   const [commandText, setCommandText] = useState('')
@@ -113,6 +115,8 @@ function ExistingTemplateDialog({
       name: optionalText(name),
       cpu: optionalNumber(cpu),
       memory: optionalNumber(memory),
+      maxCpu: optionalNumber(maxCpu),
+      maxMemory: optionalNumber(maxMemory),
       writableLayerSize: layer.trim(),
       env: env.values,
       command: command.length === 0 ? undefined : command,
@@ -238,7 +242,7 @@ function ExistingTemplateDialog({
             <div className="grid gap-4 sm:grid-cols-3">
               <Field
                 label="CPU"
-                hint="Millicores. 1000 is one core."
+                hint="Baseline millicores (1000 = 1 vCPU)."
                 error={errors.cpu}
               >
                 {(control) => (
@@ -246,18 +250,18 @@ function ExistingTemplateDialog({
                     {...control}
                     value={cpu}
                     inputMode="numeric"
-                    placeholder="default"
+                    placeholder="1000"
                     onChange={(event) => setCpu(event.target.value)}
                   />
                 )}
               </Field>
-              <Field label="Memory" hint="MiB." error={errors.memory}>
+              <Field label="Memory" hint="Baseline MiB (e.g. 2048)." error={errors.memory}>
                 {(control) => (
                   <Input
                     {...control}
                     value={memory}
                     inputMode="numeric"
-                    placeholder="default"
+                    placeholder="2048"
                     onChange={(event) => setMemory(event.target.value)}
                   />
                 )}
@@ -274,6 +278,38 @@ function ExistingTemplateDialog({
                     value={layer}
                     spellCheck={false}
                     onChange={(event) => setLayer(event.target.value)}
+                  />
+                )}
+              </Field>
+            </div>
+            <div className="mt-4 grid gap-4 sm:grid-cols-2">
+              <Field
+                label="Max CPU (hotplug ceiling)"
+                hint="Optional x86_64 scale-up ceiling in millicores (e.g. 16000 for S–XXL)."
+                error={errors.maxCpu}
+              >
+                {(control) => (
+                  <Input
+                    {...control}
+                    value={maxCpu}
+                    inputMode="numeric"
+                    placeholder="16000"
+                    onChange={(event) => setMaxCpu(event.target.value)}
+                  />
+                )}
+              </Field>
+              <Field
+                label="Max memory (hotplug ceiling)"
+                hint="Optional x86_64 ceiling in MiB, 128 MiB step above baseline (e.g. 32768)."
+                error={errors.maxMemory}
+              >
+                {(control) => (
+                  <Input
+                    {...control}
+                    value={maxMemory}
+                    inputMode="numeric"
+                    placeholder="32768"
+                    onChange={(event) => setMaxMemory(event.target.value)}
                   />
                 )}
               </Field>

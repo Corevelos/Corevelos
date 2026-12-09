@@ -21,19 +21,26 @@ Corevelos boots hardware-isolated MicroVMs through [**Corevelos Runtime**](https
    - **CubeMaster:** `:8089`
    - **CubeProxy:** `:443` (`*.cube.app` with an auto-generated `mkcert` root CA)
 
-2. Build at least one starter `READY` template on your runtime host (so Corevelos can boot Machines immediately):
+2. Build at least one starter `READY` template on your runtime host (with dynamic hotplug ceilings so one template serves **S** `1 vCPU / 2 GB` through **XXL** `16 vCPU / 32 GB` on `x86_64`):
 
 ```bash
 cubemastercli tpl create-from-image \
   --image cube-sandbox-int.tencentcloudcr.com/cube-sandbox/sandbox-code:latest \
-  --writable-layer-size 1G \
+  --cpu 1000 \
+  --memory 2048 \
+  --max-cpu 16000 \
+  --max-memory 32768 \
+  --writable-layer-size 2G \
   --expose-port 49999 \
   --expose-port 49983 \
-  --probe 49999
+  --probe 49999 \
+  --allow-internet-access
 
 # Wait until status is READY
 cubemastercli tpl watch --job-id <job_id>
 ```
+
+> **Tip:** You can also run `./scripts/build-resizable-template.sh --alias corevelos-base` on your runtime host to build, wait for `READY`, verify the replica `agent_version`/`shim_version`, and bind an alias in one step. Setting `max-cpu` and `max-memory` does not pre-allocate host CPU or RAM — each VM boots at its baseline (`1 vCPU / 2 GB`) and only hotplugs up when a larger size is requested.
 
 ### Step 2: Run Guided Setup
 

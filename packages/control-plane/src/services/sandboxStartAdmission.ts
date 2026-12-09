@@ -70,6 +70,47 @@ export function templateCpuMilli(request: { [key: string]: unknown } | null | un
   return total
 }
 
+/**
+ * CubeMaster persists dynamic vCPU hotplug ceilings in
+ * `createRequest.annotations['cube.master.vm.max_cpu']` as a whole-vCPU integer
+ * string (e.g. `"16"` for 16 vCPUs -> `16000` millicores). Also accepts a
+ * millicore-suffixed string (e.g. `"16000m"`).
+ */
+export function templateMaxCpuMilli(request: { [key: string]: unknown } | null | undefined): number | undefined {
+  const annotations = request?.annotations
+  if (!annotations || typeof annotations !== 'object') return undefined
+  const raw = (annotations as Record<string, unknown>)['cube.master.vm.max_cpu']
+  if (typeof raw === 'number' && Number.isInteger(raw) && raw > 0) {
+    return raw <= 255 ? raw * 1000 : raw
+  }
+  if (typeof raw !== 'string') return undefined
+  const trimmed = raw.trim()
+  const match = /^(\d+)(m)?$/.exec(trimmed)
+  if (!match) return undefined
+  const value = Number(match[1])
+  if (!Number.isSafeInteger(value) || value <= 0) return undefined
+  return match[2] === 'm' ? value : value * 1000
+}
+
+/**
+ * CubeMaster persists dynamic memory hotplug ceilings in
+ * `createRequest.annotations['cube.master.vm.max_memory_mb']` as an integer MiB
+ * string (e.g. `"32768"` -> `32768` MiB). Also accepts `Mi`/`Gi`-suffixed strings.
+ */
+export function templateMaxMemoryMib(request: { [key: string]: unknown } | null | undefined): number | undefined {
+  const annotations = request?.annotations
+  if (!annotations || typeof annotations !== 'object') return undefined
+  const raw = (annotations as Record<string, unknown>)['cube.master.vm.max_memory_mb']
+  if (typeof raw === 'number' && Number.isInteger(raw) && raw > 0) return raw
+  if (typeof raw !== 'string') return undefined
+  const trimmed = raw.trim()
+  const match = /^(\d+)(Mi|Gi)?$/.exec(trimmed)
+  if (!match) return undefined
+  const value = Number(match[1])
+  if (!Number.isSafeInteger(value) || value <= 0) return undefined
+  return match[2] === 'Gi' ? value * 1024 : value
+}
+
 function busy(tier: SandboxStartClass, reason: WaitReason, saturateStatus: 429 | 503 = 503): AppError {
   const messages: Record<WaitReason, string> = {
     start_queue: 'Other sandboxes are starting. Try again shortly.',

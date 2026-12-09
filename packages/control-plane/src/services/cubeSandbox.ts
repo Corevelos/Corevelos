@@ -12,7 +12,14 @@ import { MemoryTemplateStore, type TemplateStore, type TemplateRecord } from '..
  */
 import type { FastifyBaseLogger } from 'fastify'
 import { randomUUID } from 'node:crypto'
-import { templateCpuMilli, templateMemoryMib, type SandboxStartAdmission, type SandboxStartClass } from './sandboxStartAdmission.js'
+import {
+  templateCpuMilli,
+  templateMaxCpuMilli,
+  templateMaxMemoryMib,
+  templateMemoryMib,
+  type SandboxStartAdmission,
+  type SandboxStartClass,
+} from './sandboxStartAdmission.js'
 import type { TemplateCapture } from './templateCapture.js'
 import type { OciGuestAgentInjector } from './ociGuestAgentInjector.js'
 import { prepareDockerTemplate, getDockerTemplatePreparation } from './dockerTemplate.js'
@@ -4538,6 +4545,14 @@ export class CubeSandboxService {
       mapped.allowInternetAccess = detail.allowInternetAccess
     }
     if (Array.isArray(detail.replicas)) mapped.replicaCount = detail.replicas.length
+    const cpu = templateCpuMilli(detail.createRequest)
+    const memory = templateMemoryMib(detail.createRequest)
+    const maxCpu = templateMaxCpuMilli(detail.createRequest)
+    const maxMemory = templateMaxMemoryMib(detail.createRequest)
+    if (cpu !== undefined) mapped.cpu = cpu
+    if (memory !== undefined) mapped.memory = memory
+    if (maxCpu !== undefined) mapped.maxCpu = maxCpu
+    if (maxMemory !== undefined) mapped.maxMemory = maxMemory
     const annotations = detail.createRequest?.annotations
     if (annotations && Object.keys(annotations).length > 0) mapped.annotations = annotations
     return mapped

@@ -2,7 +2,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { once } from 'node:events'
 import type { AddressInfo } from 'node:net'
 import { notFound, sandboxNotFound } from '@corevelos/control-plane/errors.js'
-import { CubeApiClient, type CubeTemplateSummary } from '@corevelos/control-plane/services/cubeApiClient.js'
+import { CubeApiClient, type CubeTemplateDetail, type CubeTemplateSummary } from '@corevelos/control-plane/services/cubeApiClient.js'
 import type {
   DriverCommandResult,
   DriverCreateOptions,
@@ -237,6 +237,7 @@ export interface InMemoryCubeDouble {
   baseUrl: string
   client: CubeApiClient
   templates: CubeTemplateSummary[]
+  templateDetails: Map<string, CubeTemplateDetail>
   pauseCalls: string[]
   resumeCalls: string[]
   close: () => Promise<void>
@@ -258,6 +259,7 @@ export async function startInMemoryCubeDouble(
   initialTemplates: CubeTemplateSummary[] = [],
 ): Promise<InMemoryCubeDouble> {
   const templates: CubeTemplateSummary[] = [...initialTemplates]
+  const templateDetails = new Map<string, CubeTemplateDetail>()
   const pauseCalls: string[] = []
   const resumeCalls: string[] = []
   const snapshots = new Map<string, { snapshotID: string; sandboxID: string; createdAt: string }>()
@@ -356,6 +358,15 @@ export async function startInMemoryCubeDouble(
     if (method === 'GET' && path === '/templates') {
       return sendJson(res, 200, templates)
     }
+    const templateDetailMatch = /^\/templates\/([^/]+)$/.exec(path)
+    if (method === 'GET' && templateDetailMatch) {
+      const id = decodeURIComponent(templateDetailMatch[1]!)
+      const detail = templateDetails.get(id)
+      if (detail) return sendJson(res, 200, detail)
+      const summary = templates.find((t) => t.templateID === id || t.aliases.includes(id))
+      if (!summary) return sendJson(res, 404, { message: `template ${id} not found` })
+      return sendJson(res, 200, summary)
+    }
 
     // Native sandbox create (used to test 404 template-not-found mapping)
     if (method === 'POST' && (path === '/sandboxes' || path === '/v2/sandboxes')) {
@@ -417,6 +428,7 @@ export async function startInMemoryCubeDouble(
     baseUrl,
     client,
     templates,
+    templateDetails,
     pauseCalls,
     resumeCalls,
     close: () => new Promise<void>((resolve) => server.close(() => resolve())),

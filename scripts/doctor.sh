@@ -206,8 +206,9 @@ if [[ "${CUBE_CODE}" == "200" ]]; then
     pass "Runtime has ${READY_TEMPLATES} READY template(s) available."
   else
     warn "Runtime is connected, but has 0 READY templates yet (Machines cannot boot until 1 template is built)."
-    note "Build a starter template on your runtime host:"
-    note "  cubemastercli tpl create-from-image --image cube-sandbox-int.tencentcloudcr.com/cube-sandbox/sandbox-code:latest --writable-layer-size 1G --expose-port 49999 --expose-port 49983 --probe 49999"
+    note "Build a resizable starter template (supports S through XXL) on your runtime host:"
+    note "  cubemastercli tpl create-from-image --image cube-sandbox-int.tencentcloudcr.com/cube-sandbox/sandbox-code:latest --cpu 1000 --memory 2048 --max-cpu 16000 --max-memory 32768 --writable-layer-size 2G --expose-port 49999 --expose-port 49983 --probe 49999 --allow-internet-access"
+    note "  # Or use: ./scripts/build-resizable-template.sh --alias corevelos-base"
     note "Then click 'Sync from runtime' in the Console or run: POST ${API_URL}/api/v1/templates/sync"
   fi
 fi

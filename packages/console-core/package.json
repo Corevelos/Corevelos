@@ -206,6 +206,7 @@
     "./lib/unified-templates": "./src/lib/unified-templates.ts",
     "./lib/use-hotkey": "./src/lib/use-hotkey.ts",
     "./lib/utils": "./src/lib/utils.ts",
+    "./lib/vm-creation": "./src/lib/vm-creation.ts",
     "./lib/webhook-events": "./src/lib/webhook-events.ts",
     "./runtime/console-context": "./src/runtime/console-context.tsx",
     "./runtime/console-link": "./src/runtime/console-link.tsx",

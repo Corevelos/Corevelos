@@ -101,6 +101,30 @@ export const TemplateDetailSchema = TemplateSummarySchema.extend({
     .nonnegative()
     .optional()
     .describe('Prepared replicas of this template across the fleet.'),
+  cpu: z
+    .number()
+    .int()
+    .positive()
+    .optional()
+    .describe('Baseline boot CPU in millicores (1000 = 1 vCPU).'),
+  memory: z
+    .number()
+    .int()
+    .positive()
+    .optional()
+    .describe('Baseline boot memory in MiB.'),
+  maxCpu: z
+    .number()
+    .int()
+    .positive()
+    .optional()
+    .describe('Maximum hotplug vCPU ceiling in millicores when built with dynamic resize.'),
+  maxMemory: z
+    .number()
+    .int()
+    .positive()
+    .optional()
+    .describe('Maximum hotplug memory ceiling in MiB when built with dynamic resize.'),
   /**
    * Upstream stores build provenance as free-form annotations on the create
    * request — kernel build, envd version, CoW backend, writable-layer size. They
