@@ -1,0 +1,53 @@
+{
+  "template": "corevelos-rlvr-code",
+  "version": "v1",
+  "description": "CPU-only high-concurrency verifiable code judge (SandboxFusion main + verl#4074 fix) for GRPO / RLVR, veRL, PipelineRL, and tool calling",
+  "base_image": "ghcr.io/tencentcloud/cubesandbox-base:2026.16@sha256:a1dd972a4eef85448f967daed3bda42c6be2b7f42bf64c1f4d38e63b3e935472",
+  "envd_ref": "2026.16",
+  "sandboxfusion": {
+    "repo": "https://github.com/bytedance/SandboxFusion",
+    "commit": "469de0845cb7d665bc68044d541aa3aa28c5b30a",
+    "patches": [
+      "verl#4074 parallel stdin + syntax-error closed-transport fix (replaces broken StreamWriter.flush() with bounded drain()/is_closing()/wait_closed())",
+      "RLIMIT_AS/RLIMIT_DATA/RLIMIT_STACK safe clamping (prevents preexec_fn crashes on memory_limit_MB)",
+      "Bounded async concurrency semaphore + capped non-blocking pipe draining + setsid process-group kill on timeout",
+      "Explicit CPU-only fail-fast disabling of GPU runners (cuda, python_gpu)",
+      "Native sqlite3 SQL runner registered in MAJOR_RUNNERS",
+      "Direct /opt/sandbox-runtime/venv resolution (resolves bytedance/SandboxFusion#69)"
+    ]
+  },
+  "toolchains": {
+    "uv": "0.8.22",
+    "python_server": "3.11",
+    "python_runtime": "3.11",
+    "go": "1.23.6",
+    "node": "22.14.0",
+    "tsx": "4.19.3",
+    "rust": "1.85.0",
+    "java": "openjdk-21-jdk-headless",
+    "torch_cpu": "2.5.1+cpu"
+  },
+  "supported_cpu_languages": [
+    "python",
+    "pytest",
+    "cpp",
+    "rust",
+    "go",
+    "go_test",
+    "nodejs",
+    "typescript",
+    "jest",
+    "java",
+    "junit",
+    "bash",
+    "sql"
+  ],
+  "disabled_gpu_languages": [
+    "cuda",
+    "python_gpu"
+  ],
+  "ports": {
+    "envd": 49983,
+    "sandbox_fusion": 8080
+  }
+}

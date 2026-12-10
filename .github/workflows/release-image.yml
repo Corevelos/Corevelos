@@ -3,6 +3,10 @@ name: Release Container Image
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - 'templates/**'
+      - 'scripts/verify-template-image.sh'
+      - '.github/workflows/templates.yml'
     tags: ['v*']
   workflow_dispatch:
 

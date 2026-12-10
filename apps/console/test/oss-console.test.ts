@@ -208,4 +208,17 @@ test('templateGuide resolves OpenAI Codex CLI and Linux Desktop (Computer-Use) p
   assert.ok(desktop.start.includes('6080'))
   assert.ok(desktop.start.includes('9222'))
   assert.ok(desktop.start.includes('AT-SPI2'))
+
+  const swe = templateGuide({ source: 'platform', aliases: ['corevelos-swe-bench'], name: 'SWE-bench / mini-swe-agent' })
+  assert.ok(swe)
+  assert.equal(swe.title, 'SWE-bench / mini-swe-agent')
+  assert.ok(swe.start.includes('corevelos-swe-configure'))
+  assert.ok(swe.start.includes('/workspace'))
+
+  const rlvr = templateGuide({ source: 'platform', aliases: ['corevelos-rlvr-code'], name: 'RLVR Verifiable Code Judge' })
+  assert.ok(rlvr)
+  assert.equal(rlvr.title, 'RLVR Verifiable Code Judge')
+  assert.ok(rlvr.start.includes('/run_code'))
+  assert.ok(rlvr.start.includes('8080'))
+  assert.ok(rlvr.start.includes('verl#4074'))
 })

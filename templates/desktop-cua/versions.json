@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "architecture": "linux-x86_64",
+  "baseImage": "ghcr.io/tencentcloud/cubesandbox-base:2026.16@sha256:a1dd972a4eef85448f967daed3bda42c6be2b7f42bf64c1f4d38e63b3e935472",
+  "envdRef": "2026.16",
+  "desktopEnvironment": "xfce4",
+  "display": ":99",
+  "resolution": "1920x1080x24",
+  "pyautoguiVersion": "0.9.54",
+  "apps": [
+    "google-chrome-stable",
+    "libreoffice-calc",
+    "libreoffice-writer",
+    "libreoffice-impress",
+    "code",
+    "gimp",
+    "vlc",
+    "thunderbird"
+  ],
+  "ports": {
+    "envd": 49983,
+    "vnc": 5900,
+    "novnc": 6080,
+    "chromeCdp": 9222
+  },
+  "resources": {
+    "cpu": 1000,
+    "memory": 2048,
+    "maxCpu": 16000,
+    "maxMemory": 32768,
+    "writableLayerSize": "8G"
+  }
+}

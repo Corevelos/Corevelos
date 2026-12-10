@@ -1,0 +1,10 @@
+# Corevelos SWE-bench / mini-swe-agent environment defaults
+export ENVD_REF="${ENVD_REF:-2026.16}"
+export PATH="/opt/miniconda3/envs/testbed/bin:/opt/miniconda3/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+export SSL_CERT_FILE="/etc/ssl/certs/ca-certificates.crt"
+export REQUESTS_CA_BUNDLE="/etc/ssl/certs/ca-certificates.crt"
+export CURL_CA_BUNDLE="/etc/ssl/certs/ca-certificates.crt"
+export PIP_CERT="/etc/ssl/certs/ca-certificates.crt"
+export UV_PYTHON_INSTALL_DIR="/opt/uv/python"
+export MSWEA_CONFIGURED="${MSWEA_CONFIGURED:-true}"
+export MSWEA_GLOBAL_CONFIG_DIR="${MSWEA_GLOBAL_CONFIG_DIR:-/root/.config/mini-swe-agent}"

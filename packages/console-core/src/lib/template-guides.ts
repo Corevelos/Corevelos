@@ -78,9 +78,17 @@ export const templateGuides: Readonly<Record<string, TemplateGuide>> = {
   },
   'corevelos-swe-bench': {
     title: 'SWE-bench / mini-swe-agent',
-    description: 'Prepared Django repository and Python environment for django__django-13447. Runs with the customer-side mini-swe-agent integration.',
-    start: 'Repository: /testbed\nPython: /opt/miniconda3/envs/testbed/bin/python\n\nRun corevelos-swe-agent on your client using examples/template-integrations. This image supports the documented Django case. A generated patch must be evaluated with the official SWE-bench harness.',
-    source: examples + 'mini-rl-training',
+    description: 'Production SWE-agent MicroVM with mini-swe-agent, uv, Python 3.12, pytest, ruff, rg, fd, tmux, writable /workspace for any repo, plus the prepared Django 4.0 /testbed benchmark (django__django-13447).',
+    start: 'Run mini-swe-agent directly inside the VM on any repository in /workspace, or drive it from your laptop with corevelos-swe-agent.\n\nIn-VM autonomous run (supply OPENAI_API_KEY, ANTHROPIC_API_KEY, etc. at runtime — no key is baked into the image):\ncorevelos-swe-configure --model openai/gpt-4.1\ncorevelos-swe-run --repo https://github.com/org/repo.git --dir /workspace/repo --task "Fix the failing test and verify with pytest"\n\nInteractive terminal: run `mini -m openai/gpt-4.1 -t "Fix issue #42"` in /workspace or /testbed.\n\nPrepared SWE-bench benchmark:\nRepository: /testbed (django__django-13447)\nPython: /opt/miniconda3/envs/testbed/bin/python (on default PATH)\nClient runner: corevelos-swe-agent --instance django-13447.json --config swebench.yaml --output swe-results (or pass --repo and --task for any repo).',
+    source: 'https://github.com/SWE-agent/mini-swe-agent',
+    sourceLabel: 'Official mini-swe-agent',
+  },
+  'corevelos-rlvr-code': {
+    title: 'RLVR Verifiable Code Judge',
+    description: 'Ultra-fast, CPU-only, high-concurrency SandboxFusion code judge for GRPO / RLVR (veRL, PipelineRL, OpenAI/E2B tool calling) across 13 CPU languages with air-gapped zero-egress support.',
+    start: 'Create a machine with this template (works with outbound internet disabled for zero-egress / air-gapped judging). SandboxFusion listens on port 8080 (`POST /run_code`, `POST /run_jupyter`, `GET /v1/ping`, `GET /health`).\n\nSupported CPU languages: python, pytest, cpp, rust, go, go_test, nodejs, typescript, jest, java, junit, bash, and sql. GPU runners (cuda, python_gpu) are explicitly disabled to fail fast on CPU-only nodes.\n\nPoint veRL `reward_model.sandbox_fusion.url` to your restricted port-8080 preview URL + `/run_code`, or smoke-test inside the VM:\ncurl -sS http://127.0.0.1:8080/run_code -H "Content-Type: application/json" -d \'{"language":"python","code":"print(2+2)"}\'\n\nIncludes the verl#4074 parallel stdin/syntax-error concurrency fix and safe per-request timeouts + memory_limit_MB clamping.',
+    source: 'https://github.com/bytedance/SandboxFusion',
+    sourceLabel: 'Official SandboxFusion',
   },
   'corevelos-langchain': {
     title: 'LangChain',

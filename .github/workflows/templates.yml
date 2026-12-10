@@ -1,0 +1,297 @@
+name: Build & Publish Template Images (GHCR)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'templates/**'
+      - 'scripts/verify-template-image.sh'
+      - '.github/workflows/templates.yml'
+  pull_request:
+    paths:
+      - 'templates/**'
+      - 'scripts/verify-template-image.sh'
+      - '.github/workflows/templates.yml'
+  workflow_dispatch:
+    inputs:
+      templates:
+        description: 'Comma-separated template slugs to build (or "all")'
+        required: false
+        default: 'all'
+        type: string
+      tag:
+        description: 'Optional tag override (defaults to each template.json tag, e.g. v1)'
+        required: false
+        default: ''
+        type: string
+      push:
+        description: 'Push verified images to GHCR (uncheck for verify-only dry run)'
+        required: false
+        default: true
+        type: boolean
+
+concurrency:
+  group: templates-${{ github.ref }}-${{ github.event.inputs.templates || 'auto' }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  packages: write
+  id-token: write
+  attestations: write
+
+jobs:
+  discover:
+    name: OSS Boundary Guard & Template Matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      has_targets: ${{ steps.plan.outputs.has_targets }}
+      should_push: ${{ steps.plan.outputs.should_push }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify OSS boundary (zero private SaaS references)
+        run: node scripts/check-oss-boundary.mjs
+
+      - name: Discover target templates
+        id: plan
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TEMPLATES: ${{ github.event.inputs.templates }}
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+          INPUT_PUSH: ${{ github.event.inputs.push }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          python3 - <<'PY'
+          import json, os, subprocess, sys
+          from pathlib import Path
+
+          templates_dir = Path("templates")
+          manifests = {}
+          for p in sorted(templates_dir.glob("*/template.json")):
+              data = json.loads(p.read_text(encoding="utf-8"))
+              slug = data["slug"]
+              if slug != p.parent.name:
+                  raise SystemExit(f"Slug mismatch in {p}: {slug!r} != {p.parent.name!r}")
+              if not (p.parent / "Dockerfile").is_file():
+                  raise SystemExit(f"Missing Dockerfile for template {slug!r}")
+              manifests[slug] = data
+
+          event = os.environ["EVENT_NAME"]
+          selected = []
+
+          if event == "workflow_dispatch":
+              raw = (os.environ.get("INPUT_TEMPLATES") or "all").strip()
+              if not raw or raw.lower() == "all":
+                  selected = sorted(manifests.keys())
+              else:
+                  for item in [s.strip() for s in raw.split(",") if s.strip()]:
+                      if item not in manifests:
+                          raise SystemExit(f"Unknown template slug {item!r}; available: {sorted(manifests.keys())}")
+                      if item not in selected:
+                          selected.append(item)
+          else:
+              base_sha = (os.environ.get("BASE_SHA") or "").strip()
+              head_sha = (os.environ.get("HEAD_SHA") or "HEAD").strip()
+              changed_files = []
+              if base_sha and set(base_sha) != {"0"}:
+                  res = subprocess.run(
+                      ["git", "diff", "--name-only", f"{base_sha}..{head_sha}"],
+                      capture_output=True, text=True, check=False,
+                  )
+                  if res.returncode == 0:
+                      changed_files = [ln.strip() for ln in res.stdout.splitlines() if ln.strip()]
+              if not changed_files:
+                  res = subprocess.run(
+                      ["git", "diff-tree", "--no-commit-id", "--name-only", "-r", head_sha],
+                      capture_output=True, text=True, check=False,
+                  )
+                  if res.returncode == 0:
+                      changed_files = [ln.strip() for ln in res.stdout.splitlines() if ln.strip()]
+
+              changed_slugs = set()
+              for f in changed_files:
+                  parts = Path(f).parts
+                  if len(parts) >= 2 and parts[0] == "templates" and parts[1] in manifests:
+                      changed_slugs.add(parts[1])
+              selected = sorted(changed_slugs)
+
+          tag_override = (os.environ.get("INPUT_TAG") or "").strip()
+          should_push = (
+              event == "push"
+              or (event == "workflow_dispatch" and os.environ.get("INPUT_PUSH", "true").lower() == "true")
+          )
+
+          include = []
+          for slug in selected:
+              m = manifests[slug]
+              include.append({
+                  "slug": slug,
+                  "alias": m.get("alias", f"corevelos-{slug}"),
+                  "title": m.get("title", slug),
+                  "description": m.get("description", ""),
+                  "tag": tag_override or m.get("tag", "v1"),
+                  "platforms": m.get("platforms", "linux/amd64"),
+                  "disk": m.get("disk", "2G"),
+                  "ports": json.dumps(m.get("ports", [49983])),
+                  "probe_port": str(m.get("probePort", 49983)),
+                  "probe_path": m.get("probePath", "/health"),
+                  "pre_pull_images": json.dumps(m.get("prePullImages", [])),
+              })
+
+          out_path = os.environ["GITHUB_OUTPUT"]
+          with open(out_path, "a", encoding="utf-8") as fh:
+              fh.write(f"matrix={json.dumps(include)}\n")
+              fh.write(f"has_targets={'true' if include else 'false'}\n")
+              fh.write(f"should_push={'true' if should_push else 'false'}\n")
+
+          print("Target templates:", [x["slug"] for x in include], "should_push=", should_push)
+          PY
+
+  build-verify-publish:
+    name: Template (${{ matrix.slug }})
+    needs: discover
+    if: needs.discover.outputs.has_targets == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJson(needs.discover.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Maximize runner disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/share/swift /opt/hostedtoolcache/CodeQL || true
+          df -h /
+
+      - name: Pre-pull flaky upstream base images with bounded retries
+        env:
+          PRE_PULL_JSON: ${{ matrix.pre_pull_images }}
+          PLATFORM: ${{ matrix.platforms }}
+        run: |
+          set -euo pipefail
+          mapfile -t IMAGES < <(echo "${PRE_PULL_JSON}" | jq -r '.[]')
+          for img in "${IMAGES[@]}"; do
+            [[ -z "${img}" ]] && continue
+            echo "Pre-pulling ${img} (${PLATFORM}) with retries..."
+            PULLED=0
+            for attempt in 1 2 3 4; do
+              if docker pull --platform "${PLATFORM}" "${img}"; then
+                PULLED=1
+                break
+              fi
+              echo "Attempt ${attempt} failed; retrying in 8s..." >&2
+              sleep 8
+            done
+            [[ "${PULLED}" -eq 1 ]] || { echo "FAIL: could not pull ${img}" >&2; exit 1; }
+          done
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        if: needs.discover.outputs.should_push == 'true'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Compute image reference and tags
+        id: meta
+        run: |
+          OWNER="$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')"
+          IMAGE="ghcr.io/${OWNER}/templates/${{ matrix.slug }}"
+          SHORT_SHA="${GITHUB_SHA::12}"
+          echo "image=${IMAGE}" >> "$GITHUB_OUTPUT"
+          echo "primary_tag=${IMAGE}:${{ matrix.tag }}" >> "$GITHUB_OUTPUT"
+          echo "sha_tag=${IMAGE}:sha-${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "latest_tag=${IMAGE}:latest" >> "$GITHUB_OUTPUT"
+
+      - name: Build OCI image (load locally for pre-publish verification)
+        uses: docker/build-push-action@v6
+        with:
+          context: templates/${{ matrix.slug }}
+          file: templates/${{ matrix.slug }}/Dockerfile
+          platforms: ${{ matrix.platforms }}
+          load: true
+          push: false
+          provenance: false
+          tags: ${{ steps.meta.outputs.primary_tag }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.title=Corevelos Template — ${{ matrix.title }}
+            org.opencontainers.image.description=${{ matrix.description }}
+            org.opencontainers.image.licenses=Apache-2.0
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha,scope=tpl-${{ matrix.slug }}
+          cache-to: type=gha,mode=max,scope=tpl-${{ matrix.slug }}
+
+      - name: Verify image against CubeSandbox checklist (and air-gap if configured)
+        run: |
+          chmod +x scripts/verify-template-image.sh
+          scripts/verify-template-image.sh "${{ matrix.slug }}" "${{ steps.meta.outputs.primary_tag }}"
+
+      - name: Push verified image to GHCR
+        id: push
+        if: needs.discover.outputs.should_push == 'true'
+        run: |
+          set -euo pipefail
+          PRIMARY="${{ steps.meta.outputs.primary_tag }}"
+          SHA_TAG="${{ steps.meta.outputs.sha_tag }}"
+          LATEST_TAG="${{ steps.meta.outputs.latest_tag }}"
+
+          docker tag "${PRIMARY}" "${SHA_TAG}"
+          docker tag "${PRIMARY}" "${LATEST_TAG}"
+
+          docker push "${PRIMARY}"
+          docker push "${SHA_TAG}"
+          docker push "${LATEST_TAG}"
+
+          DIGEST="$(docker inspect --format='{{range .RepoDigests}}{{println .}}{{end}}' "${PRIMARY}" | awk -F'@' '/@sha256:/{print $2; exit}')"
+          if [[ -z "${DIGEST}" ]]; then
+            echo "FAIL: Could not resolve pushed RepoDigest for ${PRIMARY}" >&2
+            exit 1
+          fi
+          echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
+          echo "Pushed ${PRIMARY}@${DIGEST}"
+
+      - name: Attest SLSA build provenance
+        if: needs.discover.outputs.should_push == 'true'
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-name: ${{ steps.meta.outputs.image }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+
+      - name: Write template registration summary
+        if: needs.discover.outputs.should_push == 'true'
+        env:
+          PORTS_JSON: ${{ matrix.ports }}
+        run: |
+          PORT_FLAGS="$(echo "${PORTS_JSON}" | jq -r '.[] | "--expose-port \(.)"' | paste -sd' ' -)"
+          DIGEST_REF="${{ steps.meta.outputs.primary_tag }}@${{ steps.push.outputs.digest }}"
+          {
+            echo "### Published \`${{ matrix.slug }}\` (\`${{ matrix.alias }}\`)"
+            echo ""
+            echo "- **Immutable Ref:** \`${DIGEST_REF}\`"
+            echo "- **Tags:** \`${{ steps.meta.outputs.primary_tag }}\`, \`${{ steps.meta.outputs.sha_tag }}\`, \`${{ steps.meta.outputs.latest_tag }}\`"
+            echo ""
+            echo "\`\`\`bash"
+            echo "cubemastercli tpl create-from-image \\"
+            echo "  --image ${DIGEST_REF} \\"
+            echo "  --cpu 1000 --memory 2048 \\"
+            echo "  --max-cpu 16000 --max-memory 32768 \\"
+            echo "  --writable-layer-size ${{ matrix.disk }} \\"
+            echo "  ${PORT_FLAGS} \\"
+            echo "  --probe ${{ matrix.probe_port }} --probe-path ${{ matrix.probe_path }}"
+            echo "\`\`\`"
+          } >> "$GITHUB_STEP_SUMMARY"

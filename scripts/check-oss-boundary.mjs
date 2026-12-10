@@ -20,6 +20,7 @@ const OSS_DIRS = [
   'packages/console-core',
   'apps/api',
   'apps/console',
+  'templates',
 ]
 
 const TEXT_EXTS = new Set(['.ts', '.tsx', '.js', '.mjs', '.cjs', '.json', '.sql', '.css', '.html', '.md', '.yaml', '.yml', '.c', '.py'])

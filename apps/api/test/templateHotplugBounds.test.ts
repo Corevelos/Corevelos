@@ -201,4 +201,24 @@ test('deriveOssTemplateMetadata recognizes codex-cli and desktop-cua templates',
     }),
     { name: 'Linux Desktop (Computer-Use)', alias: 'corevelos-desktop-cua', isBase: false },
   )
+  assert.deepEqual(
+    deriveOssTemplateMetadata({
+      templateID: 'tpl-swebench001',
+      status: 'READY',
+      public: true,
+      aliases: ['corevelos-swe-bench'],
+      imageInfo: 'ghcr.io/corevelos/templates/swe-bench:v1',
+    }),
+    { name: 'SWE-bench / mini-swe-agent', alias: 'corevelos-swe-bench', isBase: false },
+  )
+  assert.deepEqual(
+    deriveOssTemplateMetadata({
+      templateID: 'tpl-rlvr001',
+      status: 'READY',
+      public: true,
+      aliases: ['corevelos-rlvr-code'],
+      imageInfo: 'ghcr.io/corevelos/templates/rlvr-code:v1',
+    }),
+    { name: 'RLVR Verifiable Code Judge', alias: 'corevelos-rlvr-code', isBase: false },
+  )
 })

@@ -26,6 +26,8 @@ const KNOWN_TEMPLATES: readonly KnownTemplateSpec[] = [
   { slug: 'docker', name: 'Docker', alias: 'corevelos-docker' },
   { slug: 'chromium', name: 'Chromium', alias: 'corevelos-chromium' },
   { slug: 'data-science', name: 'Python Data Science', alias: 'corevelos-data-science' },
+  { slug: 'swe-bench', name: 'SWE-bench / mini-swe-agent', alias: 'corevelos-swe-bench' },
+  { slug: 'rlvr-code', name: 'RLVR Verifiable Code Judge', alias: 'corevelos-rlvr-code' },
   { slug: 'langchain', name: 'LangChain', alias: 'corevelos-langchain' },
   { slug: 'openai-agents', name: 'OpenAI Agents SDK', alias: 'corevelos-openai-agents' },
   { slug: 'openai', name: 'OpenAI Agents SDK', alias: 'corevelos-openai-agents' },

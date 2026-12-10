@@ -1,0 +1,18 @@
+{
+  "slug": "desktop-cua",
+  "alias": "corevelos-desktop-cua",
+  "title": "Linux Desktop (Computer-Use)",
+  "description": "CPU-only Xvfb + XFCE + AT-SPI2 + noVNC/x11vnc + Chrome CDP + LibreOffice/VS Code/GIMP/VLC/Thunderbird desktop MicroVM for CUA and OSWorld evals",
+  "tag": "v1",
+  "platforms": "linux/amd64",
+  "disk": "8G",
+  "ports": [49983, 5900, 6080, 9222],
+  "probePort": 49983,
+  "probePath": "/health",
+  "prePullImages": [],
+  "readyHttpChecks": [
+    { "port": 49983, "path": "/health", "status": 204 },
+    { "port": 6080, "path": "/vnc.html", "status": 200 }
+  ],
+  "verifyCmd": "python3 /opt/corevelos/desktop-cua/verify-desktop.py"
+}

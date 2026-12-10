@@ -1,0 +1,17 @@
+{
+  "slug": "codex-cli",
+  "alias": "corevelos-codex-cli",
+  "title": "OpenAI Codex CLI",
+  "description": "Headless and interactive OpenAI Codex CLI coding-agent MicroVM with Node.js 24, Python/uv, ripgrep, fd, tmux, and bubblewrap",
+  "tag": "v1",
+  "platforms": "linux/amd64",
+  "disk": "4G",
+  "ports": [49983],
+  "probePort": 49983,
+  "probePath": "/health",
+  "prePullImages": [],
+  "readyHttpChecks": [
+    { "port": 49983, "path": "/health", "status": 204 }
+  ],
+  "verifyCmd": "bash -lc 'test \"$(command -v codex)\" = \"/usr/local/bin/codex\" && codex --version && test ! -e /root/.codex/auth.json && for c in git rg fd jq tmux bwrap python3 uv node npm pnpm corevelos-codex-configure; do command -v \"$c\" >/dev/null; done && node --version | grep -q \"^v24\\.\" && test -w /workspace && TMPH=$(mktemp -d) && corevelos-codex-configure --codex-home \"$TMPH\" --base-url https://proxy.example.com/v1 && grep -q \"^openai_base_url = \\\"https://proxy.example.com/v1\\\"$\" \"$TMPH/config.toml\" && rm -rf \"$TMPH\" && echo CODEX_CLI_OK'"
+}
