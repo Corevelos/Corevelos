@@ -53,6 +53,13 @@ export interface ConsoleSlots {
   accountMenu?: ReactNode | ((props: { onNavigate?: () => void }) => ReactNode)
   /** Optional billing/usage rows injected into Sandbox Inspector Overview. */
   sandboxInspectorRows?: (sandbox: SandboxDetailDto) => ReactNode
+  /** Optional cost estimate section injected into the Create VM launch summary rail. */
+  createVmCostSummary?: (props: {
+    cpuMilli: number | undefined
+    memoryMib: number | undefined
+    unlimited: boolean
+    timeoutSeconds: number | undefined
+  }) => ReactNode
   /** Optional detail/usage panel rendered above the API key table when a key is selected. */
   keyDetailPanel?: (props: {
     keyId: string

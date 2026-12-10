@@ -3,6 +3,7 @@ import {
   VolumeMountListSchema,
   createRequestSchemas,
 } from '@corevelos/contract'
+import { useConsoleSlots } from '../../runtime/console-context'
 import { useConsoleNavigate } from '../../runtime/console-link'
 import {
   ArrowLeft,
@@ -153,6 +154,7 @@ export function CreateSandboxView({
     envs: useId(),
   }
   const navigate = useConsoleNavigate()
+  const slots = useConsoleSlots()
   const formRef = useRef<HTMLFormElement>(null)
   const { limits } = useLimits()
   const CreateSandboxBodySchema = useMemo(
@@ -216,6 +218,8 @@ export function CreateSandboxView({
   })
   const selectedSize =
     effectiveSizeChoice === 'template' ? undefined : getVmSize(effectiveSizeChoice)
+  const effectiveCpuMilli = selectedSize?.cpuMilli ?? sizing.baseCpuMilli
+  const effectiveMemoryMib = selectedSize?.memoryMib ?? sizing.baseMemoryMib
   const templateBaseSpec = formatTemplateBaseSpec(templateDetail.data)
   const templateCard = matchedTemplate
     ? templateCardModel(matchedTemplate, defaultTemplate?.templateId)
@@ -1063,6 +1067,13 @@ export function CreateSandboxView({
                   </div>
                 ))}
               </dl>
+
+              {slots.createVmCostSummary?.({
+                cpuMilli: effectiveCpuMilli,
+                memoryMib: effectiveMemoryMib,
+                unlimited,
+                timeoutSeconds: resolvedSeconds,
+              })}
 
               <div className="space-y-3 border-t border-border-subtle p-4">
                 {capacityError && failure ? (

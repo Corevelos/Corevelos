@@ -1,5 +1,4 @@
 import { useTemplateBuildCapabilities } from '../../lib/api/core-hooks'
-import { TemplateGettingStarted } from './template-guide'
 import { ArrowRight, Globe, LockKeyhole, MoreHorizontal, Plus, RotateCw, Tag, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 
@@ -10,7 +9,6 @@ import { Alert } from '../../components/ui/alert'
 import { Badge } from '../../components/ui/badge'
 import { Button } from '../../components/ui/button'
 import { CopyButton } from '../../components/ui/copy-button'
-import { BrandMark } from '../../components/brand-mark'
 import {
   Dialog,
   DialogContent,
@@ -32,7 +30,7 @@ import { Input } from '../../components/ui/input'
 import { useCoreAction as useAction } from '../../lib/actions/core-use-action'
 import { describeError } from '../../lib/api/errors'
 import { truncateId } from '../../lib/format'
-import { isTemplateBuilding, templateName, templateSourceLabel, templateUpdateTime } from '../../lib/templates'
+import { isTemplateBuilding, templateName, templateUpdateTime } from '../../lib/templates'
 import { formatAppResources, type HostedCatalogApp, type UnifiedTemplateItem } from '../../lib/unified-templates'
 
 /** Failure details live outside the grid so even very long errors cannot resize a card. */
@@ -78,13 +76,11 @@ function TemplateUpdatedAt({ template }: { template: TemplateSummary }) {
 }
 
 function TemplatePublisher({ template }: { template: TemplateSummary }) {
+  if (template.source !== 'user' && template.kind !== 'snapshot') return null
   return (
-    <span className="inline-flex min-w-0 items-center gap-1.5 text-xs text-text-muted" title={templateSourceLabel(template)}>
-      {template.source === 'platform' ? (
-        <><BrandMark className="size-3.5 shrink-0" id={`template-${template.templateId}`} /><span>Corevelos</span></>
-      ) : template.source === 'user' || template.kind === 'snapshot' ? (
-        <><LockKeyhole className="size-3 shrink-0 text-text-faint" aria-hidden /><span className="truncate">Private{template.createdBy === 'velos' ? ' · Velos' : template.kind === 'snapshot' ? ' · Snapshot' : ''}</span></>
-      ) : <span>Source unavailable</span>}
+    <span className="inline-flex min-w-0 items-center gap-1.5 text-xs text-text-muted" title="Private">
+      <LockKeyhole className="size-3 shrink-0 text-text-faint" aria-hidden />
+      <span className="truncate">Private</span>
     </span>
   )
 }
@@ -367,13 +363,8 @@ export function TemplateGrid({
                 </div>
                 <div className={cardFooterClass}>
                   <TemplatePublisher template={template} />
-                  <div className="ml-auto flex shrink-0 items-center gap-1">
-                    <TemplateGettingStarted
-                      template={template}
-                      canCreateVm={canCreateVm}
-                      onCreateVm={onCreateVm}
-                    />
-                    {onCreateVm ? (
+                  {onCreateVm ? (
+                    <div className="ml-auto flex shrink-0 items-center gap-1">
                       <Button
                         type="button"
                         variant="ghost"
@@ -392,8 +383,8 @@ export function TemplateGrid({
                       >
                         Create VM <ArrowRight className="size-3.5" aria-hidden />
                       </Button>
-                    ) : null}
-                  </div>
+                    </div>
+                  ) : null}
                 </div>
               </article>
             </li>
