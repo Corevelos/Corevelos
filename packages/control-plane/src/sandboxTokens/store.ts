@@ -41,6 +41,7 @@ const SandboxConfigurationSchema = z.object({
   pausedTtlSeconds: z.number().int().nonnegative().optional(),
   pausedAt: z.string().optional(),
   autoPause: z.boolean().optional(), autoResume: z.boolean().optional(),
+  isBuilder: z.boolean().optional(),
   metadata: z.record(z.string(), z.string()).optional(),
   network: z.object({ policy: SandboxNetworkPolicyViewSchema, appliedAt: z.string() }).optional(),
 })

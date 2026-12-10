@@ -400,13 +400,29 @@ interface SandboxRecord {
   lastWakeLatencyMs?: number
 }
 
+const BUILDER_METADATA_KEY = 'corevelos.builder'
+
 const RESERVED_INTERNAL_METADATA_KEYS = new Set([
   OWNER_METADATA_KEY,
   SUBJECT_METADATA_KEY,
   PROJECT_METADATA_KEY,
   HARD_MAX_LIFETIME_METADATA_KEY,
+  BUILDER_METADATA_KEY,
   'corevelos.canary',
+  'corevelosHostedRelease',
+  'corevelosHostedReplacement',
+  'velos.conversation',
+  'X-Caller',
 ])
+
+function assertNoReservedMetadata(metadata: Record<string, string> | undefined): void {
+  if (!metadata) return
+  for (const key of Object.keys(metadata)) {
+    if (RESERVED_INTERNAL_METADATA_KEYS.has(key)) {
+      throw badRequest(`Metadata key "${key}" is reserved by the platform.`)
+    }
+  }
+}
 
 const TEMPLATE_SPEC_CACHE_TTL_MS = 30_000
 const BULK_KILL_CONCURRENCY = 25
@@ -633,8 +649,16 @@ export class CubeSandboxService {
    * projects owned by different callers can still provision concurrently. */
   private readonly operationTails = new Map<string, Promise<void>>()
 
-  private async withAdmission<T>(owner: string, projectId: string | null, operation: () => Promise<T>): Promise<T> {
-    return this.withResourceLocks([`user:${owner}`, ...(projectId === null ? [] : [`project:${projectId}`])], operation)
+  private async withAdmission<T>(
+    owner: string,
+    projectId: string | null,
+    operation: () => Promise<T>,
+    subject?: string,
+  ): Promise<T> {
+    const keys = [`user:${owner}`]
+    if (subject !== undefined && subject !== owner) keys.push(`subject:${subject}`)
+    if (projectId !== null) keys.push(`project:${projectId}`)
+    return this.withResourceLocks(keys, operation)
   }
 
   private async withResourceLocks<T>(requested: string[], operation: () => Promise<T>): Promise<T> {
@@ -1009,7 +1033,7 @@ export class CubeSandboxService {
     const {
       ownerSub, organizationId, projectId, template, createdAt,
       timeoutSeconds, idleTimeoutSeconds, pausedTtlSeconds, pausedAt,
-      autoPause, autoResume, metadata, network,
+      autoPause, autoResume, isBuilder, metadata, network,
     } = record
     return {
       ownerSub, organizationId, projectId, template, createdAt,
@@ -1020,6 +1044,7 @@ export class CubeSandboxService {
       ...(pausedAt === undefined ? {} : { pausedAt }),
       ...(autoPause === undefined ? {} : { autoPause }),
       ...(autoResume === undefined ? {} : { autoResume }),
+      ...(isBuilder === true ? { isBuilder: true } : {}),
       ...(metadata === undefined ? {} : { metadata }),
     }
   }
@@ -1036,15 +1061,18 @@ export class CubeSandboxService {
       template: info.templateId, createdAt: info.startedAt,
       ...(info.autoPause === undefined ? {} : { autoPause: info.autoPause }),
       ...(info.autoResume === undefined ? {} : { autoResume: info.autoResume }),
+      ...(info.metadata[BUILDER_METADATA_KEY] === 'true' ? { isBuilder: true } : {}),
     }
     if (configuration.ownerSub !== owner || (configuration.organizationId ?? owner) !== subject ||
       (configuration.projectId ?? undefined) !== info.metadata[PROJECT_METADATA_KEY]) return undefined
     const recoveredMeta = configuration.metadata ?? extractUserMetadata(info.metadata)
+    const recoveredBuilder = configuration.isBuilder === true || info.metadata[BUILDER_METADATA_KEY] === 'true'
     const record: SandboxRecord = {
       ...configuration,
       sandboxId: info.sandboxId,
       exposure: stored.exposure,
       state: info.state,
+      ...(recoveredBuilder ? { isBuilder: true } : {}),
       ...(recoveredMeta === undefined ? {} : { metadata: recoveredMeta }),
       // A restart must never void previously delivered customer usage.
       firstGuestContactAt: info.startedAt, lastGuestContactAt: new Date().toISOString(),
@@ -1286,12 +1314,8 @@ export class CubeSandboxService {
   }
 
   async createSandbox(user: AuthenticatedUser, body: CreateSandboxBody, internal = false, startClass: SandboxStartClass = 'free'): Promise<CreateSandboxResponse> {
-    if (!internal && !(hostedReleaseActor in user) && body.metadata) {
-      for (const key of Object.keys(body.metadata)) {
-        if (RESERVED_INTERNAL_METADATA_KEYS.has(key)) {
-          throw badRequest(`Metadata key "${key}" is reserved by the platform.`)
-        }
-      }
+    if (!internal && !(hostedReleaseActor in user)) {
+      assertNoReservedMetadata(body.metadata)
     }
     if (this.miningPoolBlockEnabled && ANTI_MINING_DENY_TARGETS.length > 0) {
       body = { ...body, network: mergeAntiMiningDenyOut(body.network) }
@@ -1502,7 +1526,7 @@ export class CubeSandboxService {
       if (!isBuilder) this.subjectPending.set(subject, (this.subjectPending.get(subject) ?? 0) + 1)
       if (projectId !== null) this.projectPending.set(projectId, (this.projectPending.get(projectId) ?? 0) + 1)
       if (claimedTenantKey !== null) this.tenantPending.set(claimedTenantKey, (this.tenantPending.get(claimedTenantKey) ?? 0) + 1)
-    })
+    }, subject)
 
     const hosted = hostedReleaseActor in user && hostedSandboxStart in user ? user[hostedSandboxStart] as HostedSandboxStart : undefined
     const hardMaxLifetime = await this.billing.hardMaxLifetimeSecondsFor?.(subject)
@@ -1524,6 +1548,7 @@ export class CubeSandboxService {
         metadata: {
           ...(body.metadata ?? {}),
           ...this.billing.attributionMetadata(user, projectId ?? undefined),
+          ...(isBuilder ? { [BUILDER_METADATA_KEY]: 'true' } : {}),
           ...(hardMaxLifetime !== null && hardMaxLifetime !== undefined
             ? { [HARD_MAX_LIFETIME_METADATA_KEY]: String(hardMaxLifetime) }
             : {}),
@@ -1661,8 +1686,15 @@ export class CubeSandboxService {
     body: ForkSandboxBody,
     startClass: SandboxStartClass = 'free',
   ): Promise<ForkSandboxResponse> {
+    assertNoReservedMetadata(body.metadata)
     const parent = await this.assertOwnedSandbox(user, sandboxId)
-    return this.withAdmission(user.sub, parent.projectId, () => this.forkSandboxAdmitted(user, sandboxId, body, startClass))
+    const subject = parent.organizationId ?? parent.ownerSub
+    return this.withAdmission(
+      user.sub,
+      parent.projectId,
+      () => this.forkSandboxAdmitted(user, sandboxId, body, startClass),
+      subject,
+    )
   }
 
   private async forkSandboxAdmitted(user: AuthenticatedUser, sandboxId: string, body: ForkSandboxBody, startClass: SandboxStartClass): Promise<ForkSandboxResponse> {
@@ -1674,32 +1706,9 @@ export class CubeSandboxService {
       )
     }
 
-    const subject = this.billing.subjectOf(user)
-    await this.assertCreateEntitlements(subject, user)
-
-    // The child inherits the parent's project, so the parent's project ceilings
-    // bound the fork too — checked here, before the snapshot below is taken and
-    // billed, so an over-cap fork costs nothing.
-    await this.assertProjectCapacity(subject, parent.projectId, 'forking')
-    const forkUserMetadata = extractUserMetadata(body.metadata ?? parent.metadata)
-    const forkTenantId = parent.projectId !== null ? forkUserMetadata?.tenant_id : undefined
-    if (forkTenantId && parent.projectId !== null && this.tenantQuotas) {
-      await this.tenantQuotas.assertTenantCanStart(
-        subject,
-        parent.projectId,
-        forkTenantId,
-        this.tenantRunningCount(subject, parent.projectId, forkTenantId),
-        async () => {
-          await this.pauseTenantSandboxes(subject, parent.projectId!, forkTenantId)
-        },
-      )
-    }
-    // Tier-plan concurrency, layered on; runtime is the parent's, not re-checked here.
-
-    // Both preconditions are read before anything is written, because both are
-    // knowable and neither produces a usable upstream error: a paused parent comes
-    // back as a 500 quoting a CubeMaster error code, and a volume would come back
-    // as a fork that silently shares or silently loses one.
+    // Read parent sizing and runtime preconditions before taking a snapshot or
+    // checking policy limits, so an ineligible fork costs nothing and enforces
+    // the parent's CPU/memory footprint against the subject's policy ceiling.
     const parentInfo = await this.driver.getInfo(sandboxId)
     if (parentInfo.metadata.corevelosHostedRelease) throw conflict('Managed release runtimes cannot be forked.')
     if (parentInfo.state !== 'running') {
@@ -1718,6 +1727,37 @@ export class CubeSandboxService {
         409,
         'conflict',
         `Sandbox ${sandboxId} has volumes attached, and a fork cannot carry them: the child would inherit the same mounts, which means either two MicroVMs writing one filesystem or a mount point with nothing behind it. Fork a sandbox without volumes, or create a new one with the same mounts.`,
+      )
+    }
+
+    const subject = parent.organizationId ?? parent.ownerSub
+    const parentCpuMilli = parentInfo.cpuCount !== undefined ? Math.round(parentInfo.cpuCount * 1000) : undefined
+    await this.assertCreateEntitlements(subject, user, {
+      ...(parentCpuMilli !== undefined ? { requestedCpuMilli: parentCpuMilli } : {}),
+      ...(parentInfo.memoryMB !== undefined ? { requestedMemoryMib: parentInfo.memoryMB } : {}),
+    })
+    if (this.billing.assertCanCreateSnapshot) {
+      await this.billing.assertCanCreateSnapshot(subject)
+    }
+
+    // The child inherits the parent's project, so the parent's project ceilings
+    // bound the fork too — checked here, before the snapshot below is taken and
+    // billed, so an over-cap fork costs nothing.
+    await this.assertProjectCapacity(subject, parent.projectId, 'forking')
+    const forkUserMetadata = extractUserMetadata(body.metadata ?? parent.metadata)
+    const forkTenantId = parent.projectId !== null ? forkUserMetadata?.tenant_id : undefined
+    const claimedTenantKey = forkTenantId && parent.projectId !== null
+      ? this.tenantKey(subject, parent.projectId, forkTenantId)
+      : null
+    if (forkTenantId && parent.projectId !== null && this.tenantQuotas) {
+      await this.tenantQuotas.assertTenantCanStart(
+        subject,
+        parent.projectId,
+        forkTenantId,
+        this.tenantRunningCount(subject, parent.projectId, forkTenantId),
+        async () => {
+          await this.pauseTenantSandboxes(subject, parent.projectId!, forkTenantId)
+        },
       )
     }
 
@@ -1752,11 +1792,10 @@ export class CubeSandboxService {
       projectId: parent.projectId ?? undefined,
     })
 
-    // Labels upstream added itself are dropped: `cube.*` keys are CubeMaster's own
-    // annotations, re-derived for the child on every read, and copying them would
-    // both be noise and count against the metadata bound.
+    // Internal platform labels are stripped and re-derived cleanly below so
+    // reserved annotations never leak across forks.
     const inherited = Object.fromEntries(
-      Object.entries(parentInfo.metadata ?? {}).filter(([key]) => !key.startsWith('cube.')),
+      Object.entries(parentInfo.metadata ?? {}).filter(([key]) => !isInternalMetadataKey(key)),
     )
 
     // Exposure is inherited, and read from the durable store rather than the
@@ -1767,13 +1806,20 @@ export class CubeSandboxService {
     const parentExposure = (await this.tokenStore.get(sandboxId))?.exposure ?? 'public'
 
     this.pendingCreates.set(user.sub, (this.pendingCreates.get(user.sub) ?? 0) + 1)
+    this.subjectPending.set(subject, (this.subjectPending.get(subject) ?? 0) + 1)
     if (parent.projectId !== null) {
       this.projectPending.set(parent.projectId, (this.projectPending.get(parent.projectId) ?? 0) + 1)
     }
+    if (claimedTenantKey !== null) {
+      this.tenantPending.set(claimedTenantKey, (this.tenantPending.get(claimedTenantKey) ?? 0) + 1)
+    }
     const hardMaxLifetime = await this.billing.hardMaxLifetimeSecondsFor?.(subject)
+    const effectiveStartClass: SandboxStartClass = startClass === 'paid'
+      ? 'paid'
+      : (await this.billing.startClassFor?.(subject)) ?? 'free'
     let info: DriverSandboxInfo
     try {
-      info = await this.bootSandbox(startClass, {
+      info = await this.bootSandbox(effectiveStartClass, {
         template: snapshot.snapshotID,
         timeoutMs: timeoutSeconds * 1000,
         metadata: {
@@ -1810,7 +1856,9 @@ export class CubeSandboxService {
       const pending = (this.pendingCreates.get(user.sub) ?? 1) - 1
       if (pending > 0) this.pendingCreates.set(user.sub, pending)
       else this.pendingCreates.delete(user.sub)
+      this.releaseSubjectPending(subject)
       this.releaseProjectPending(parent.projectId)
+      this.releaseTenantPending(claimedTenantKey)
     }
 
     const record: SandboxRecord = {
@@ -2732,68 +2780,103 @@ export class CubeSandboxService {
     const task = (async (): Promise<{ woken: boolean; wakeLatencyMs?: number }> => {
       if (record.state !== 'paused') return { woken: false }
       const subject = record.organizationId ?? record.ownerSub
-      await this.billing.assertCanAccrue(subject)
-      await this.assertProjectBudget(subject, record.projectId)
       const tenantId = record.metadata?.tenant_id
-      if (tenantId && record.projectId !== null && this.tenantQuotas) {
-        await this.tenantQuotas.assertTenantCanStart(
-          subject,
-          record.projectId,
-          tenantId,
-          this.tenantRunningCount(subject, record.projectId, tenantId),
-          async () => {
-            await this.pauseTenantSandboxes(subject, record.projectId!, tenantId)
-          },
-        )
+      const claimedTenantKey = tenantId && record.projectId !== null
+        ? this.tenantKey(subject, record.projectId, tenantId)
+        : null
+      const syntheticOwner: AuthenticatedUser = {
+        sub: record.ownerSub,
+        ...(record.organizationId ? { organizationId: record.organizationId } : {}),
+        claims: { sub: record.ownerSub },
       }
+      const preWakeInfo = await this.driver.getInfo(record.sandboxId).catch(() => undefined)
+      const requestedCpuMilli = preWakeInfo?.cpuCount !== undefined ? Math.round(preWakeInfo.cpuCount * 1000) : undefined
+      const requestedMemoryMib = preWakeInfo?.memoryMB
+
+      let claimed = false
+      await this.withAdmission(record.ownerSub, record.projectId, async () => {
+        if (record.state !== 'paused') return
+        await this.assertCreateEntitlements(subject, syntheticOwner, {
+          isBuilder: record.isBuilder === true,
+          ...(requestedCpuMilli !== undefined ? { requestedCpuMilli } : {}),
+          ...(requestedMemoryMib !== undefined ? { requestedMemoryMib } : {}),
+        })
+        if (record.projectId !== null) {
+          const limits = await this.projectResolver.projectLimits(record.projectId)
+          if (limits?.maxConcurrentSandboxes != null && this.projectUsage(record.projectId) > limits.maxConcurrentSandboxes) {
+            throw quotaExceeded('This project exceeds its sandbox ceiling. Remove a sandbox before resuming.', { reason: 'project_concurrency', projectId: record.projectId, limit: limits.maxConcurrentSandboxes })
+          }
+          if (limits) await this.billing.assertProjectSpend(subject, record.projectId, limits.monthlySpendCapMicros)
+        }
+        if (tenantId && record.projectId !== null && this.tenantQuotas) {
+          await this.tenantQuotas.assertTenantCanStart(
+            subject,
+            record.projectId,
+            tenantId,
+            this.tenantRunningCount(subject, record.projectId, tenantId),
+            async () => {
+              await this.pauseTenantSandboxes(subject, record.projectId!, tenantId)
+            },
+          )
+        }
+        if (!record.isBuilder) this.subjectPending.set(subject, (this.subjectPending.get(subject) ?? 0) + 1)
+        if (claimedTenantKey !== null) this.tenantPending.set(claimedTenantKey, (this.tenantPending.get(claimedTenantKey) ?? 0) + 1)
+        claimed = true
+      }, subject)
+      if (!claimed) return { woken: false }
 
       const timeoutSeconds = record.timeoutSeconds ?? this.defaultSandboxTimeoutSeconds
       const startClass: SandboxStartClass = (await this.billing.startClassFor?.(subject)) ?? 'free'
       const started = performance.now()
       try {
-        await this.wakeSandbox(
-          record.sandboxId,
-          {
-            timeout: timeoutSeconds,
-            ...(record.autoPause === undefined ? {} : { autoPause: record.autoPause }),
-          },
-          startClass,
-        )
-      } catch (error) {
-        if (!(error instanceof AppError) || error.statusCode !== 400) throw error
-        const info = await this.driver.getInfo(record.sandboxId).catch(() => undefined)
-        if (info?.state !== 'running') throw error
-      }
-      const wakeLatencyMs = Math.max(0, Math.round(performance.now() - started))
-      this.driver.forget(record.sandboxId)
-      record.state = 'running'
-      delete record.pausedAt
-      record.lastWakeLatencyMs = wakeLatencyMs
-      record.lastActivityAt = new Date().toISOString()
-      this.lastUpstreamIdleRefreshAt.set(record.sandboxId, Date.now())
-      await this.tokenStore.setConfiguration(record.sandboxId, this.durableConfiguration(record)).catch(() => {})
+        try {
+          await this.wakeSandbox(
+            record.sandboxId,
+            {
+              timeout: timeoutSeconds,
+              ...(record.autoPause === undefined ? {} : { autoPause: record.autoPause }),
+            },
+            startClass,
+          )
+        } catch (error) {
+          if (!(error instanceof AppError) || error.statusCode !== 400) throw error
+          const info = await this.driver.getInfo(record.sandboxId).catch(() => undefined)
+          if (info?.state !== 'running') throw error
+        }
+        const wakeLatencyMs = Math.max(0, Math.round(performance.now() - started))
+        this.driver.forget(record.sandboxId)
+        record.state = 'running'
+        delete record.pausedAt
+        record.lastWakeLatencyMs = wakeLatencyMs
+        record.lastActivityAt = new Date().toISOString()
+        this.lastUpstreamIdleRefreshAt.set(record.sandboxId, Date.now())
+        await this.tokenStore.setConfiguration(record.sandboxId, this.durableConfiguration(record)).catch(() => {})
 
-      const resumedInfo = await this.driver.getInfo(record.sandboxId).catch(() => undefined)
-      await this.billing.recorder.sandboxResumed({
-        subjectId: subject,
-        sandboxId: record.sandboxId,
-        allocation: this.billing.allocationOf(resumedInfo ?? {}),
-        attributes: {
-          template: resumedInfo?.templateId || record.template,
-          source: 'auto_wake',
-          ...(record.metadata?.run_id ? { run_id: record.metadata.run_id } : {}),
-          ...(record.metadata?.tenant_id ? { tenant_id: record.metadata.tenant_id } : {}),
-        },
-        projectId: record.projectId ?? undefined,
-      })
-      await this.events.publish({
-        type: 'sandbox.resumed',
-        subjectId: subject,
-        ...(record.projectId === null ? {} : { projectId: record.projectId }),
-        sandboxId: record.sandboxId,
-      })
-      this.log.info({ sandboxId: record.sandboxId, wakeLatencyMs }, 'sandbox auto-woken on traffic')
-      return { woken: true, wakeLatencyMs }
+        const resumedInfo = await this.driver.getInfo(record.sandboxId).catch(() => undefined)
+        await this.billing.recorder.sandboxResumed({
+          subjectId: subject,
+          sandboxId: record.sandboxId,
+          allocation: this.billing.allocationOf(resumedInfo ?? {}),
+          attributes: {
+            template: resumedInfo?.templateId || record.template,
+            source: 'auto_wake',
+            ...(record.metadata?.run_id ? { run_id: record.metadata.run_id } : {}),
+            ...(record.metadata?.tenant_id ? { tenant_id: record.metadata.tenant_id } : {}),
+          },
+          projectId: record.projectId ?? undefined,
+        })
+        await this.events.publish({
+          type: 'sandbox.resumed',
+          subjectId: subject,
+          ...(record.projectId === null ? {} : { projectId: record.projectId }),
+          sandboxId: record.sandboxId,
+        })
+        this.log.info({ sandboxId: record.sandboxId, wakeLatencyMs }, 'sandbox auto-woken on traffic')
+        return { woken: true, wakeLatencyMs }
+      } finally {
+        if (!record.isBuilder) this.releaseSubjectPending(subject)
+        this.releaseTenantPending(claimedTenantKey)
+      }
     })().finally(() => {
       this.wakeInFlight.delete(record.sandboxId)
     })
@@ -3003,6 +3086,32 @@ export class CubeSandboxService {
             await this.pauseRecordInternal(record, 'idle_timeout')
             result.paused.push(record.sandboxId)
           } catch (error) {
+            if (error instanceof AppError && error.statusCode === 429) {
+              // Paused-sandbox ceiling is full: terminate the expired idle sandbox
+              // cleanly rather than leaving it running indefinitely.
+              try {
+                await this.killOwnedRecord(record)
+                this.audit.record(
+                  {
+                    sub: record.ownerSub,
+                    ...(record.organizationId ? { organizationId: record.organizationId } : {}),
+                    claims: { sub: record.ownerSub },
+                  },
+                  {
+                    action: 'sandbox.reclaimed_idle',
+                    resourceType: 'sandbox',
+                    resourceId: record.sandboxId,
+                    details: { reason: 'paused_quota_full', idleTimeoutSeconds: record.idleTimeoutSeconds },
+                  },
+                )
+                result.reclaimed.push(record.sandboxId)
+                continue
+              } catch (killError) {
+                result.errors += 1
+                this.log.warn({ sandboxId: record.sandboxId, err: killError }, 'idle auto-pause fallback reclaim failed')
+                continue
+              }
+            }
             result.errors += 1
             this.log.warn({ sandboxId: record.sandboxId, err: error }, 'idle auto-pause failed')
           }
@@ -3549,8 +3658,14 @@ export class CubeSandboxService {
     sandboxId: string,
     source: 'host' | 'guest' | 'guest-workload' = 'guest',
   ): Promise<SandboxMetrics> {
-    await this.assertOwnedSandbox(user, sandboxId)
-    if (source === 'host' || source === 'guest-workload') return this.getHostMetrics(sandboxId, source)
+    if (source === 'host' || source === 'guest-workload') {
+      await this.assertOwnedSandbox(user, sandboxId)
+      return this.getHostMetrics(sandboxId, source)
+    }
+    const record = await this.assertOwnedSandboxBudget(user, sandboxId)
+    if (record.state === 'paused') {
+      await this.ensureRunningForTraffic(record)
+    }
 
     const startedAt = Date.now()
     const result = await this.driver.runCommand(sandboxId, {
@@ -3687,7 +3802,7 @@ export class CubeSandboxService {
     // selects another organization. Otherwise switching org context immediately
     // before this call moves storage spend to an unrelated account.
     const subject = sandbox.organizationId ?? sandbox.ownerSub
-    await this.billing.assertCanAccrue(subject)
+    await (this.billing.assertCanCreateSnapshot ?? this.billing.assertCanAccrue).call(this.billing, subject)
     await this.assertProjectBudget(subject, sandbox.projectId)
     const info = await this.cubeApi.createSnapshot(sandboxId, {
       ...(body.name === undefined ? {} : { name: body.name }),
@@ -3841,13 +3956,30 @@ export class CubeSandboxService {
     startClass: SandboxStartClass = 'free',
   ): Promise<ResumeResponse> {
     const record = await this.assertOwnedSandbox(user, sandboxId)
-    return this.withAdmission(user.sub, record.projectId, () => this.resumeAdmitted(user, sandboxId, body, startClass))
+    const subject = record.organizationId ?? record.ownerSub
+    return this.withAdmission(
+      user.sub,
+      record.projectId,
+      () => this.resumeAdmitted(user, sandboxId, body, startClass),
+      subject,
+    )
   }
 
   private async resumeAdmitted(user: AuthenticatedUser, sandboxId: string, body: ResumeBody, startClass: SandboxStartClass): Promise<ResumeResponse> {
     const record = await this.assertOwnedSandbox(user, sandboxId)
     const subject = record.organizationId ?? record.ownerSub
-    await this.billing.assertCanAccrue(subject)
+    const preResumeInfo = await this.driver.getInfo(sandboxId).catch(() => undefined)
+    const isPaused = (preResumeInfo?.state ?? record.state) === 'paused'
+    if (isPaused) {
+      const requestedCpuMilli = preResumeInfo?.cpuCount !== undefined ? Math.round(preResumeInfo.cpuCount * 1000) : undefined
+      await this.assertCreateEntitlements(subject, user, {
+        isBuilder: record.isBuilder === true,
+        ...(requestedCpuMilli !== undefined ? { requestedCpuMilli } : {}),
+        ...(preResumeInfo?.memoryMB !== undefined ? { requestedMemoryMib: preResumeInfo.memoryMB } : {}),
+      })
+    } else {
+      await this.billing.assertCanAccrue(subject)
+    }
     if (record.projectId !== null) {
       const limits = await this.projectResolver.projectLimits(record.projectId)
       if (limits?.maxConcurrentSandboxes != null && this.projectUsage(record.projectId) > limits.maxConcurrentSandboxes) {
@@ -3879,12 +4011,15 @@ export class CubeSandboxService {
     // sandbox still wakes on traffic is the deployment's business, not ours to
     // claim.
     const autoPause = body.autoPause ?? record.autoPause
+    const effectiveStartClass: SandboxStartClass = startClass === 'paid'
+      ? 'paid'
+      : (await this.billing.startClassFor?.(subject)) ?? 'free'
     let resumed: Awaited<ReturnType<CubeApiClient['resumeSandbox']>>
     try {
       resumed = await this.wakeSandbox(sandboxId, {
         timeout: timeoutSeconds,
         ...(autoPause === undefined ? {} : { autoPause }),
-      }, startClass)
+      }, effectiveStartClass)
     } catch (error) {
       // Cube thaws a paused guest on demand: any exec against it resumes it and
       // consumes the pause snapshot, after which CubeAPI refuses an explicit
@@ -3894,6 +4029,10 @@ export class CubeSandboxService {
       const info = await this.driver.getInfo(sandboxId).catch(() => undefined)
       if (info?.state !== 'running') throw error
       this.log.info({ sandboxId, ownerSub: user.sub }, 'resume was a no-op: already running')
+      record.state = 'running'
+      delete record.pausedAt
+      record.lastActivityAt = new Date().toISOString()
+      this.lastUpstreamIdleRefreshAt.set(sandboxId, Date.now())
       // Metering still reopens. The sandbox is running whether or not this call is
       // what started it, and an exec-thawed guest the ledger still thinks is paused
       // is compute being given away until the next sweep notices.
@@ -3901,7 +4040,12 @@ export class CubeSandboxService {
         subjectId: subject,
         sandboxId,
         allocation: this.billing.allocationOf(info),
-        attributes: { template: info.templateId || record.template, source: 'resume-noop' },
+        attributes: {
+          template: info.templateId || record.template,
+          source: 'resume-noop',
+          ...(record.metadata?.run_id ? { run_id: record.metadata.run_id } : {}),
+          ...(record.metadata?.tenant_id ? { tenant_id: record.metadata.tenant_id } : {}),
+        },
         openedByKeyId: this.billing.credentialKeyOf(user),
         projectId: record.projectId ?? undefined,
       })
@@ -4318,12 +4462,11 @@ export class CubeSandboxService {
     const projectId = await this.projectResolver.resolveForCreate(user, body.projectId)
     const subject = this.billing.subjectOf(user)
     await this.assertProjectBudget(subject, projectId)
-    if (wantsGuestAgentInjection) {
-      await this.billing.assertCanCreateSandbox(subject, {
-        requestedCpuMilli: body.cpu,
-        requestedMemoryMib: body.memory,
-      })
-    }
+    await (this.billing.assertCanCreateSnapshot ?? this.billing.assertCanAccrue).call(this.billing, subject)
+    await this.assertCreateEntitlements(subject, user, {
+      ...(body.cpu !== undefined ? { requestedCpuMilli: body.cpu } : {}),
+      ...(body.memory !== undefined ? { requestedMemoryMib: body.memory } : {}),
+    })
     const request: CreateTemplateRequest = {
       image: body.image,
       writableLayerSize: body.writableLayerSize,
@@ -4383,6 +4526,13 @@ export class CubeSandboxService {
       await this.cubeApi.deleteTemplate(job.templateID).catch(cleanup => this.log.error({ templateId: job.templateID, err: cleanup }, 'unregistered build requires operator cleanup'))
       throw error
     }
+    await this.billing.recorder.snapshotCreated({
+      subjectId: subject,
+      resourceId: job.templateID,
+      attributes: { source: 'template_oci', image: body.image },
+      openedByKeyId: this.billing.credentialKeyOf(user),
+      projectId: projectId ?? undefined,
+    })
     // Registry credentials are never logged, here or anywhere: they are the one
     // field in the request that is a secret rather than a setting.
     this.log.info(
@@ -4430,6 +4580,8 @@ export class CubeSandboxService {
 
   async createTemplateFromSandbox(user: AuthenticatedUser, body: CreateTemplateFromSandboxBody): Promise<TemplateBuildJob> {
     const source = await this.assertOwnedSandboxBudget(user, body.sandboxId)
+    const subject = source.organizationId ?? source.ownerSub
+    await (this.billing.assertCanCreateSnapshot ?? this.billing.assertCanAccrue).call(this.billing, subject)
     if (!this.captureTemplate) throw new AppError(503, 'template_capture_unavailable', 'Sandbox template capture is disabled. The operator must configure CUBE_TEMPLATE_COMMIT_CLI. Use an available platform template until capture is enabled.')
     const info = await this.driver.getInfo(body.sandboxId)
     if (info.metadata.corevelosHostedRelease) throw conflict('Managed release runtimes cannot be exported as templates.')
@@ -4480,6 +4632,10 @@ export class CubeSandboxService {
   async rebuildTemplate(user: AuthenticatedUser, templateId: string): Promise<TemplateBuildJob> {
     const record = await this.assertOwnedTemplate(user, templateId)
     if (!this.nativeTemplateBuilds) throw new AppError(503, 'template_oci_unavailable', 'Customer native rebuilds are unavailable. Prepare and capture a new funded build sandbox instead.')
+    const subject = record.organizationId ?? record.ownerSub
+    await this.assertProjectBudget(subject, record.projectId)
+    await (this.billing.assertCanCreateSnapshot ?? this.billing.assertCanAccrue).call(this.billing, subject)
+    await this.assertCreateEntitlements(subject, user)
     const job = await this.cubeApi.rebuildTemplate(record.templateId)
     await this.templateStore.update(record.templateId, { buildId: job.jobID })
     this.log.info(

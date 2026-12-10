@@ -172,6 +172,8 @@ export interface ResourcePolicyHooks {
   assertCanAccrue(subjectId: string): Promise<void>
   /** Refuses persistent volume creation when policy disallows it. */
   assertCanCreateVolume?(subjectId: string): Promise<void>
+  /** Refuses persistent snapshot/template capture when policy disallows it. */
+  assertCanCreateSnapshot?(subjectId: string): Promise<void>
   /** Refuses managed AI calls when policy disallows it. */
   assertCanUseAi?(subjectId: string): Promise<void>
   /** Hard max VM lifetime (seconds) for the subject's effective policy, or null if unlimited. */
@@ -247,6 +249,7 @@ export const noopResourcePolicyHooks: ResourcePolicyHooks = {
   getLiveQuotaAndRates: async () => null,
   assertCanAccrue: async () => {},
   assertCanCreateVolume: async () => {},
+  assertCanCreateSnapshot: async () => {},
   assertCanUseAi: async () => {},
   hardMaxLifetimeSecondsFor: async () => null,
   canRecoverHostedRelease: async () => ({ allowed: true }),
