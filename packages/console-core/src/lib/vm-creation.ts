@@ -159,6 +159,86 @@ export function formatTemplateBaseSpec(
   return parts.length > 0 ? parts.join(' / ') : undefined
 }
 
+/** Matches explicit CPU millicores & memory MiB to one of the 5 VM size cards (or `'template'`). */
+export function matchVmSizeChoice(
+  cpuMilli: number | null | undefined,
+  memoryMib: number | null | undefined,
+): VmSizeChoice {
+  if (cpuMilli == null || memoryMib == null) return 'template'
+  const found = VM_SIZES.find((tier) => tier.cpuMilli === cpuMilli && tier.memoryMib === memoryMib)
+  return found ? found.id : 'template'
+}
+
+/** Compact compute label for release rows, headers, and summaries (e.g. `2 vCPU · 4 GB`). */
+export function formatCompactCompute(
+  cpuMilli: number | null | undefined,
+  memoryMib: number | null | undefined,
+): string | undefined {
+  const parts: string[] = []
+  if (cpuMilli != null && cpuMilli > 0) parts.push(formatCpuMilli(cpuMilli))
+  if (memoryMib != null && memoryMib > 0) {
+    parts.push(memoryMib >= 1_024 && memoryMib % 1_024 === 0 ? `${memoryMib / 1_024} GB` : `${memoryMib} MiB`)
+  }
+  return parts.length > 0 ? parts.join(' · ') : undefined
+}
+
+/**
+ * Evaluates VM size tiers against template hotplug bounds PLUS optional
+ * application minimum resource requirements (e.g. OpenClaw's 2 vCPU / 4 GB floor).
+ */
+export function evaluateAppSizing(
+  bounds: TemplateResourceBounds | undefined,
+  minimums?: {
+    minCpuMilli?: number
+    minMemoryMib?: number
+    appName?: string
+  },
+): TemplateSizingEvaluation {
+  const base = evaluateTemplateSizing(bounds)
+  const minCpu = minimums?.minCpuMilli
+  const minMem = minimums?.minMemoryMib
+  if (minCpu === undefined && minMem === undefined) return base
+
+  const appLabel = minimums?.appName ?? 'this app'
+  const entries: [VmSizeId, VmSizeCompatibility][] = []
+  let firstSupported: VmSizeId | undefined
+  let supportedCount = 0
+
+  for (const tier of VM_SIZES) {
+    const existing = base.tiers[tier.id]
+    if (!existing.supported) {
+      entries.push([tier.id, existing])
+      continue
+    }
+    if (
+      (minCpu !== undefined && tier.cpuMilli < minCpu) ||
+      (minMem !== undefined && tier.memoryMib < minMem)
+    ) {
+      const reqLabel = formatTemplateBaseSpec({ cpu: minCpu, memory: minMem }) ?? 'higher resources'
+      entries.push([
+        tier.id,
+        {
+          supported: false,
+          isBaseline: existing.isBaseline,
+          shortReason: 'Below minimum',
+          reason: `Requires at least ${reqLabel} for ${appLabel}.`,
+        },
+      ])
+      continue
+    }
+    supportedCount += 1
+    if (firstSupported === undefined) firstSupported = tier.id
+    entries.push([tier.id, existing])
+  }
+
+  return {
+    ...base,
+    supportedCount,
+    defaultChoice: firstSupported ?? 'template',
+    tiers: Object.fromEntries(entries) as Record<VmSizeId, VmSizeCompatibility>,
+  }
+}
+
 /**
  * Evaluates which of the 5 VM size boxes (S–XXL) a template supports under
  * CubeMaster's scale-up-only dynamic CPU/memory hotplug rules:

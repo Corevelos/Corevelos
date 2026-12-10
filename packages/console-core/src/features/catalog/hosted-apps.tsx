@@ -6,8 +6,9 @@ import {
 } from '@corevelos/contract'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useConsoleNavigate } from '../../runtime/console-link'
+import { useConsoleSlots } from '../../runtime/console-context'
 import { ArrowLeft, Globe, HardDrive, LockKeyhole, ShieldCheck, Zap } from 'lucide-react'
-import { useId, useState } from 'react'
+import { useEffect, useId, useMemo, useState } from 'react'
 import { z } from 'zod'
 import { PageBody, PageHeader, PageShell } from '../../components/layout/page'
 import { Alert } from '../../components/ui/alert'
@@ -18,11 +19,20 @@ import { Input } from '../../components/ui/input'
 import { hostingKeys } from '../networking/api'
 import { markCurrentUserGraduated } from '../onboarding/onboarding-state'
 import { networkSelectClass } from '../networking/service-dialogs'
+import { SizePicker } from '../sandboxes/create-vm/size-picker'
 import { apiRequest } from '../../lib/api/client'
 import { coreApi as api } from '../../lib/api/core-endpoints'
 import { describeError } from '../../lib/api/errors'
 import { coreQueryKeys as queryKeys } from '../../lib/api/core-keys'
 import { formatAppResources } from '../../lib/unified-templates'
+import {
+  evaluateAppSizing,
+  formatSizeSpec,
+  formatTemplateBaseSpec,
+  getVmSize,
+  resolveSizeChoiceForTemplate,
+  type VmSizeChoice,
+} from '../../lib/vm-creation'
 import { cn } from '../../lib/utils'
 
 export type CatalogApp = z.infer<typeof HostedCatalogAppSchema>
@@ -52,6 +62,7 @@ export function DeployCatalogView({
 }) {
   const formId = useId()
   const navigate = useConsoleNavigate()
+  const slots = useConsoleSlots()
   const client = useQueryClient()
   const [storage, setStorage] = useState<'temporary' | 'persistent'>('persistent')
   const [name, setName] = useState(app.id)
@@ -65,6 +76,34 @@ export function DeployCatalogView({
   const [volumeReady, setVolumeReady] = useState(false)
   const [requestId] = useState(() => crypto.randomUUID())
   const volumeId = `app-${app.id}-${requestId}`
+
+  const sizing = useMemo(
+    () =>
+      evaluateAppSizing(app.templateBounds, {
+        minCpuMilli: app.requiredVcpu ? app.requiredVcpu * 1000 : undefined,
+        minMemoryMib: app.requiredMemoryMib,
+        appName: app.name,
+      }),
+    [app.templateBounds, app.requiredVcpu, app.requiredMemoryMib, app.name],
+  )
+  const [sizeChoice, setSizeChoice] = useState<VmSizeChoice>(() => sizing.defaultChoice)
+  const [userChoseTemplateDefault, setUserChoseTemplateDefault] = useState(false)
+  const effectiveSizeChoice = resolveSizeChoiceForTemplate(sizeChoice, sizing, {
+    userChoseTemplateDefault,
+  })
+  const selectedSize =
+    effectiveSizeChoice === 'template' ? undefined : getVmSize(effectiveSizeChoice)
+  const effectiveCpuMilli =
+    selectedSize?.cpuMilli ?? sizing.baseCpuMilli ?? (app.requiredVcpu ? app.requiredVcpu * 1000 : undefined)
+  const effectiveMemoryMib =
+    selectedSize?.memoryMib ?? sizing.baseMemoryMib ?? app.requiredMemoryMib
+  const templateBaseSpec = formatTemplateBaseSpec(app.templateBounds)
+
+  useEffect(() => {
+    if (sizing.known && effectiveSizeChoice !== sizeChoice) {
+      setSizeChoice(effectiveSizeChoice)
+    }
+  }, [sizing.known, effectiveSizeChoice, sizeChoice])
 
   const deploy = useMutation({
     mutationFn: async (body: z.infer<typeof DeployCatalogAppSchema>) => {
@@ -106,6 +145,7 @@ export function DeployCatalogView({
       name,
       ...(app.defaultAdminUsername ? { adminUsername: username } : {}),
       ...(storage === 'persistent' ? { volumeId } : {}),
+      ...(selectedSize ? { cpu: selectedSize.cpuMilli, memory: selectedSize.memoryMib } : {}),
       requestId,
       adminPassword: password,
       ...(app.id === 'openclaw' ? { modelProvider, providerApiKey } : {}),
@@ -273,6 +313,46 @@ export function DeployCatalogView({
             </section>
 
             <section className="overflow-hidden rounded-lg border border-border-default bg-transparent">
+              <div className="flex items-center justify-between gap-2 border-b border-border-subtle px-4 py-2.5">
+                <div>
+                  <h2 className="text-sm font-medium text-text-primary">Machine size</h2>
+                  <p className="mt-0.5 text-xs text-text-muted">
+                    CPU and memory reserved for {app.name}. Resize later from Settings.
+                  </p>
+                </div>
+                {sizing.known && sizing.supportsHotplug && effectiveSizeChoice !== 'template' ? (
+                  <button
+                    type="button"
+                    disabled={deploy.isPending}
+                    onClick={() => {
+                      setSizeChoice('template')
+                      setUserChoseTemplateDefault(true)
+                    }}
+                    className="cursor-pointer rounded-sm px-1.5 py-0.5 text-xs text-text-muted transition-colors hover:bg-surface-hover hover:text-text-primary disabled:opacity-50"
+                  >
+                    Use template default
+                  </button>
+                ) : null}
+              </div>
+              <div className="space-y-2.5 p-4">
+                <SizePicker
+                  value={effectiveSizeChoice}
+                  sizing={sizing}
+                  disabled={deploy.isPending}
+                  onChange={(id) => {
+                    setSizeChoice(id)
+                    setUserChoseTemplateDefault(false)
+                  }}
+                />
+                {resources ? (
+                  <p className="text-xs text-text-muted">
+                    Minimum recommended for {app.name}: <span className="font-mono text-text-secondary">{resources}</span>.
+                  </p>
+                ) : null}
+              </div>
+            </section>
+
+            <section className="overflow-hidden rounded-lg border border-border-default bg-transparent">
               <div className="flex items-center justify-between border-b border-border-subtle px-4 py-2.5">
                 <h2 className="text-sm font-medium text-text-primary">App Data &amp; Persistence</h2>
                 <span className="text-xs text-text-faint">Storage durability</span>
@@ -359,12 +439,14 @@ export function DeployCatalogView({
                     {app.access === 'private' ? 'Private connection' : 'Public HTTPS'}
                   </dd>
                 </div>
-                {resources ? (
-                  <div className="flex items-center justify-between gap-2 py-2">
-                    <dt className="text-text-faint">Compute</dt>
-                    <dd className="font-mono text-text-secondary">{resources}</dd>
-                  </div>
-                ) : null}
+                <div className="flex items-center justify-between gap-2 py-2">
+                  <dt className="text-text-faint">Machine</dt>
+                  <dd className="font-mono text-text-secondary">
+                    {selectedSize
+                      ? `${selectedSize.name} · ${formatSizeSpec(selectedSize)}`
+                      : resources ?? (templateBaseSpec ? `Template default · ${templateBaseSpec}` : 'Template default')}
+                  </dd>
+                </div>
                 <div className="flex items-center justify-between gap-2 py-2 last:pb-0">
                   <dt className="text-text-faint">Storage</dt>
                   <dd className="text-text-secondary">
@@ -372,6 +454,15 @@ export function DeployCatalogView({
                   </dd>
                 </div>
               </dl>
+
+              {slots.deployAppCostSummary ? (
+                <div className="-mx-4 mt-3">
+                  {slots.deployAppCostSummary({
+                    cpuMilli: effectiveCpuMilli,
+                    memoryMib: effectiveMemoryMib,
+                  })}
+                </div>
+              ) : null}
 
               <div className="mt-3 flex items-start gap-2 rounded-md border border-border-subtle bg-surface-sunken p-2.5 text-xs text-text-muted">
                 <ShieldCheck className="mt-0.5 size-3.5 shrink-0 text-tone-brand" aria-hidden />

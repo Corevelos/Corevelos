@@ -60,6 +60,13 @@ export interface ConsoleSlots {
     unlimited: boolean
     timeoutSeconds: number | undefined
   }) => ReactNode
+  /** Optional cost estimate & tier-cap notice injected into Deploy App, Resize, and Catalog summary rails. */
+  deployAppCostSummary?: (props: {
+    cpuMilli: number | undefined
+    memoryMib: number | undefined
+    isGitHub?: boolean
+    compact?: boolean
+  }) => ReactNode
   /** Optional detail/usage panel rendered above the API key table when a key is selected. */
   keyDetailPanel?: (props: {
     keyId: string

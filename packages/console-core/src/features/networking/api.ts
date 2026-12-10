@@ -9,8 +9,10 @@ import {
   HostedServiceSourceSchema,
   HostingConnectorSchema,
   HostingListSchema,
+  ResizeHostedServiceResponseSchema,
   type CreateHostedService,
   type HostedPortSuggestionRequest,
+  type ResizeHostedService,
 } from '@corevelos/contract'
 import { useQuery } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
@@ -143,6 +145,9 @@ export const disconnectGitHubInstallation = (installationId: number) =>
 
 export const redeployHostedService = (serviceId: string, requestId: string) =>
   apiRequest(HostedReleaseSchema, { method: 'POST', path: `${hostingPath}/${serviceId}/redeploy`, body: { requestId } })
+
+export const resizeHostedService = (serviceId: string, body: ResizeHostedService) =>
+  apiRequest(ResizeHostedServiceResponseSchema, { method: 'POST', path: `${hostingPath}/${serviceId}/resize`, body })
 
 export const updateHostedServiceSource = (serviceId: string, body: z.input<typeof HostedServiceSourceSchema> | Record<string, unknown>) =>
   apiRequest(HostedServiceSourceSchema, { method: 'PUT', path: `${hostingPath}/${serviceId}/source`, body })

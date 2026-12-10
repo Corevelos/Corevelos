@@ -23,6 +23,7 @@ import { Skeleton } from '../../components/ui/skeleton'
 import { PageBody, PageHeader, PageShell } from '../../components/layout/page'
 import { useActiveProject } from '../workspace/workspace-state'
 import { describeError, isNotFound } from '../../lib/api/errors'
+import { formatCompactCompute } from '../../lib/vm-creation'
 import { truncateId } from '../../lib/format'
 import { applicationStatus, SERVICE_ACCESS } from '../../lib/hosting'
 import type { ApplicationSection, FleetSearch } from '../../lib/core-url-state'
@@ -144,6 +145,7 @@ export function ApplicationWorkspace({ id, search }: { id: string; search: Fleet
         buildRegistry={capabilities.buildRegistry}
         buildRegistryManaged={Boolean(capabilities.buildRegistryManaged)}
         publicTcpAvailable={capabilities.publicTcpAvailable}
+        runtimeTemplateBounds={capabilities.runtimeTemplateBounds}
         backLabel={service.name}
         onClose={() => setCreatingRelease(false)}
         onDeployed={() => {
@@ -183,6 +185,11 @@ export function ApplicationWorkspace({ id, search }: { id: string; search: Fleet
             <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-text-muted">
               <span>{SERVICE_ACCESS[service.mode].label}</span>
               {appPort != null ? <span>Port {appPort}</span> : null}
+              {formatCompactCompute(service.cpu, service.memory) ? (
+                <span className="font-mono text-text-secondary">
+                  {formatCompactCompute(service.cpu, service.memory)}
+                </span>
+              ) : null}
               {service.sourceConfig ? (
                 <span className="inline-flex min-w-0 items-center gap-1 text-text-secondary">
                   <GitBranch className="size-3 shrink-0" aria-hidden />

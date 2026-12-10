@@ -6,8 +6,10 @@ import {
   type HostingConnector,
 } from '@corevelos/contract'
 import { ConsoleLink } from '../../runtime/console-link'
+import { useConsoleSlots } from '../../runtime/console-context'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
+  Cpu,
   ExternalLink,
   GitBranch,
   HardDrive,
@@ -17,8 +19,9 @@ import {
   Server,
   ShieldAlert,
 } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Alert } from '../../components/ui/alert'
+import { Badge } from '../../components/ui/badge'
 import { Button } from '../../components/ui/button'
 import { CopyButton } from '../../components/ui/copy-button'
 import {
@@ -33,8 +36,19 @@ import { apiDownload, apiRequest, apiRequestVoid } from '../../lib/api/client'
 import { describeError } from '../../lib/api/errors'
 import { truncateId } from '../../lib/format'
 import { SERVICE_ACCESS, serviceBindingState } from '../../lib/hosting'
+import {
+  evaluateAppSizing,
+  formatCompactCompute,
+  formatSizeSpec,
+  formatTemplateBaseSpec,
+  getVmSize,
+  matchVmSizeChoice,
+  resolveSizeChoiceForTemplate,
+  type VmSizeChoice,
+} from '../../lib/vm-creation'
 import type { ApplicationSection } from '../../lib/core-url-state'
-import { deleteHostedServiceSource, hostingKeys, hostingPath, type HostingCapabilities } from './api'
+import { SizePicker } from '../sandboxes/create-vm/size-picker'
+import { deleteHostedServiceSource, hostingKeys, hostingPath, resizeHostedService, type HostingCapabilities } from './api'
 import { DomainsPanel } from './domains-panel'
 import { EnvironmentPanel } from './environment-panel'
 import { RegistrySettings } from './registry-settings'
@@ -60,6 +74,7 @@ export function ApplicationDetails({
   onDeleted: () => void
 }) {
   const client = useQueryClient()
+  const slots = useConsoleSlots()
   const path = `${hostingPath}/${service.id}`
   const catalogApp = Boolean(service.catalogAppId || service.catalog)
   const catalogAppId = service.catalogAppId ?? service.catalog?.appId
@@ -70,7 +85,7 @@ export function ApplicationDetails({
   const catalogQuery = useQuery({
     queryKey: ['hosted-catalog'],
     queryFn: ({ signal }) => apiRequest(HostedCatalogSchema, { path: '/hosting/catalog', signal }),
-    enabled: Boolean(catalogAppId && section === 'access'),
+    enabled: Boolean(catalogAppId && (section === 'access' || section === 'settings')),
     retry: false,
   })
   const catalogEntry = catalogQuery.data?.find((item) => item.id === catalogAppId)
@@ -119,6 +134,64 @@ export function ApplicationDetails({
     onSuccess: () => {
       setConfirmUnlink(false)
       void client.invalidateQueries({ queryKey: hostingKeys.all })
+    },
+  })
+
+  const currentCpu = service.cpu ?? service.sourceConfig?.cpu ?? null
+  const currentMemory = service.memory ?? service.sourceConfig?.memory ?? null
+  const activeBounds = catalogApp
+    ? catalogEntry?.templateBounds ?? capabilities.runtimeTemplateBounds
+    : capabilities.runtimeTemplateBounds
+  const computeSizing = useMemo(
+    () =>
+      evaluateAppSizing(activeBounds, {
+        minCpuMilli: catalogEntry?.requiredVcpu ? catalogEntry.requiredVcpu * 1000 : undefined,
+        minMemoryMib: catalogEntry?.requiredMemoryMib,
+        appName: catalogEntry?.name,
+      }),
+    [activeBounds, catalogEntry?.requiredVcpu, catalogEntry?.requiredMemoryMib, catalogEntry?.name],
+  )
+  const savedChoice: VmSizeChoice =
+    currentCpu != null && currentMemory != null
+      ? matchVmSizeChoice(currentCpu, currentMemory)
+      : 'template'
+  const [sizeDraft, setSizeDraft] = useState<VmSizeChoice>(savedChoice)
+  const [userChoseTemplateDefault, setUserChoseTemplateDefault] = useState(savedChoice === 'template')
+  const [resizeNotice, setResizeNotice] = useState<string>()
+  const effectiveSizeDraft = resolveSizeChoiceForTemplate(sizeDraft, computeSizing, {
+    userChoseTemplateDefault,
+  })
+  const selectedResizeSpec =
+    effectiveSizeDraft === 'template' ? undefined : getVmSize(effectiveSizeDraft)
+  const targetCpu = selectedResizeSpec ? selectedResizeSpec.cpuMilli : null
+  const targetMemory = selectedResizeSpec ? selectedResizeSpec.memoryMib : null
+  const computeChanged = targetCpu !== currentCpu || targetMemory !== currentMemory
+  const resizePending = Boolean(
+    service.pendingSandboxId ||
+      service.latestDeployment?.status === 'queued' ||
+      service.latestDeployment?.status === 'deploying',
+  )
+
+  useEffect(() => {
+    setSizeDraft(savedChoice)
+    setUserChoseTemplateDefault(savedChoice === 'template')
+  }, [savedChoice])
+
+  const resize = useMutation({
+    mutationFn: () =>
+      resizeHostedService(service.id, {
+        requestId: crypto.randomUUID(),
+        cpu: targetCpu,
+        memory: targetMemory,
+      }),
+    onSuccess: (result) => {
+      setResizeNotice(
+        result.release
+          ? 'Resize deployment queued. Traffic will switch automatically once the resized machine is ready.'
+          : 'Machine size saved for the next deployment.',
+      )
+      void client.invalidateQueries({ queryKey: hostingKeys.all })
+      void client.invalidateQueries({ queryKey: ['hosting-releases', service.projectId, service.id] })
     },
   })
 
@@ -411,6 +484,108 @@ export function ApplicationDetails({
                 </details>
               </div>
             </dl>
+          </section>
+
+          <section
+            aria-label="Compute and machine size"
+            className="overflow-hidden rounded-lg border border-border-default bg-secondary-bg"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border-subtle px-4 py-2.5">
+              <div className="min-w-0">
+                <h3 className="flex items-center gap-2 text-sm font-medium text-text-primary">
+                  <Cpu className="size-3.5 text-text-muted" aria-hidden />
+                  Machine size
+                </h3>
+                <p className="mt-0.5 text-xs text-text-muted">
+                  {service.catalog?.volumeId
+                    ? 'Change CPU and memory without rebuilding. Briefly restarts to hand off persistent storage cleanly.'
+                    : 'Change CPU and memory without rebuilding code. Traffic switches automatically once health checks pass.'}
+                </p>
+              </div>
+              {computeSizing.known && computeSizing.supportsHotplug && effectiveSizeDraft !== 'template' ? (
+                <button
+                  type="button"
+                  disabled={resize.isPending || resizePending}
+                  onClick={() => {
+                    setSizeDraft('template')
+                    setUserChoseTemplateDefault(true)
+                    setResizeNotice(undefined)
+                    resize.reset()
+                  }}
+                  className="cursor-pointer rounded-sm px-1.5 py-0.5 text-xs text-text-muted transition-colors hover:bg-surface-hover hover:text-text-primary disabled:opacity-50"
+                >
+                  Use template default
+                </button>
+              ) : computeSizing.known && !computeSizing.supportsHotplug ? (
+                <Badge variant="outline">Fixed by template</Badge>
+              ) : null}
+            </div>
+            <div className="space-y-3 p-4">
+              <SizePicker
+                value={effectiveSizeDraft}
+                sizing={computeSizing}
+                disabled={resize.isPending || resizePending}
+                onChange={(id) => {
+                  setSizeDraft(id)
+                  setUserChoseTemplateDefault(false)
+                  setResizeNotice(undefined)
+                  resize.reset()
+                }}
+              />
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-text-muted">
+                <span>
+                  Current:{' '}
+                  <span className="font-mono text-text-primary">
+                    {formatCompactCompute(currentCpu, currentMemory) ??
+                      (formatTemplateBaseSpec(activeBounds)
+                        ? `Template default (${formatTemplateBaseSpec(activeBounds)})`
+                        : 'Template default')}
+                  </span>
+                </span>
+                {selectedResizeSpec ? (
+                  <span>
+                    Selected:{' '}
+                    <span className="font-mono text-text-primary">
+                      {selectedResizeSpec.name} · {formatSizeSpec(selectedResizeSpec)}
+                    </span>
+                  </span>
+                ) : null}
+              </div>
+
+              {slots.deployAppCostSummary?.({
+                cpuMilli: selectedResizeSpec?.cpuMilli ?? computeSizing.baseCpuMilli,
+                memoryMib: selectedResizeSpec?.memoryMib ?? computeSizing.baseMemoryMib,
+                compact: true,
+              })}
+
+              {resize.error ? (
+                <Alert variant="danger" title={describeError(resize.error).title}>
+                  {describeError(resize.error).hint}
+                </Alert>
+              ) : null}
+              {resizeNotice ? (
+                <Alert variant="neutral" role="status">
+                  {resizeNotice}
+                </Alert>
+              ) : null}
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <p className="text-xs text-text-faint">
+                  {resizePending
+                    ? 'Wait for the current deployment to finish before resizing.'
+                    : 'Future auto-deploys and manual redeploys keep this size (PR previews stay on the base size).'}
+                </p>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  disabled={!computeChanged || resize.isPending || resizePending}
+                  loading={resize.isPending}
+                  onClick={() => resize.mutate()}
+                >
+                  {service.latestDeployment ? 'Apply size & redeploy' : 'Save size'}
+                </Button>
+              </div>
+            </div>
           </section>
 
           {service.sourceConfig ? (

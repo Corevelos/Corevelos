@@ -150,6 +150,8 @@ export function formatReleaseTrigger(trigger: HostedRelease['trigger']): string 
       return 'Rolled back'
     case 'recovery':
       return 'Automatic recovery'
+    case 'resize':
+      return 'Resized machine'
     case 'manual':
     default:
       return 'Manual deployment'

@@ -86,8 +86,9 @@ def start():
             args += ['--mount', 'type=bind,src=' + str(projection) + ',dst=/.__corevelos-environment,readonly',
                      '--mount', 'type=bind,src=' + str(root / 'env-exec') + ',dst=/.__corevelos-env-exec,readonly',
                      '--entrypoint', '/.__corevelos-env-exec']
+        pids_limit = min(4096, max(256, (os.cpu_count() or 1) * 256))
         runtime.docker('run', '-d', '--init', '--pull=never', '--name=corevelos-hosted', '--network=host',
-                       '--restart=unless-stopped', '--pids-limit=256', '--ulimit=core=0:0', *args, image, *command,
+                       '--restart=unless-stopped', f'--pids-limit={pids_limit}', '--ulimit=core=0:0', *args, image, *command,
                        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         if spec.get('catalogInitialization') == 'n8n':
             phase = 'launch'

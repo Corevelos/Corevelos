@@ -38,6 +38,7 @@ import {
   summarizeReleaseFailure,
   type QuietStatusTone,
 } from '../../lib/hosting-display'
+import { formatCompactCompute } from '../../lib/vm-creation'
 import { cn } from '../../lib/utils'
 import { hostingKeys, hostingPath, redeployHostedService, updateHostedServiceSource } from './api'
 import { QuietStatus } from './status-dot'
@@ -151,6 +152,8 @@ export function ReleasesPanel({
         dockerfile: src.dockerfile,
         readinessPath: src.readinessPath,
         command: src.command,
+        ...(src.cpu !== undefined ? { cpu: src.cpu } : {}),
+        ...(src.memory !== undefined ? { memory: src.memory } : {}),
         autoDeploy: patch.autoDeploy ?? src.autoDeploy,
         prPreviews: patch.prPreviews ?? src.prPreviews,
       })
@@ -528,6 +531,8 @@ function ReleaseRow({
   const port = release.resolvedPort ?? release.targetPort
 
   const metaItems: string[] = [heading.subtitle]
+  const computeLabel = formatCompactCompute(release.spec.cpu, release.spec.memory)
+  if (computeLabel) metaItems.push(computeLabel)
   if (release.pullRequestNumber) metaItems.push(`PR #${release.pullRequestNumber}`)
   else if (release.trigger && release.trigger !== 'manual') {
     metaItems.push(formatReleaseTrigger(release.trigger))

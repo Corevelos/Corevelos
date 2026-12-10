@@ -378,6 +378,8 @@ export class HostedReleaseRunner {
       const { sandboxId } = await this.sandboxes.createSandbox(storageActor, {
         template, projectId: release.project_id, exposure: 'restricted', autoPause: false,
         timeoutSeconds: startupSeconds,
+        ...(release.spec.cpu !== undefined ? { cpu: release.spec.cpu } : {}),
+        ...(release.spec.memory !== undefined ? { memory: release.spec.memory } : {}),
         metadata: {
           corevelosHostedRelease: release.id,
           ...(release.active_sandbox_id ? { corevelosHostedReplacement: 'true' } : {}),

@@ -34,6 +34,7 @@ import type {
   CreateSandboxTokenBody,
   CreateSandboxTokenResponse,
   CreateTemplateFromSandboxBody,
+  HostedRuntimeTemplateBounds,
   ListSandboxGroupsQuery,
   ListSandboxGroupsResponse,
   PrepareDockerTemplateBody,
@@ -930,6 +931,99 @@ export class CubeSandboxService {
       }
     }
     return detail
+  }
+
+  /**
+   * Resolves a template's baseline and v0.9 dynamic hotplug CPU/memory bounds
+   * from CubeMaster (cached 30s). Returns `undefined` when unavailable.
+   */
+  async getTemplateBounds(templateId: string): Promise<HostedRuntimeTemplateBounds | undefined> {
+    const detail = await this.getCachedTemplateDetail(templateId)
+    if (!detail?.createRequest) return undefined
+    const cpu = templateCpuMilli(detail.createRequest)
+    const memory = templateMemoryMib(detail.createRequest)
+    const maxCpu = templateMaxCpuMilli(detail.createRequest)
+    const maxMemory = templateMaxMemoryMib(detail.createRequest)
+    if (cpu === undefined && memory === undefined && maxCpu === undefined && maxMemory === undefined) {
+      return undefined
+    }
+    return {
+      ...(cpu === undefined ? {} : { cpu }),
+      ...(memory === undefined ? {} : { memory }),
+      ...(maxCpu === undefined ? {} : { maxCpu }),
+      ...(maxMemory === undefined ? {} : { maxMemory }),
+    }
+  }
+
+  /**
+   * Synchronously validates a hosted release's requested CPU/memory against
+   * template hotplug bounds and workspace billing/tier entitlements BEFORE
+   * enqueueing a build or deployment.
+   */
+  async validateHostedCompute(
+    user: AuthenticatedUser,
+    options: {
+      template?: string
+      cpu?: number
+      memory?: number
+      isReplacement?: boolean
+    },
+  ): Promise<void> {
+    const bounds = options.template ? await this.getTemplateBounds(options.template) : undefined
+    if (bounds && (options.cpu !== undefined || options.memory !== undefined)) {
+      const baseCpu = bounds.cpu
+      const baseMem = bounds.memory
+      const bootCpuCeil = baseCpu === undefined ? undefined : Math.ceil(baseCpu / 1_000) * 1_000
+      const effectiveMaxCpu =
+        bounds.maxCpu !== undefined && bootCpuCeil !== undefined
+          ? Math.max(bounds.maxCpu, bootCpuCeil)
+          : bounds.maxCpu ?? baseCpu
+      const effectiveMaxMem =
+        bounds.maxMemory !== undefined && baseMem !== undefined
+          ? Math.max(bounds.maxMemory, baseMem)
+          : bounds.maxMemory ?? baseMem
+
+      if (options.cpu !== undefined) {
+        if (baseCpu !== undefined && options.cpu < baseCpu) {
+          throw badRequest(
+            `Requested CPU (${options.cpu / 1000} vCPU) is below the runtime template baseline (${baseCpu / 1000} vCPU).`,
+          )
+        }
+        if (effectiveMaxCpu !== undefined && options.cpu > effectiveMaxCpu) {
+          throw badRequest(
+            `Requested CPU (${options.cpu / 1000} vCPU) exceeds the runtime template limit (${effectiveMaxCpu / 1000} vCPU).`,
+          )
+        }
+      }
+      if (options.memory !== undefined) {
+        if (baseMem !== undefined && options.memory < baseMem) {
+          throw badRequest(
+            `Requested memory (${options.memory} MiB) is below the runtime template baseline (${baseMem} MiB).`,
+          )
+        }
+        if (effectiveMaxMem !== undefined && options.memory > effectiveMaxMem) {
+          throw badRequest(
+            `Requested memory (${options.memory} MiB) exceeds the runtime template limit (${effectiveMaxMem} MiB).`,
+          )
+        }
+        if (baseMem !== undefined && options.memory !== baseMem && (options.memory - baseMem) % 128 !== 0) {
+          throw badRequest(
+            `Requested memory growth from ${baseMem} MiB must be a 128 MiB multiple.`,
+          )
+        }
+      }
+    }
+
+    if (this.billing.enforcesEntitlements && (options.cpu !== undefined || options.memory !== undefined)) {
+      const subject = this.billing.subjectOf(user)
+      const requestedCpuMilli = options.cpu ?? bounds?.cpu
+      const requestedMemoryMib = options.memory ?? bounds?.memory
+      await this.assertCreateEntitlements(subject, user, {
+        isReplacement: options.isReplacement ?? true,
+        ...(requestedCpuMilli !== undefined ? { requestedCpuMilli } : {}),
+        ...(requestedMemoryMib !== undefined ? { requestedMemoryMib } : {}),
+      })
+    }
   }
 
   /** Live active (non-paused, non-builder) sandboxes attributed to a billing subject, in-flight included. */

@@ -139,11 +139,14 @@ export const catalogApp = (id: string) => hostedCatalog.find(app => app.id === i
 export const catalogReleaseSpec = (
   app: CatalogApp,
   settings?: Partial<Pick<HostingConfig, 'HOSTING_RELEASE_OPENCLAW_TEMPLATE'>>,
+  compute?: { cpu?: number; memory?: number },
 ) => {
   const templateId = app.templateSetting ? settings?.[app.templateSetting] : undefined
   return HostedReleaseSpecSchema.parse({
     source: templateId ? { kind: 'template', templateId } : { kind: 'image', image: app.image },
     ...(app.command && templateId ? { command: app.command } : {}),
+    ...(compute?.cpu !== undefined ? { cpu: compute.cpu } : {}),
+    ...(compute?.memory !== undefined ? { memory: compute.memory } : {}),
     readinessPath: app.healthPath,
     readinessTimeoutSeconds: app.id === 'openclaw' ? 300 : 120,
   })

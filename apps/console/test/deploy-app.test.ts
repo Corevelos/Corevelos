@@ -11,6 +11,7 @@ import {
 import { createElement, type ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 
+import { DeployCatalogView } from '@corevelos/console-core/features/catalog/hosted-apps'
 import {
   DeployApplicationView,
   defaultServiceName,
@@ -25,6 +26,7 @@ import {
 } from '@corevelos/console-core/features/networking/deploy/env-editor'
 import { formatStartCommand, parseStartCommand } from '@corevelos/console-core/features/networking/deploy/shell-command'
 import { parseGitHubUrl } from '@corevelos/console-core/features/networking/deploy/source-picker'
+import { evaluateAppSizing, formatCompactCompute, matchVmSizeChoice } from '@corevelos/console-core/lib/vm-creation'
 
 async function renderWithRouter(node: () => ReactNode): Promise<string> {
   const root = createRootRoute({ component: () => node() })
@@ -134,10 +136,21 @@ test('Configure step shows source, plain-language access, env editor, collapsed 
   assert.match(html, /aria-label="Inspecting repository"/)
   assert.match(html, /aria-label="Branch or commit SHA"[^>]*value="main"/)
 
-  const order = ['>Name and access<', '>Environment variables<', '>Build and runtime settings<', '>What happens next<']
+  const order = [
+    '>Name and access<',
+    '>How much power does it need?<',
+    '>Environment variables<',
+    '>Build and runtime settings<',
+    '>What happens next<',
+  ]
     .map((marker) => html.indexOf(marker))
   assert.ok(order.every((index) => index >= 0), JSON.stringify(order))
   assert.deepEqual([...order].sort((a, b) => a - b), order)
+  // Five-tier VM size picker is present and defaults to Small (1 vCPU · 2 GB).
+  assert.match(html, /aria-label="Machine size"/)
+  assert.match(html, />Small</)
+  assert.match(html, />2X-Large</)
+  assert.match(html, /Small · 1 vCPU · 2 GB/)
 
   // Name is pre-filled from the repository; public web access is the default.
   assert.match(html, /value="storefront"/)
@@ -207,4 +220,55 @@ test('Configure step for a container image skips build steps and asks for regist
   assert.match(html, />Private registry credentials</)
   assert.match(html, /Only needed if ghcr.io requires sign-in/)
   assert.match(html, /value="api"/)
+})
+
+test('Deploy App respects runtimeTemplateBounds and Catalog Apps enforce minimum required compute', async () => {
+  const html = await render({
+    initialSource: { kind: 'github', repository: 'acme/api', branch: 'main' },
+    runtimeTemplateBounds: { cpu: 1000, memory: 2048, maxCpu: 4000, maxMemory: 8192 },
+  })
+  // S, M, L are supported; XL and XXL exceed maxCpu/maxMemory and render unavailable.
+  assert.equal((html.match(/data-unavailable="true"/g) ?? []).length, 2)
+
+  assert.equal(matchVmSizeChoice(2000, 4096), 'M')
+  assert.equal(matchVmSizeChoice(null, null), 'template')
+  assert.equal(formatCompactCompute(4000, 8192), '4 vCPU · 8 GB')
+
+  const openclawSizing = evaluateAppSizing(
+    { cpu: 1000, memory: 2048, maxCpu: 16000, maxMemory: 32768 },
+    { minCpuMilli: 2000, minMemoryMib: 4096, appName: 'OpenClaw' },
+  )
+  assert.equal(openclawSizing.tiers.S.supported, false)
+  assert.match(openclawSizing.tiers.S.reason ?? '', /OpenClaw/)
+  assert.equal(openclawSizing.tiers.M.supported, true)
+  assert.equal(openclawSizing.defaultChoice, 'M')
+
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const catalogHtml = await renderWithRouter(() =>
+    createElement(
+      QueryClientProvider,
+      { client: queryClient },
+      createElement(DeployCatalogView, {
+        project: { id: PROJECT, name: 'Core API' },
+        app: {
+          id: 'openclaw',
+          name: 'OpenClaw',
+          description: 'Personal AI assistant.',
+          version: '2026.11.3',
+          access: 'private',
+          port: 8080,
+          enabled: true,
+          requiredVcpu: 2,
+          requiredMemoryMib: 4096,
+          templateBounds: { cpu: 2000, memory: 4096, maxCpu: 16000, maxMemory: 32768 },
+          defaultAdminUsername: 'admin',
+          usernameVariable: 'AUTH_USERNAME',
+        },
+        onClose: () => {},
+      }),
+    ),
+  )
+  assert.match(catalogHtml, /aria-label="Machine size"/)
+  assert.match(catalogHtml, /Medium · 2 vCPU · 4 GB/)
+  assert.equal((catalogHtml.match(/data-unavailable="true"/g) ?? []).length, 1)
 })

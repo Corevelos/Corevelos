@@ -6,6 +6,7 @@ import {
   HostedPortSuggestionRequestSchema,
   HostedReleaseSchema,
   type CreateHostedService,
+  type HostedRuntimeTemplateBounds,
   type HostedService,
   type HostedSourceDetection,
 } from '@corevelos/contract'
@@ -30,7 +31,7 @@ import {
   Waypoints,
   Workflow,
 } from 'lucide-react'
-import { useId, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { z } from 'zod'
 
 import { PageBody, PageHeader, PageShell } from '../../components/layout/page'
@@ -43,13 +44,26 @@ import { Kbd } from '../../components/ui/kbd'
 import { Skeleton } from '../../components/ui/skeleton'
 import { Switch } from '../../components/ui/switch'
 import { ConsoleLink } from '../../runtime/console-link'
+import { useConsoleSlots } from '../../runtime/console-context'
 import { apiRequest, apiRequestVoid } from '../../lib/api/client'
+import { useTemplate } from '../../lib/api/core-hooks'
 import { coreQueryKeys as queryKeys } from '../../lib/api/core-keys'
 import { describeError } from '../../lib/api/errors'
 import { markCurrentUserGraduated } from '../onboarding/onboarding-state'
 import { SERVICE_ACCESS } from '../../lib/hosting'
 import { cn } from '../../lib/utils'
+import {
+  DEFAULT_VM_SIZE_ID,
+  evaluateTemplateSizing,
+  formatSizeSpec,
+  formatTemplateBaseSpec,
+  getVmSize,
+  matchVmSizeChoice,
+  resolveSizeChoiceForTemplate,
+  type VmSizeChoice,
+} from '../../lib/vm-creation'
 import { ChoiceCard, FormSection, SegmentedControl, SettingRow } from '../sandboxes/create-vm/form-primitives'
+import { SizePicker } from '../sandboxes/create-vm/size-picker'
 import {
   createHostedService,
   hostingKeys,
@@ -115,6 +129,7 @@ export interface DeployApplicationViewProps {
   buildRegistry?: string
   buildRegistryManaged?: boolean
   publicTcpAvailable?: boolean
+  runtimeTemplateBounds?: HostedRuntimeTemplateBounds
   initialPreset?: DeployApplicationInitialPreset
   /** Skip Import and open Configure for this source (deep links, onboarding, tests). */
   initialSource?: SourcePick
@@ -312,6 +327,7 @@ function ConfigureDeployment({
   buildRegistry,
   buildRegistryManaged,
   publicTcpAvailable,
+  runtimeTemplateBounds,
   initialPreset,
   backLabel,
   onClose,
@@ -320,7 +336,8 @@ function ConfigureDeployment({
   onChangeSource,
 }: DeployApplicationViewProps & { pick: SourcePick; onChangeSource: () => void }) {
   const formId = useId()
-  const ids = { name: useId(), access: useId(), env: useId(), build: useId() }
+  const ids = { name: useId(), access: useId(), size: useId(), env: useId(), build: useId() }
+  const slots = useConsoleSlots()
   const formRef = useRef<HTMLFormElement>(null)
   const client = useQueryClient()
   const created = useRef<HostedService | undefined>(service)
@@ -332,6 +349,14 @@ function ConfigureDeployment({
 
   const [name, setName] = useState(() => (service ? service.name : defaultServiceName(reference)))
   const [mode, setMode] = useState<HostedService['mode']>(service?.mode ?? initialPreset?.mode ?? 'https')
+  const existingServiceCpu = service?.cpu ?? saved?.cpu
+  const existingServiceMemory = service?.memory ?? saved?.memory
+  const [sizeChoice, setSizeChoice] = useState<VmSizeChoice>(() =>
+    existingServiceCpu != null && existingServiceMemory != null
+      ? matchVmSizeChoice(existingServiceCpu, existingServiceMemory)
+      : DEFAULT_VM_SIZE_ID,
+  )
+  const [userChoseTemplateDefault, setUserChoseTemplateDefault] = useState(false)
   const [portMode, setPortMode] = useState<'auto' | 'manual'>(
     saved?.targetPort === 'auto' || (!service && initialPreset?.port === undefined) ? 'auto' : 'manual',
   )
@@ -353,6 +378,27 @@ function ConfigureDeployment({
   // Templates have no default process, so their required start command must be visible.
   const [advancedOpen, setAdvancedOpen] = useState(kind === 'template')
   const [error, setError] = useState('')
+
+  const templateDetail = useTemplate(kind === 'template' ? reference : null, {
+    enabled: kind === 'template',
+  })
+  const activeBounds = kind === 'template' ? templateDetail.data : runtimeTemplateBounds
+  const sizing = useMemo(() => evaluateTemplateSizing(activeBounds), [activeBounds])
+  const effectiveSizeChoice = resolveSizeChoiceForTemplate(sizeChoice, sizing, {
+    userChoseTemplateDefault,
+  })
+  const selectedSize =
+    effectiveSizeChoice === 'template' ? undefined : getVmSize(effectiveSizeChoice)
+  const effectiveCpuMilli = selectedSize?.cpuMilli ?? sizing.baseCpuMilli
+  const effectiveMemoryMib = selectedSize?.memoryMib ?? sizing.baseMemoryMib
+  const templateBaseSpec = formatTemplateBaseSpec(activeBounds)
+  const fixedTemplate = sizing.known && !sizing.supportsHotplug
+
+  useEffect(() => {
+    if (sizing.known && effectiveSizeChoice !== sizeChoice) {
+      setSizeChoice(effectiveSizeChoice)
+    }
+  }, [sizing.known, effectiveSizeChoice, sizeChoice])
 
   const installationId = pick.kind === 'github' ? pick.installationId : undefined
   const connected = kind === 'github' && installationId !== undefined && Boolean(githubAppAvailable)
@@ -488,6 +534,7 @@ function ConfigureDeployment({
           name: name.trim(),
           mode,
           ...(mode === 'worker' ? {} : { port: autoPort ? suggestedPort ?? 3000 : Number(port) }),
+          ...(selectedSize ? { cpu: selectedSize.cpuMilli, memory: selectedSize.memoryMib } : {}),
         })
     if (app && !app.success) {
       setError(app.error.issues[0]?.message ?? 'Check the application settings.')
@@ -498,6 +545,7 @@ function ConfigureDeployment({
       source:
         kind === 'github' ? githubSource! : kind === 'image' ? { kind, image: reference } : { kind, templateId: reference },
       command: argv,
+      ...(selectedSize ? { cpu: selectedSize.cpuMilli, memory: selectedSize.memoryMib } : {}),
       ...(mode === 'https' ? { readinessPath: readiness.trim() || '/' } : {}),
       ...(canAutoPort ? { targetPort: autoPort ? 'auto' : Number(port) } : {}),
     }
@@ -537,6 +585,7 @@ function ConfigureDeployment({
           name: name.trim() || defaultServiceName(reference) || 'my-app',
           mode,
           ...(mode === 'worker' ? {} : { port: autoPort ? suggestedPort ?? 3000 : Number(port) || 3000 }),
+          ...(selectedSize ? { cpu: selectedSize.cpuMilli, memory: selectedSize.memoryMib } : {}),
         },
       }),
       environment,
@@ -557,13 +606,14 @@ function ConfigureDeployment({
                 ? { kind: 'image', image: reference }
                 : { kind: 'template', templateId: reference },
           ...(argv ? { command: argv } : {}),
+          ...(selectedSize ? { cpu: selectedSize.cpuMilli, memory: selectedSize.memoryMib } : {}),
           ...(mode === 'https' ? { readinessPath: readiness.trim() || '/' } : {}),
           ...(canAutoPort ? { targetPort: autoPort ? 'auto' : Number(port) || 3000 } : {}),
         },
         ...(automationAvailable ? { autoDeploy, prPreviews } : {}),
       },
     }),
-    [service, projectId, name, reference, mode, autoPort, suggestedPort, port, environment, kind, githubSource, ref, builder, argv, readiness, canAutoPort, automationAvailable, autoDeploy, prPreviews],
+    [service, projectId, name, reference, mode, autoPort, suggestedPort, port, environment, kind, githubSource, ref, builder, argv, selectedSize, readiness, canAutoPort, automationAvailable, autoDeploy, prPreviews],
   )
   const failure = error || (deploy.error ? describeError(deploy.error).title : '')
   const title = service ? `Deploy ${service.name}` : initialPreset?.title ?? 'Deploy an app'
@@ -764,6 +814,70 @@ function ConfigureDeployment({
 
               <FormSection
                 step={2}
+                labelledBy={ids.size}
+                title="How much power does it need?"
+                description={
+                  kind === 'github'
+                    ? 'CPU and memory reserved for running your app. Builds run separately on the managed builder.'
+                    : 'CPU and memory reserved for running your app.'
+                }
+                action={
+                  sizing.known && sizing.supportsHotplug && effectiveSizeChoice !== 'template' ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSizeChoice('template')
+                        setUserChoseTemplateDefault(true)
+                      }}
+                      className="cursor-pointer rounded-sm px-1.5 py-0.5 text-xs text-text-muted transition-colors hover:bg-surface-hover hover:text-text-primary"
+                    >
+                      Use template default
+                    </button>
+                  ) : fixedTemplate ? (
+                    <Badge variant="outline">Fixed by template</Badge>
+                  ) : null
+                }
+              >
+                <SizePicker
+                  value={effectiveSizeChoice}
+                  sizing={sizing}
+                  disabled={busy}
+                  onChange={(id) => {
+                    setSizeChoice(id)
+                    setUserChoseTemplateDefault(false)
+                  }}
+                />
+                <p className="mt-3 text-xs leading-relaxed text-text-muted">
+                  {selectedSize ? (
+                    <>
+                      {sizing.known && sizing.supportedCount < 5 && !fixedTemplate
+                        ? 'Some sizes aren’t available for this runtime; hover one to see why. '
+                        : null}
+                      {kind !== 'template' ? 'Ephemeral root disk is 6 GB. ' : null}
+                      {kind === 'github' && automationAvailable && prPreviews
+                        ? 'Pull request previews always use the base size to keep preview costs low.'
+                        : 'You can resize your app later from Settings without rebuilding code.'}
+                    </>
+                  ) : fixedTemplate && sizing.supportedCount === 0 ? (
+                    <>
+                      <span className="font-medium text-text-primary">
+                        Fixed size{templateBaseSpec ? ` · ${templateBaseSpec}` : ''}
+                      </span>{' '}
+                      — this template always runs at the size it was built with.
+                    </>
+                  ) : (
+                    <>
+                      <span className="font-medium text-text-primary">
+                        Template default{templateBaseSpec ? ` · ${templateBaseSpec}` : ''}
+                      </span>{' '}
+                      — uses the CPU and memory built into the runtime template.
+                    </>
+                  )}
+                </p>
+              </FormSection>
+
+              <FormSection
+                step={3}
                 labelledBy={ids.env}
                 title="Environment variables"
                 description={
@@ -1083,6 +1197,12 @@ function ConfigureDeployment({
                 {[
                   { label: 'App', value: service?.name ?? (name.trim() || '—'), mono: true },
                   ...(projectName ? [{ label: 'Project', value: projectName }] : []),
+                  {
+                    label: 'Machine',
+                    value: selectedSize
+                      ? `${selectedSize.name} · ${formatSizeSpec(selectedSize)}`
+                      : `Template default${templateBaseSpec ? ` · ${templateBaseSpec}` : ''}`,
+                  },
                   { label: 'Access', value: SERVICE_ACCESS[mode].label },
                   ...(!service ? [{ label: 'Environment', value: environment.length ? `${environment.length} ${environment.length === 1 ? 'variable' : 'variables'}` : 'None' }] : []),
                   ...(kind === 'github' ? [{ label: 'Updates', value: automationAvailable ? `${autoDeploy ? 'On every push' : 'Manual'}${prPreviews ? ' · PR previews' : ''}` : 'Manual' }] : []),
@@ -1093,6 +1213,12 @@ function ConfigureDeployment({
                   </div>
                 ))}
               </dl>
+
+              {slots.deployAppCostSummary?.({
+                cpuMilli: effectiveCpuMilli,
+                memoryMib: effectiveMemoryMib,
+                isGitHub: kind === 'github',
+              })}
 
               <div className="space-y-3 border-t border-border-subtle p-4">
                 {failure ? (

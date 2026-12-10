@@ -187,20 +187,28 @@ export class HostedReleaseStore {
       supersedeQueued?: boolean
       retryPublished?: boolean
       retryTargetPort?: number
+      resizeCompute?: { cpu: number | null; memory: number | null }
       catalogTransaction?: Queryable
       catalogRedeploy?: boolean
     },
   ) {
     const apply = async (tx: Queryable) => {
-      const { rows: [service] } = await tx.query<{ mode: string, candidate_sandbox_id: string | null, catalog_app?: string }>(`
-        SELECT s.mode, s.candidate_sandbox_id,s.catalog_app FROM hosted_services s JOIN projects p ON p.id=s.project_id
+      const { rows: [service] } = await tx.query<{
+        mode: string
+        candidate_sandbox_id: string | null
+        catalog_app?: string
+        cpu: number | null
+        memory: number | null
+      }>(`
+        SELECT s.mode, s.candidate_sandbox_id, s.catalog_app, s.cpu, s.memory FROM hosted_services s JOIN projects p ON p.id=s.project_id
         WHERE s.id=$1 AND s.deleted_at IS NULL AND p.archived_at IS NULL FOR UPDATE OF s`, [serviceId])
       if (!service) throw notFound('Hosted service not found.')
       if (service.catalog_app && (options?.retryPublished || (typeof input !== 'string' && !options?.catalogTransaction))) {
         throw conflict('Catalog apps use their reviewed image and storage configuration. Use Redeploy to restart the app.')
       }
-      const retryFrom = typeof input === 'string' && options?.retryPublished ? input : null
-      const rollbackFrom = typeof input === 'string' && !retryFrom ? input : null
+      const isResize = typeof input === 'string' && options?.resizeCompute !== undefined
+      const retryFrom = typeof input === 'string' && !isResize && options?.retryPublished ? input : null
+      const rollbackFrom = typeof input === 'string' && !isResize && !retryFrom ? input : null
       let spec: HostedReleaseSpec
       let environmentRevision: string | null = null
       let builtImage: HostedBuiltImage | null = null
@@ -210,12 +218,33 @@ export class HostedReleaseStore {
       if (typeof input === 'string') {
         const { rows: [previous] } = await tx.query<ReleaseRow>(`
           SELECT * FROM hosted_releases WHERE service_id=$1 AND id=$2
-          AND (CASE WHEN $3::boolean THEN status IN ('failed','retired') AND built_image IS NOT NULL
-                 ELSE activated_at IS NOT NULL OR ($4::boolean AND status IN ('failed','cancelled')) END)`,
-        [serviceId, input, Boolean(retryFrom), Boolean(service.catalog_app && options?.catalogRedeploy)])
+          AND (CASE
+                 WHEN $3::boolean THEN status IN ('failed','retired') AND built_image IS NOT NULL
+                 WHEN $5::boolean THEN activated_at IS NOT NULL OR built_image IS NOT NULL
+                   OR ($4::boolean AND status IN ('failed','cancelled'))
+                   OR spec #>> '{source,kind}' <> 'github'
+                 ELSE activated_at IS NOT NULL OR ($4::boolean AND status IN ('failed','cancelled'))
+               END)`,
+        [serviceId, input, Boolean(retryFrom), Boolean(service.catalog_app && options?.catalogRedeploy), isResize])
         if (!previous) throw notFound(retryFrom ? 'No published image is available for this release.' : 'Previously active release not found.')
-        spec = retryFrom && options?.retryTargetPort !== undefined
-          ? { ...previous.spec, targetPort: options.retryTargetPort } : previous.spec
+        if (isResize && options?.resizeCompute) {
+          const { cpu: _prevCpu, memory: _prevMem, ...baseSpec } = previous.spec
+          spec = {
+            ...baseSpec,
+            ...(options.resizeCompute.cpu !== null ? { cpu: options.resizeCompute.cpu } : {}),
+            ...(options.resizeCompute.memory !== null ? { memory: options.resizeCompute.memory } : {}),
+          }
+        } else if (retryFrom) {
+          spec = options?.retryTargetPort !== undefined
+            ? { ...previous.spec, targetPort: options.retryTargetPort } : previous.spec
+        } else {
+          const { cpu: _prevCpu, memory: _prevMem, ...baseSpec } = previous.spec
+          spec = {
+            ...baseSpec,
+            ...(service.cpu !== null ? { cpu: service.cpu } : {}),
+            ...(service.memory !== null ? { memory: service.memory } : {}),
+          }
+        }
         builtImage = previous.built_image
         railpack = previous.railpack_info
         environmentRevision = previous.environment_revision_id
@@ -254,7 +283,7 @@ export class HostedReleaseStore {
         : await tx.query<{ id: string, revoked_at: Date | null }>(`SELECT id,revoked_at FROM hosted_environment_revisions
           WHERE service_id=$1 AND id=$2`, [serviceId, environmentRevision])
       if (environment?.revoked_at) throw conflict('This environment revision is revoked. Save a new draft or roll back with the current environment.')
-      const trigger: TriggerKind = options?.trigger ?? (rollbackFrom ? 'rollback' : 'manual')
+      const trigger: TriggerKind = options?.trigger ?? (isResize ? 'resize' : rollbackFrom ? 'rollback' : 'manual')
       const prNumber = options?.prNumber ?? null
       const { rows: [created] } = await tx.query<ReleaseRow>(`
         INSERT INTO hosted_releases (id,service_id,request_id,spec,rollback_from,actor_sub,organization_id,key_id,actor_role,

@@ -3,7 +3,7 @@ import { Resolver } from 'node:dns/promises'
 import { z } from 'zod'
 import {
   HostedHostnameSchema, HostedServiceIdSchema, HostingPortSchema,
-  type CreateHostedService, type DeployCatalogApp, type HostedDomain, type HostedPortSuggestionRequest, type HostedReleaseSpec, type HostedService, type HostingConnector,
+  type CreateHostedService, type DeployCatalogApp, type HostedDomain, type HostedPortSuggestionRequest, type HostedReleaseSpec, type HostedRuntimeTemplateBounds, type HostedService, type HostingConnector, type ResizeHostedService,
 } from '@corevelos/contract'
 import type { Db, Queryable } from '../db/pool.js'
 import { noopResourcePolicyHooks, type ResourcePolicyHooks } from '../ports/policy.js'
@@ -48,6 +48,8 @@ type ServiceRow = {
   mode: CreateHostedService['mode']
   port: number | null
   active_port?: number | null
+  cpu?: number | null
+  memory?: number | null
   hostname: string | null
   public_port: number | null
   dns_id: string | null
@@ -90,6 +92,8 @@ type ServiceSourceRow = {
   readiness_path: string | null
   target_port: HostedReleaseSpec['targetPort'] | null
   command: string[] | null
+  cpu?: number | null
+  memory?: number | null
   auto_deploy: boolean
   pr_previews: boolean
   actor_sub: string
@@ -198,6 +202,8 @@ export class HostingService {
     return {
       id: row.id, projectId: row.project_id, name: row.name, mode: row.mode, port: row.port,
       ...(row.active_port != null ? { activePort: row.active_port } : {}),
+      ...(row.cpu != null ? { cpu: row.cpu } : {}),
+      ...(row.memory != null ? { memory: row.memory } : {}),
       endpoint: row.hostname && (row.dns_id || !this.edgeDns.requiresAliasRecord) ? `https://${row.hostname}` :
         row.public_port !== null && this.settings.HOSTING_TCP_HOST ? `${this.settings.HOSTING_TCP_HOST}:${row.public_port}` : null,
       sandboxId: row.sandbox_id ?? row.worker_sandbox_id ?? null, pendingSandboxId: row.candidate_sandbox_id, createdAt: row.created_at.toISOString(),
@@ -230,6 +236,8 @@ export class HostingService {
           'dockerfile', src.dockerfile,
           'readinessPath', src.readiness_path,
           'command', src.command,
+          'cpu', src.cpu,
+          'memory', src.memory,
           'autoDeploy', src.auto_deploy,
           'prPreviews', src.pr_previews,
           'updatedAt', to_char(src.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
@@ -252,37 +260,48 @@ export class HostingService {
     return this.dto(await this.access(actor, id, false))
   }
 
-  async list(actor: ProjectActor, requestedProjectId?: string) {
+  async list(
+    actor: ProjectActor,
+    requestedProjectId?: string,
+    inspectTemplateBounds?: (templateId: string) => Promise<HostedRuntimeTemplateBounds | undefined>,
+  ) {
     const projectId = requestedProjectId ?? await this.projects.resolveForCreate(actor, undefined)
     if (!projectId) throw notFound('Project not found.')
     await this.projects.getAccessible(actor, projectId)
-    const { rows } = await this.db.query<ServiceRow>(
-      `SELECT s.*, (SELECT r.sandbox_id FROM hosted_releases r WHERE r.service_id=s.id AND r.status='active'
-        AND s.mode='worker') AS worker_sandbox_id,
-        (SELECT r.resolved_port FROM hosted_releases r WHERE r.service_id=s.id AND r.sandbox_id=s.sandbox_id
-          AND r.status='active') AS active_port,
-        (SELECT jsonb_build_object('id', r.id, 'status', r.status) FROM hosted_releases r WHERE r.service_id=s.id
-          ORDER BY r.created_at DESC, r.id DESC LIMIT 1) AS latest_deployment,
-        (SELECT jsonb_build_object(
-          'installationId', src.installation_id::int,
-          'repository', src.repository,
-          'branch', src.branch,
-          'directory', src.directory,
-          'builder', src.builder,
-          'dockerfile', src.dockerfile,
-          'readinessPath', src.readiness_path,
-          'command', src.command,
-          'autoDeploy', src.auto_deploy,
-          'prPreviews', src.pr_previews,
-          'updatedAt', to_char(src.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
-        ) || CASE WHEN src.target_port IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('targetPort', src.target_port) END
-        FROM hosting_service_sources src WHERE src.service_id=s.id) AS source_config,
-        gp.parent_service_id AS preview_of_service_id,
-        gp.pr_number AS pull_request_number
-        FROM hosted_services s
-        LEFT JOIN hosting_github_previews gp ON gp.preview_service_id=s.id
-        WHERE s.project_id=$1 AND s.deleted_at IS NULL ORDER BY s.created_at DESC`, [projectId],
-    )
+    const [{ rows }, runtimeTemplateBounds] = await Promise.all([
+      this.db.query<ServiceRow>(
+        `SELECT s.*, (SELECT r.sandbox_id FROM hosted_releases r WHERE r.service_id=s.id AND r.status='active'
+          AND s.mode='worker') AS worker_sandbox_id,
+          (SELECT r.resolved_port FROM hosted_releases r WHERE r.service_id=s.id AND r.sandbox_id=s.sandbox_id
+            AND r.status='active') AS active_port,
+          (SELECT jsonb_build_object('id', r.id, 'status', r.status) FROM hosted_releases r WHERE r.service_id=s.id
+            ORDER BY r.created_at DESC, r.id DESC LIMIT 1) AS latest_deployment,
+          (SELECT jsonb_build_object(
+            'installationId', src.installation_id::int,
+            'repository', src.repository,
+            'branch', src.branch,
+            'directory', src.directory,
+            'builder', src.builder,
+            'dockerfile', src.dockerfile,
+            'readinessPath', src.readiness_path,
+            'command', src.command,
+            'cpu', src.cpu,
+            'memory', src.memory,
+            'autoDeploy', src.auto_deploy,
+            'prPreviews', src.pr_previews,
+            'updatedAt', to_char(src.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+          ) || CASE WHEN src.target_port IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('targetPort', src.target_port) END
+          FROM hosting_service_sources src WHERE src.service_id=s.id) AS source_config,
+          gp.parent_service_id AS preview_of_service_id,
+          gp.pr_number AS pull_request_number
+          FROM hosted_services s
+          LEFT JOIN hosting_github_previews gp ON gp.preview_service_id=s.id
+          WHERE s.project_id=$1 AND s.deleted_at IS NULL ORDER BY s.created_at DESC`, [projectId],
+      ),
+      this.settings.HOSTING_RELEASE_DOCKER_TEMPLATE && inspectTemplateBounds
+        ? inspectTemplateBounds(this.settings.HOSTING_RELEASE_DOCKER_TEMPLATE).catch(() => undefined)
+        : Promise.resolve(undefined),
+    ])
     return {
       services: rows.map(row => this.dto(row)), sharedOutboundIpv4: this.settings.HOSTING_SHARED_OUTBOUND_IPV4 ?? null,
       customDomainsAvailable: this.edgeDns.customDomainsEnabled,
@@ -295,6 +314,7 @@ export class HostingService {
       buildRegistry: this.settings.HOSTING_BUILD_REGISTRY_NAMESPACE?.split('/')[0],
       buildRegistryManaged: Boolean(this.registries.platformRegistry),
       environmentAvailable: this.settings.HOSTING_RELEASES_ENABLED === 'true' && this.environment.available,
+      ...(runtimeTemplateBounds ? { runtimeTemplateBounds } : {}),
     }
   }
 
@@ -332,8 +352,11 @@ export class HostingService {
       const id = randomUUID().replaceAll('-', '')
       const hostname = body.mode === 'https' ? `app-${body.name}-${id.slice(0, 16)}.${this.settings.HOSTING_DOMAIN}` : null
       return (await tx.query<ServiceRow>(`
-        INSERT INTO hosted_services (id,project_id,name,mode,port,hostname,public_port)
-        VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`, [`svc_${id}`, body.projectId, body.name, body.mode, port, hostname, publicPort])).rows[0]!
+        INSERT INTO hosted_services (id,project_id,name,mode,port,hostname,public_port,cpu,memory)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`, [
+          `svc_${id}`, body.projectId, body.name, body.mode, port, hostname, publicPort,
+          body.cpu ?? null, body.memory ?? null,
+        ])).rows[0]!
     })
     const created = await this.ensureServiceDns(row)
     this.onboarding.markAppCreated(actor.sub)
@@ -349,16 +372,43 @@ export class HostingService {
       Boolean(this.settings.HOSTING_RELEASE_DOCKER_TEMPLATE) && this.environment.available
   }
 
-  catalog() {
-    return hostedCatalog.map(app => ({
-      id: app.id, name: app.name, version: app.version, access: app.access, port: app.port,
-      description: app.unavailableReason ? `${app.description} ${app.unavailableReason}` : app.description,
-      enabled: !app.unavailableReason && this.catalogAppEnabled(app),
-      ...(app.requiredVcpu ? { requiredVcpu: app.requiredVcpu } : {}),
-      ...(app.requiredMemoryMib ? { requiredMemoryMib: app.requiredMemoryMib } : {}),
-      ...(app.defaultUsername ? { defaultAdminUsername: app.defaultUsername } : {}),
-      ...(app.usernameVariable ? { usernameVariable: app.usernameVariable } : {}),
-    }))
+  async catalog(
+    inspectTemplateBounds?: (templateId: string) => Promise<HostedRuntimeTemplateBounds | undefined>,
+  ) {
+    const [dockerBounds, openclawBounds] = inspectTemplateBounds
+      ? await Promise.all([
+          this.settings.HOSTING_RELEASE_DOCKER_TEMPLATE
+            ? inspectTemplateBounds(this.settings.HOSTING_RELEASE_DOCKER_TEMPLATE).catch(() => undefined)
+            : Promise.resolve(undefined),
+          this.settings.HOSTING_RELEASE_OPENCLAW_TEMPLATE
+            ? inspectTemplateBounds(this.settings.HOSTING_RELEASE_OPENCLAW_TEMPLATE).catch(() => undefined)
+            : Promise.resolve(undefined),
+        ])
+      : [undefined, undefined]
+    return hostedCatalog.map(app => {
+      const bounds = app.templateSetting === 'HOSTING_RELEASE_OPENCLAW_TEMPLATE'
+        ? openclawBounds
+        : dockerBounds
+      return {
+        id: app.id, name: app.name, version: app.version, access: app.access, port: app.port,
+        description: app.unavailableReason ? `${app.description} ${app.unavailableReason}` : app.description,
+        enabled: !app.unavailableReason && this.catalogAppEnabled(app),
+        ...(app.requiredVcpu ? { requiredVcpu: app.requiredVcpu } : {}),
+        ...(app.requiredMemoryMib ? { requiredMemoryMib: app.requiredMemoryMib } : {}),
+        ...(bounds ? { templateBounds: bounds } : {}),
+        ...(app.defaultUsername ? { defaultAdminUsername: app.defaultUsername } : {}),
+        ...(app.usernameVariable ? { usernameVariable: app.usernameVariable } : {}),
+      }
+    })
+  }
+
+  private assertCatalogComputeMinimums(app: CatalogApp, cpu: number | undefined, memory: number | undefined) {
+    if (cpu !== undefined && app.requiredVcpu !== undefined && cpu < app.requiredVcpu * 1000) {
+      throw badRequest(`${app.name} requires at least ${app.requiredVcpu} vCPU.`)
+    }
+    if (memory !== undefined && app.requiredMemoryMib !== undefined && memory < app.requiredMemoryMib) {
+      throw badRequest(`${app.name} requires at least ${app.requiredMemoryMib} MiB RAM.`)
+    }
   }
 
   async deployCatalog(actor: AuthActor, sandboxes: CubeSandboxService, appId: string, input: DeployCatalogApp) {
@@ -367,6 +417,7 @@ export class HostingService {
     if (app.unavailableReason) throw conflict(app.unavailableReason)
     if (!this.catalogEnabled) throw conflict('Catalog deployments are unavailable.')
     if (!this.catalogAppEnabled(app)) throw conflict(`${app.name} requires a configured runtime template.`)
+    this.assertCatalogComputeMinimums(app, input.cpu, input.memory)
     if (app.id === 'openclaw' && (!input.modelProvider || !input.providerApiKey)) {
       throw badRequest('Choose a model provider and provide its API key to start OpenClaw.')
     }
@@ -391,6 +442,13 @@ export class HostingService {
     if (actor.viaApiKey || !await this.projects.canManageProject(actor, input.projectId)) {
       throw forbidden('Sign in as a project administrator or owner to deploy a catalog app.')
     }
+    const runtimeTemplate = app.templateSetting ? this.settings[app.templateSetting] : this.settings.HOSTING_RELEASE_DOCKER_TEMPLATE
+    await sandboxes.validateHostedCompute(actor, {
+      ...(runtimeTemplate ? { template: runtimeTemplate } : {}),
+      ...(input.cpu !== undefined ? { cpu: input.cpu } : {}),
+      ...(input.memory !== undefined ? { memory: input.memory } : {}),
+      isReplacement: false,
+    })
 
     const create = (assertUnmounted?: () => Promise<void>) => this.db.withTransaction(async tx => {
       const project = await tx.query('SELECT id FROM projects WHERE id=$1 AND archived_at IS NULL FOR UPDATE', [input.projectId])
@@ -399,6 +457,7 @@ export class HostingService {
         SELECT * FROM hosted_services WHERE project_id=$1 AND catalog_request_id=$2`, [input.projectId, input.requestId])
       if (existing) {
         if (existing.name !== input.name || existing.catalog_app !== app.id || existing.catalog_volume_id !== volumeId ||
+          (existing.cpu ?? null) !== (input.cpu ?? null) || (existing.memory ?? null) !== (input.memory ?? null) ||
           !(await tx.query('SELECT 1 FROM hosted_services WHERE id=$1 AND deleted_at IS NULL', [existing.id])).rowCount) {
           throw conflict('This request ID already belongs to a different or deleted deployment.')
         }
@@ -416,11 +475,19 @@ export class HostingService {
       const id = randomUUID().replaceAll('-', '')
       const hostname = app.access === 'https' ? `app-${input.name}-${id.slice(0, 16)}.${this.settings.HOSTING_DOMAIN}` : null
       const { rows: [row] } = await tx.query<ServiceRow>(`
-        INSERT INTO hosted_services (id,project_id,name,mode,port,hostname,catalog_app,catalog_volume_id,catalog_request_id)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`,
-      [`svc_${id}`, input.projectId, input.name, app.access, app.port, hostname, app.id, volumeId, input.requestId])
+        INSERT INTO hosted_services (id,project_id,name,mode,port,hostname,catalog_app,catalog_volume_id,catalog_request_id,cpu,memory)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *`,
+      [`svc_${id}`, input.projectId, input.name, app.access, app.port, hostname, app.id, volumeId, input.requestId,
+        input.cpu ?? null, input.memory ?? null])
       await this.environment.write(tx, row!.id, catalogEnvironment(app, input.adminPassword, adminUsername, input))
-      const release = await this.releases.enqueue(actor, row!.id, input.requestId, catalogReleaseSpec(app, this.settings), false, { catalogTransaction: tx })
+      const release = await this.releases.enqueue(
+        actor, row!.id, input.requestId,
+        catalogReleaseSpec(app, this.settings, {
+          ...(input.cpu !== undefined ? { cpu: input.cpu } : {}),
+          ...(input.memory !== undefined ? { memory: input.memory } : {}),
+        }),
+        false, { catalogTransaction: tx },
+      )
       return { row: row!, release }
     })
     const result = volumeId
@@ -910,6 +977,8 @@ export class HostingService {
       readinessPath: row.readiness_path,
       ...(row.target_port != null ? { targetPort: row.target_port } : {}),
       command: row.command,
+      ...(row.cpu !== undefined ? { cpu: row.cpu } : {}),
+      ...(row.memory !== undefined ? { memory: row.memory } : {}),
       autoDeploy: row.auto_deploy,
       prPreviews: row.pr_previews,
       updatedAt: row.updated_at.toISOString(),
@@ -1097,6 +1166,13 @@ export class HostingService {
     return detection ? { ...suggestion, detection } : suggestion
   }
 
+  async setServiceCompute(serviceId: string, cpu: number | null, memory: number | null) {
+    await this.db.query(
+      'UPDATE hosted_services SET cpu=$2, memory=$3 WHERE id=$1 AND deleted_at IS NULL',
+      [serviceId, cpu, memory],
+    )
+  }
+
   async saveServiceSource(
     actor: AuthActor,
     serviceId: string,
@@ -1110,6 +1186,8 @@ export class HostingService {
       readinessPath?: string | null
       targetPort?: HostedReleaseSpec['targetPort'] | null
       command?: string[] | null
+      cpu?: number | null
+      memory?: number | null
       autoDeploy: boolean
       prPreviews?: boolean
     },
@@ -1124,8 +1202,8 @@ export class HostingService {
     const { rows: [saved] } = await this.db.query<ServiceSourceRow>(
       `INSERT INTO hosting_service_sources
         (service_id, installation_id, repository, branch, directory, builder, dockerfile, readiness_path, command, auto_deploy,
-         pr_previews, actor_sub, organization_id, key_id, actor_role, updated_at, target_port)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,COALESCE($11,false),$12,$13,$14,$15,now(),$16)
+         pr_previews, actor_sub, organization_id, key_id, actor_role, updated_at, target_port, cpu, memory)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,COALESCE($11,false),$12,$13,$14,$15,now(),$16,$18,$20)
        ON CONFLICT (service_id) DO UPDATE SET
         installation_id=excluded.installation_id,
         repository=excluded.repository,
@@ -1135,6 +1213,8 @@ export class HostingService {
         dockerfile=excluded.dockerfile,
         readiness_path=excluded.readiness_path,
         target_port=CASE WHEN $17 THEN excluded.target_port ELSE hosting_service_sources.target_port END,
+        cpu=CASE WHEN $19 THEN excluded.cpu ELSE hosting_service_sources.cpu END,
+        memory=CASE WHEN $21 THEN excluded.memory ELSE hosting_service_sources.memory END,
         command=excluded.command,
         auto_deploy=excluded.auto_deploy,
         pr_previews=COALESCE($11,hosting_service_sources.pr_previews),
@@ -1151,8 +1231,13 @@ export class HostingService {
         input.prPreviews ?? null,
         actor.sub, actor.organizationId ?? null, actor.apiKeyId ?? null, actor.role ?? null,
         input.targetPort == null ? null : JSON.stringify(input.targetPort), input.targetPort !== undefined,
+        input.cpu ?? null, input.cpu !== undefined,
+        input.memory ?? null, input.memory !== undefined,
       ],
     )
+    if (input.cpu !== undefined || input.memory !== undefined) {
+      await this.setServiceCompute(serviceId, saved!.cpu ?? null, saved!.memory ?? null)
+    }
     return this.sourceDto(saved!)
   }
 
@@ -1184,7 +1269,10 @@ export class HostingService {
         commitMessage = head.commitMessage
         commitAuthor = head.commitAuthor
       }
-      const spec = this.specFromSource(linked, installationId, service.mode, ref)
+      const spec = this.specFromSource(linked, installationId, service.mode, ref, {
+        fallbackCpu: service.cpu,
+        fallbackMemory: service.memory,
+      })
       const created = await this.releases.enqueue(actor, serviceId, requestId, spec, false, {
         trigger: 'manual',
         commitMessage,
@@ -1204,6 +1292,70 @@ export class HostingService {
     )
     if (!latest) throw conflict('Link a GitHub repository or create a release before redeploying.')
     return this.releases.enqueue(actor, serviceId, requestId, latest.id, true, { trigger: 'manual', catalogRedeploy: Boolean(service.catalog_app) })
+  }
+
+  /**
+   * Updates a service's runtime compute size (CPU millicores & memory MiB) and,
+   * when a runnable release exists, enqueues a zero-downtime resize release that
+   * reuses the already-built image without triggering a GitHub rebuild.
+   */
+  async resize(actor: AuthActor, sandboxes: CubeSandboxService, serviceId: string, input: ResizeHostedService) {
+    const service = await this.access(actor, serviceId)
+    const catalog = service.catalog_app ? catalogApp(service.catalog_app) : undefined
+    if (catalog) {
+      if (!this.catalogAppEnabled(catalog)) throw conflict(`${catalog.name} requires a configured runtime template.`)
+      this.assertCatalogComputeMinimums(catalog, input.cpu ?? undefined, input.memory ?? undefined)
+    }
+
+    const { rows: [latest] } = await this.db.query<{ id: string; spec: HostedReleaseSpec }>(
+      `SELECT id, spec FROM hosted_releases
+       WHERE service_id=$1
+         AND (
+           status='active'
+           OR activated_at IS NOT NULL
+           OR built_image IS NOT NULL
+           OR ($2::boolean AND status IN ('failed','cancelled'))
+           OR spec #>> '{source,kind}' <> 'github'
+         )
+       ORDER BY (status = 'active') DESC, activated_at DESC NULLS LAST, created_at DESC, id DESC
+       LIMIT 1`,
+      [serviceId, Boolean(service.catalog_app)],
+    )
+
+    const runtimeTemplate = catalog?.templateSetting
+      ? this.settings[catalog.templateSetting]
+      : latest?.spec.source.kind === 'template'
+        ? latest.spec.source.templateId
+        : this.settings.HOSTING_RELEASE_DOCKER_TEMPLATE
+
+    await sandboxes.validateHostedCompute(actor, {
+      ...(runtimeTemplate ? { template: runtimeTemplate } : {}),
+      ...(input.cpu !== null ? { cpu: input.cpu } : {}),
+      ...(input.memory !== null ? { memory: input.memory } : {}),
+      isReplacement: Boolean(service.sandbox_id),
+    })
+
+    if (latest && this.settings.HOSTING_RELEASES_ENABLED === 'true') {
+      if (latest.spec.source.kind !== 'template' && !this.settings.HOSTING_RELEASE_DOCKER_TEMPLATE) {
+        throw conflict('Managed image releases are disabled.')
+      }
+      const release = await this.releases.enqueue(actor, serviceId, input.requestId, latest.id, true, {
+        trigger: 'resize',
+        resizeCompute: { cpu: input.cpu, memory: input.memory },
+        catalogRedeploy: Boolean(service.catalog_app),
+      })
+      await this.db.withTransaction(async tx => {
+        await tx.query('UPDATE hosted_services SET cpu=$2, memory=$3 WHERE id=$1 AND deleted_at IS NULL', [serviceId, input.cpu, input.memory])
+        await tx.query('UPDATE hosting_service_sources SET cpu=$2, memory=$3, updated_at=now() WHERE service_id=$1', [serviceId, input.cpu, input.memory])
+      })
+      return { service: await this.get(actor, serviceId), release }
+    }
+
+    await this.db.withTransaction(async tx => {
+      await tx.query('UPDATE hosted_services SET cpu=$2, memory=$3 WHERE id=$1 AND deleted_at IS NULL', [serviceId, input.cpu, input.memory])
+      await tx.query('UPDATE hosting_service_sources SET cpu=$2, memory=$3, updated_at=now() WHERE service_id=$1', [serviceId, input.cpu, input.memory])
+    })
+    return { service: await this.get(actor, serviceId), release: null }
   }
 
   async flushGitHubSyncs() {
@@ -1403,7 +1555,17 @@ export class HostingService {
     }
   }
 
-  private specFromSource(src: ServiceSourceRow, installationId: number, mode: HostedService['mode'], ref: string): HostedReleaseSpec {
+  private specFromSource(
+    src: ServiceSourceRow,
+    installationId: number,
+    mode: HostedService['mode'],
+    ref: string,
+    options?: { preview?: boolean; fallbackCpu?: number | null; fallbackMemory?: number | null },
+  ): HostedReleaseSpec {
+    // PR previews deliberately stay on the smallest template baseline rather
+    // than inheriting large production VM tiers.
+    const cpu = options?.preview ? undefined : (src.cpu ?? options?.fallbackCpu ?? undefined)
+    const memory = options?.preview ? undefined : (src.memory ?? options?.fallbackMemory ?? undefined)
     return {
       source: {
         kind: 'github',
@@ -1415,6 +1577,8 @@ export class HostingService {
         ...(src.dockerfile && src.builder !== 'railpack' ? { dockerfile: src.dockerfile } : {}),
       },
       ...(src.command ? { command: src.command } : {}),
+      ...(cpu !== undefined ? { cpu } : {}),
+      ...(memory !== undefined ? { memory } : {}),
       ...(mode === 'https' ? {
         readinessPath: src.readiness_path ?? '/',
         ...(src.target_port != null ? { targetPort: src.target_port } : {}),
@@ -1476,8 +1640,13 @@ export class HostingService {
     const installationId = parsed.data.installation?.id
     if (!installationId) return { handled: false as const, triggered: 0 }
 
-    const { rows } = await this.db.query<ServiceSourceRow & { mode: HostedService['mode'], workspace_id: string }>(
-      `SELECT src.*, s.mode, p.workspace_id
+    const { rows } = await this.db.query<ServiceSourceRow & {
+      mode: HostedService['mode']
+      workspace_id: string
+      service_cpu: number | null
+      service_memory: number | null
+    }>(
+      `SELECT src.*, s.mode, s.cpu AS service_cpu, s.memory AS service_memory, p.workspace_id
        FROM hosting_service_sources src
        JOIN hosted_services s ON s.id=src.service_id
        JOIN projects p ON p.id=s.project_id
@@ -1491,7 +1660,10 @@ export class HostingService {
     let triggered = 0
     for (const src of rows) {
       const actor = this.actorFromSource(src)
-      const spec = this.specFromSource(src, installationId, src.mode, parsed.data.after)
+      const spec = this.specFromSource(src, installationId, src.mode, parsed.data.after, {
+        fallbackCpu: src.service_cpu,
+        fallbackMemory: src.service_memory,
+      })
       const requestId = uuidV5(`github-push:${src.service_id}:${deliveryId ?? parsed.data.after}`)
       try {
         await this.releases.enqueue(actor, src.service_id, requestId, spec, false, {
@@ -1634,7 +1806,7 @@ export class HostingService {
           throw error
         }
       }
-      const spec = this.specFromSource(parent, installationId, parent.mode, pr.head.sha)
+      const spec = this.specFromSource(parent, installationId, parent.mode, pr.head.sha, { preview: true })
       const requestId = uuidV5(`github-pr:${previewServiceId}:${deliveryId ?? pr.head.sha}`)
       try {
         await this.releases.enqueue(actor, previewServiceId, requestId, spec, false, {

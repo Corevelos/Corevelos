@@ -419,6 +419,7 @@ function ProjectResources({ search }: { search: MachinesPageSearch }) {
         buildRegistry={caps.buildRegistry}
         buildRegistryManaged={Boolean(caps.buildRegistryManaged)}
         publicTcpAvailable={caps.publicTcpAvailable}
+        runtimeTemplateBounds={caps.runtimeTemplateBounds}
         initialPreset={activePreset}
         backLabel="Machines"
         onClose={(created) => {

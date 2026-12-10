@@ -21,8 +21,19 @@ export const HostedHostnameSchema = z.string().trim().toLowerCase().max(253)
       labels.every(part => part.length <= 63 && label.test(part))
   }, 'Enter a DNS hostname, such as api.example.com.')
 export const HostedModeSchema = z.enum(['https', 'tcp', 'private', 'worker'])
+export const HostedCpuMilliSchema = z.number().int().min(1000).max(64000)
+  .refine(value => value % 1000 === 0, 'cpu must be a whole vCPU multiple in millicores (e.g. 1000, 2000, 4000).')
+export const HostedMemoryMibSchema = z.number().int().min(128).max(262144)
+  .refine(value => value % 128 === 0, 'memory must be a 128 MiB multiple (ACPI DIMM hotplug step).')
+export const HostedRuntimeTemplateBoundsSchema = z.object({
+  cpu: z.number().int().positive().optional(),
+  memory: z.number().int().positive().optional(),
+  maxCpu: z.number().int().positive().optional(),
+  maxMemory: z.number().int().positive().optional(),
+})
+export type HostedRuntimeTemplateBounds = z.infer<typeof HostedRuntimeTemplateBoundsSchema>
 const releaseStatus = z.enum(['queued', 'deploying', 'active', 'retired', 'failed', 'cancelled'])
-export const HostedReleaseTriggerSchema = z.enum(['manual', 'push', 'pull_request', 'rollback', 'recovery'])
+export const HostedReleaseTriggerSchema = z.enum(['manual', 'push', 'pull_request', 'rollback', 'recovery', 'resize'])
 const ReleaseCommandSchema = z.array(z.string().min(1).max(2048).regex(/^[^\u0000]*$/)).min(1).max(32)
 export const HostedImageReferenceSchema = z.string().max(512)
   .regex(/^[a-z0-9][a-z0-9._:/-]*@sha256:[a-f0-9]{64}$/, 'Use an OCI image pinned by SHA-256 digest.')
@@ -87,6 +98,8 @@ export const HostedServiceSourceSchema = z.object({
   readinessPath: z.string().nullable(),
   targetPort: HostedTargetPortSchema.nullable().optional(),
   command: ReleaseCommandSchema.nullable(),
+  cpu: HostedCpuMilliSchema.nullable().optional(),
+  memory: HostedMemoryMibSchema.nullable().optional(),
   autoDeploy: z.boolean(),
   prPreviews: z.boolean(),
   updatedAt: z.iso.datetime(),
@@ -101,6 +114,8 @@ export const UpdateHostedServiceSourceSchema = z.strictObject({
   readinessPath: z.string().max(512).regex(/^\/(?!\/)[\x21-\x7e]*$/).refine(value => !/[\\#]/.test(value)).nullable().optional(),
   targetPort: HostedTargetPortSchema.nullable().optional(),
   command: ReleaseCommandSchema.nullable().optional(),
+  cpu: HostedCpuMilliSchema.nullable().optional(),
+  memory: HostedMemoryMibSchema.nullable().optional(),
   autoDeploy: z.boolean().default(true),
   prPreviews: z.boolean().default(false),
 }).refine(source => !source.dockerfile || source.builder !== 'railpack', {
@@ -113,6 +128,8 @@ export const HostedServiceSchema = z.object({
   mode: HostedModeSchema,
   port: HostingPortSchema.nullable(),
   activePort: HostedAppPortSchema.optional(),
+  cpu: HostedCpuMilliSchema.nullable().optional(),
+  memory: HostedMemoryMibSchema.nullable().optional(),
   endpoint: z.string().nullable(),
   sandboxId: z.string().nullable(),
   pendingSandboxId: z.string().nullable(),
@@ -124,7 +141,12 @@ export const HostedServiceSchema = z.object({
   catalogAppId: z.string().optional(),
   catalog: z.object({ appId: z.string(), volumeId: VolumeNameSchema }).optional(),
 })
-const serviceIdentity = { projectId: ProjectIdSchema, name: HostedNameSchema }
+const serviceIdentity = {
+  projectId: ProjectIdSchema,
+  name: HostedNameSchema,
+  cpu: HostedCpuMilliSchema.optional(),
+  memory: HostedMemoryMibSchema.optional(),
+}
 export const CreateHostedServiceSchema = z.discriminatedUnion('mode', [
   z.strictObject({ ...serviceIdentity, mode: z.enum(['https', 'tcp', 'private']), port: HostingPortSchema }),
   z.strictObject({ ...serviceIdentity, mode: z.literal('worker') }),
@@ -214,6 +236,7 @@ export const HostingListSchema = z.object({
   buildRegistry: z.string().optional(),
   buildRegistryManaged: z.boolean().optional(),
   environmentAvailable: z.boolean().optional(),
+  runtimeTemplateBounds: HostedRuntimeTemplateBoundsSchema.optional(),
 })
 export const HostingConnectorSchema = z.object({
   gateway: z.string(),
@@ -231,6 +254,8 @@ export const HostedReleaseSpecSchema = z.strictObject({
   ]),
   command: ReleaseCommandSchema.optional(),
   targetPort: HostedTargetPortSchema.optional(),
+  cpu: HostedCpuMilliSchema.optional(),
+  memory: HostedMemoryMibSchema.optional(),
   readinessPath: z.string().max(512).regex(/^\/(?!\/)[\x21-\x7e]*$/).refine(value => !/[\\#]/.test(value)).optional(),
   readinessTimeoutSeconds: z.number().int().min(5).max(300).default(60),
 }).refine(spec => spec.source.kind !== 'template' || spec.command !== undefined, {
@@ -244,6 +269,13 @@ export const CreateHostedReleaseSchema = z.strictObject({
 })
 export const RedeployHostedServiceSchema = z.strictObject({
   requestId: z.uuid(),
+})
+export const ResizeHostedServiceSchema = z.strictObject({
+  requestId: z.uuid(),
+  cpu: HostedCpuMilliSchema.nullable(),
+  memory: HostedMemoryMibSchema.nullable(),
+}).refine(body => (body.cpu === null) === (body.memory === null), {
+  path: ['cpu'], message: 'Specify both cpu and memory, or set both to null to use the template default.',
 })
 export const RetryHostedReleaseSchema = RedeployHostedServiceSchema.extend({
   targetPort: HostedAppPortSchema.optional(),
@@ -290,6 +322,12 @@ export const HostedReleaseSchema = z.object({
 })
 export type HostedRelease = z.infer<typeof HostedReleaseSchema>
 export type HostedReleaseSpec = z.infer<typeof HostedReleaseSpecSchema>
+export const ResizeHostedServiceResponseSchema = z.object({
+  service: HostedServiceSchema,
+  release: HostedReleaseSchema.nullable(),
+})
+export type ResizeHostedService = z.infer<typeof ResizeHostedServiceSchema>
+export type ResizeHostedServiceResponse = z.infer<typeof ResizeHostedServiceResponseSchema>
 export const HostedReleaseListSchema = z.object({ releases: z.array(HostedReleaseSchema), nextCursor: z.uuid().nullable() })
 export const HostedReleaseLogsSchema = z.object({ output: z.string().max(32_768) })
 
@@ -347,6 +385,7 @@ export const HostedCatalogAppSchema = z.object({
   enabled: z.boolean(),
   requiredVcpu: z.number().int().positive().optional(),
   requiredMemoryMib: z.number().int().positive().optional(),
+  templateBounds: HostedRuntimeTemplateBoundsSchema.optional(),
   defaultAdminUsername: CatalogAdminUsernameSchema.optional(),
   usernameVariable: HostedEnvNameSchema.optional(),
 })
@@ -355,6 +394,8 @@ export const DeployCatalogAppSchema = z.strictObject({
   projectId: ProjectIdSchema,
   name: HostedNameSchema,
   volumeId: VolumeNameSchema.optional().describe('Omit to use temporary storage on the runtime machine.'),
+  cpu: HostedCpuMilliSchema.optional(),
+  memory: HostedMemoryMibSchema.optional(),
   requestId: z.uuid(),
   adminUsername: CatalogAdminUsernameSchema.optional().describe('Initial administrator username for apps that configure one.'),
   adminPassword: z.string().min(16).max(128).regex(/^[\x20-\x7e]+$/)

@@ -10,7 +10,7 @@ import {
   HostedEnvironmentRotationSchema, HostedEnvironmentRotationResultSchema,
   GitHubBranchesResponseSchema, GitHubConnectCallbackSchema, GitHubConnectResultSchema, GitHubConnectStartSchema,
   GitHubConnectUrlSchema, GitHubInstallationIdSchema, GitHubInstallationSchema, GitHubRepositoriesResponseSchema,
-  HostedServiceSourceSchema, RedeployHostedServiceSchema, RetryHostedReleaseSchema, UpdateHostedServiceSourceSchema,
+  HostedServiceSourceSchema, RedeployHostedServiceSchema, ResizeHostedServiceResponseSchema, ResizeHostedServiceSchema, RetryHostedReleaseSchema, UpdateHostedServiceSourceSchema,
   HostedPortSuggestionRequestSchema, HostedPortSuggestionSchema,
   CatalogAppIdSchema, CatalogDeploymentSchema, DeployCatalogAppSchema, HostedCatalogSchema,
 } from '@corevelos/contract'
@@ -110,7 +110,7 @@ export const hostingRoutes: FastifyPluginAsyncZod<{
     })
     routes.get('/catalog', {
       schema: { tags, security, response: { 200: HostedCatalogSchema } },
-    }, () => services.catalog())
+    }, () => services.catalog(id => app.sandboxes.getTemplateBounds(id)))
     routes.post('/catalog/:appId/deploy', {
       bodyLimit: 4096,
       config: { rateLimit: { max: 30, timeWindow: '1 minute' } },
@@ -125,7 +125,7 @@ export const hostingRoutes: FastifyPluginAsyncZod<{
     })
     routes.get('/services', {
       schema: { tags, security, querystring: z.object({ projectId: ProjectIdSchema.optional() }), response: { 200: HostingListSchema } },
-    }, request => services.list(requireUser(request), request.query.projectId))
+    }, request => services.list(requireUser(request), request.query.projectId, id => app.sandboxes.getTemplateBounds(id)))
     routes.get('/services/:id', {
       schema: { tags, security, params, response: { 200: HostedServiceSchema } },
     }, request => services.get(requireUser(request), request.params.id))
@@ -277,7 +277,17 @@ export const hostingRoutes: FastifyPluginAsyncZod<{
       if (request.body.spec.source.kind === 'github' && request.body.spec.source.installationId) {
         await services.assertServiceInstallation(actor, service.projectId, request.body.spec.source.installationId)
       }
+      const runtimeTemplate = request.body.spec.source.kind === 'template'
+        ? request.body.spec.source.templateId
+        : hosting.HOSTING_RELEASE_DOCKER_TEMPLATE
+      await app.sandboxes.validateHostedCompute(actor, {
+        ...(runtimeTemplate ? { template: runtimeTemplate } : {}),
+        ...(request.body.spec.cpu !== undefined ? { cpu: request.body.spec.cpu } : {}),
+        ...(request.body.spec.memory !== undefined ? { memory: request.body.spec.memory } : {}),
+        isReplacement: Boolean(service.sandboxId),
+      })
       const release = await services.releases.enqueue(actor, service.id, request.body.requestId, request.body.spec)
+      await services.setServiceCompute(service.id, request.body.spec.cpu ?? null, request.body.spec.memory ?? null)
       if (request.body.spec.source.kind === 'github' && request.body.spec.source.installationId &&
           !/^[a-f0-9]{40}$/.test(request.body.spec.source.ref)) {
         await services.saveServiceSource(actor, service.id, {
@@ -290,6 +300,8 @@ export const hostingRoutes: FastifyPluginAsyncZod<{
           readinessPath: request.body.spec.readinessPath ?? null,
           targetPort: request.body.spec.targetPort,
           command: request.body.spec.command ?? null,
+          cpu: request.body.spec.cpu ?? null,
+          memory: request.body.spec.memory ?? null,
           autoDeploy: request.body.autoDeploy ?? true,
           ...(request.body.prPreviews !== undefined ? { prPreviews: request.body.prPreviews } : {}),
         })
@@ -322,10 +334,37 @@ export const hostingRoutes: FastifyPluginAsyncZod<{
         details: { releaseId: release.id } })
       return reply.code(202).send(release)
     })
+    routes.post('/services/:id/resize', {
+      config: { rateLimit: { max: 30, timeWindow: '1 minute' } },
+      schema: {
+        tags, security, params, body: ResizeHostedServiceSchema,
+        response: { 200: ResizeHostedServiceResponseSchema, 202: ResizeHostedServiceResponseSchema },
+      },
+    }, async (request, reply) => {
+      const actor = requireUser(request)
+      const result = await services.resize(actor, app.sandboxes, request.params.id, request.body)
+      app.audit.record(actor, {
+        action: 'hosting.service.resize', resourceType: 'hosted_service', resourceId: request.params.id,
+        details: {
+          cpu: request.body.cpu,
+          memory: request.body.memory,
+          ...(result.release ? { releaseId: result.release.id } : {}),
+        },
+      })
+      return reply.code(result.release ? 202 : 200).send(result)
+    })
     routes.put('/services/:id/source', {
       schema: { tags, security, params, body: UpdateHostedServiceSourceSchema, response: { 200: HostedServiceSourceSchema } },
     }, async request => {
       const actor = requireUser(request)
+      if (request.body.cpu != null || request.body.memory != null) {
+        await app.sandboxes.validateHostedCompute(actor, {
+          ...(hosting.HOSTING_RELEASE_DOCKER_TEMPLATE ? { template: hosting.HOSTING_RELEASE_DOCKER_TEMPLATE } : {}),
+          ...(request.body.cpu != null ? { cpu: request.body.cpu } : {}),
+          ...(request.body.memory != null ? { memory: request.body.memory } : {}),
+          isReplacement: true,
+        })
+      }
       const saved = await services.saveServiceSource(actor, request.params.id, request.body)
       app.audit.record(actor, { action: 'hosting.source.update', resourceType: 'hosted_service', resourceId: request.params.id,
         details: { repository: saved.repository, branch: saved.branch, autoDeploy: saved.autoDeploy } })
