@@ -1,75 +1,87 @@
 <div align="center">
 
+<img src="./apps/console/public/mark.svg" alt="Corevelos" width="56" height="56" />
+
 <h1>Corevelos</h1>
 
 <p>
-  <strong>Open-Source MicroVM Sandbox &amp; Cloud PaaS Control Plane</strong>
+  <strong>Hardware-isolated Linux MicroVMs for AI agents, code execution, and app hosting — self-hosted on your own servers.</strong>
 </p>
 
 <p>
-  Hardware-isolated MicroVM sandboxes, app hosting, persistent volumes, snapshots, MCP, and the Velos AI coding agent — powered by <a href="https://github.com/Corevelos/Corevelos-runtime"><strong>Corevelos Runtime</strong></a>.
-</p>
-
-<p>
-  <a href="./LICENSE">
-    <img src="https://img.shields.io/badge/License-Apache_2.0-2ea44f" alt="Apache 2.0 License" />
+  <a href="https://github.com/Corevelos/Corevelos/actions/workflows/ci.yml">
+    <img src="https://img.shields.io/github/actions/workflow/status/Corevelos/Corevelos/ci.yml?branch=main&style=flat-square&label=CI" alt="CI Status" />
   </a>
-  <a href="./CONTRIBUTING.md">
-    <img src="https://img.shields.io/badge/PRs-Welcome-brightgreen" alt="PRs Welcome" />
+  <a href="./LICENSE">
+    <img src="https://img.shields.io/badge/License-Apache_2.0-2ea44f?style=flat-square" alt="Apache 2.0 License" />
   </a>
   <a href="https://github.com/Corevelos/Corevelos-runtime">
-    <img src="https://img.shields.io/badge/Runtime-Corevelos--runtime-0969da" alt="Corevelos Runtime" />
+    <img src="https://img.shields.io/badge/Runtime-Corevelos--runtime-0969da?style=flat-square" alt="Corevelos Runtime" />
+  </a>
+  <a href="https://corevelos.com">
+    <img src="https://img.shields.io/badge/Cloud-corevelos.com-16C99C?style=flat-square" alt="Corevelos Cloud" />
   </a>
 </p>
 
 <p>
+  <a href="#why-corevelos"><strong>Why Corevelos</strong></a> ·
+  <a href="#use-cases"><strong>Use Cases</strong></a> ·
   <a href="#features"><strong>Features</strong></a> ·
-  <a href="#quickstart-self-hosting"><strong>Quickstart</strong></a> ·
-  <a href="#production--enterprise-deployment"><strong>Production</strong></a> ·
+  <a href="#quickstart"><strong>Quickstart</strong></a> ·
   <a href="#architecture"><strong>Architecture</strong></a> ·
-  <a href="#ecosystem"><strong>Ecosystem</strong></a> ·
-  <a href="#contributing"><strong>Contributing</strong></a>
+  <a href="#documentation"><strong>Docs</strong></a> ·
+  <a href="https://corevelos.com"><strong>Cloud</strong></a>
 </p>
 
 </div>
 
 ---
 
-## Overview
+## Why Corevelos?
 
-**Corevelos** (`Corevelos/Corevelos`) is the open-source, self-hostable control plane and web dashboard for running hardware-isolated Linux MicroVMs and hosted applications on top of [**Corevelos Runtime**](https://github.com/Corevelos/Corevelos-runtime).
+Containers share a host kernel — one escape exposes the machine. Traditional cloud VMs take minutes to boot.
 
-It is engineered for **zero-friction self-hosting** and **production-grade security**:
-- No external identity providers, no forced vendor accounts, no telemetry/phone-home, and no artificial feature paywalls.
-- **Beginner-ready:** Interactive `./scripts/setup.sh` auto-generates strong credentials, detects your local runtime & TLS CA, pulls the prebuilt multi-arch image (`ghcr.io/corevelos/corevelos`), runs migrations, syncs host templates, and verifies everything with `./scripts/doctor.sh --live`.
-- **CTO / Platform-ready:** Split Control Plane + Compute Fleet topology, automatic HTTPS overlay (`compose.caddy.yaml`), non-root container with SLSA build provenance, Redis multi-replica rate limits, and OpenTelemetry export.
+**Corevelos** gives AI agents, eval harnesses, and developers real hardware-isolated Linux MicroVMs with sub-second resume, a REST API, a Streamable HTTP MCP server, and a web console — powered by [**Corevelos Runtime**](https://github.com/Corevelos/Corevelos-runtime).
+
+- **Real VM isolation, container speed** — Every sandbox boots its own Linux kernel via KVM/PVM with live CPU/RAM hotplug and instant pause/resume.
+- **Zero lock-in, zero telemetry** — Apache 2.0, local authentication built in, no forced third-party identity providers, and no phone-home.
+- **Self-host or go managed** — Run on your own hardware in minutes, or launch managed multi-region MicroVMs immediately on [**corevelos.com**](https://corevelos.com).
+
+---
+
+## Use Cases
+
+| Use Case | What Corevelos Gives You |
+| :--- | :--- |
+| **AI Coding Agents & Computer Use** | Give Claude Code, Codex, Cursor, or custom agents an isolated Linux shell or desktop over SDK or `/mcp`. |
+| **Parallel Evals & RLVR Grading** | Launch 50–250+ concurrent MicroVMs for SWE-bench or code grading with bounded admission, metadata grouping, and one-click `bulk-kill`. |
+| **Untrusted Code Execution** | Run LLM- or user-generated Python, JS, and shell code safely with live output streaming, file I/O, and strict egress rules. |
+| **App Hosting & PR Previews** | Deploy Dockerfiles, Railpack repos, or OCI images with wildcard DNS, encrypted env vars, and zero-downtime rollbacks. |
+| **Embedded Dev Environments** | Embed live browser terminals and signed private port previews into your own app using short-lived scoped tokens. |
 
 ---
 
 ## Features
 
-- **Hardware-Isolated MicroVM Sandboxes & Parallel Evals:** Launch dozens to hundreds of concurrent Linux MicroVMs without global boot locks, with bounded parallel admission (`429` + `Retry-After`), generic key-value `metadata`, 200-row pagination, grouped **Runs / Metadata** views, one-click `bulk-kill`, stateful code kernels, command execution, interactive WebSocket terminals (PTY), binary/text file transfers + SSE `/files/watch`, live CPU/RAM metrics, post-restore CPU/RAM resize, `errorReason` diagnostics, and L7 egress policies.
-- **Idle Auto-Pause, Transparent Wake & Private Previews:** Configurable inactivity auto-pause (`idleTimeoutSeconds`) resetting on real exec/PTY/files/preview activity, transparent wake-on-HTTP/WS/SDK with measured wake latency, abandoned-sandbox TTL reclaim (`pausedTtlSeconds`), private-by-default signed per-port preview URLs (`/api/v1/preview/:id/:port/*` with WebSocket/HMR proxying), and expiring single-sandbox scoped browser tokens (`cvs_...`) for embedding terminals/files safely in web frontends.
-- **Templates, Snapshots & Live Persistent Volumes:** Automatic discovery & sync of `READY` runtime templates, custom MicroVM template builds (including **automatic guest-agent `envd` injection** for standard Docker/OCI images like SWE-bench, hotplug `maxCpu`/`maxMemory`, and `postStart`/`preStop` lifecycle hooks), live dirty-page snapshots with optional `ttlSeconds` expiration & rollback, and persistent volumes across MicroVMs.
-- **App Hosting & 1-Click App Catalog:** Deploy web services and workers from Dockerfiles, Railpack, OCI images, GitHub repositories (with PR previews), or the built-in App Catalog — with encrypted environment variables, release rollbacks, and wildcard DNS out of the box.
-- **Velos AI Agent (BYOC):** Built-in autonomous coding agent running inside an isolated sandbox using **your own LLM credentials** (Anthropic, OpenAI, Google Gemini, OpenRouter, Ollama, vLLM, or any OpenAI-compatible endpoint — encrypted at rest with AES-256-GCM).
-- **Streamable HTTP MCP (`/mcp`):** Connect Claude Code, Cursor, Codex, or any MCP client directly using a Corevelos API key (`cv_...`).
-- **Developer Automation:** Project organization, scoped API keys with optional expiration and instant revocation, HMAC-signed lifecycle webhooks, and cron-scheduled sandbox runs.
-- **Zero-IdP Self-Host Auth:** Local admin login (`scrypt` + `HttpOnly` cookie), API-key login mode, or loopback-only no-auth dev mode — with automatic first-boot bootstrap key generation.
+- **MicroVM Sandboxes & Parallel Scale** — Boot dozens to hundreds of concurrent Linux VMs with live CPU/RAM sizing (`S`–`XXL`), WebSocket PTY terminals, file transfer/watch, and L7 egress policies. ([Parallel Evals](./docs/parallel-evals.md))
+- **Auto-Pause, Transparent Wake & Private Previews** — Freeze idle sandboxes automatically, wake transparently on incoming HTTP/SDK traffic, and share signed per-port preview URLs. ([Previews & Lifecycle](./docs/previews-and-lifecycle.md))
+- **Custom Templates, Snapshots & Volumes** — Build MicroVM templates from standard Docker/OCI images (with automatic guest-agent injection), roll back live snapshots, and mount persistent volumes across runs.
+- **Built-In App Hosting & Catalog** — Ship web services and workers from GitHub, Dockerfiles, Railpack, or the 1-click App Catalog with wildcard DNS and release rollbacks. ([App Hosting](./docs/hosting.md))
+- **Velos AI Agent (BYOC) & Native `/mcp`** — Run an autonomous coding agent in a sandbox using your own encrypted LLM keys (Anthropic, OpenAI, Gemini, OpenRouter, Ollama), or connect external MCP clients with a `cv_...` key. ([Velos Agent](./docs/velos-agent.md) · [MCP](./docs/mcp-and-api-keys.md))
+- **Built-In Auth & Automation** — Local admin login (`scrypt`), expiring scoped API keys, HMAC-signed lifecycle webhooks, and cron-scheduled sandbox runs out of the box.
 
 ---
 
-## Quickstart (Self-Hosting)
+## Quickstart
 
-Corevelos has two clean layers:
-1. **Corevelos Runtime** ([`Corevelos-runtime`](https://github.com/Corevelos/Corevelos-runtime)) — runs on a Linux host (bare-metal KVM or standard cloud VM via PVM) to boot hardware-isolated MicroVMs (`CubeAPI :3000`, `CubeOps :3010`, `CubeProxy :443`).
-2. **Corevelos Control Plane** (this repository) — runs via Docker Compose alongside PostgreSQL 17, serving the REST API, WebSocket PTY/preview proxy, MCP server, and web console.
+> [!IMPORTANT]
+> **Prerequisites:** Docker Engine + Docker Compose v2. Running [**Corevelos Runtime**](https://github.com/Corevelos/Corevelos-runtime) requires **Linux** (KVM or any x86_64 cloud VM via PVM) or **Windows WSL2**; on **macOS**, run the Control Plane locally with Docker Desktop pointed at a remote Linux runtime host — or skip server setup completely on [**corevelos.com**](https://corevelos.com).
 
-### Prerequisites
-- Docker Engine & Docker Compose v2
-- A running [**Corevelos Runtime**](https://github.com/Corevelos/Corevelos-runtime) node with at least one `READY` template (see the [Self-Hosting Guide](./docs/self-hosting.md#step-1-install-corevelos-runtime--build-a-starter-template) for the exact 2 commands)
+### 1. Start Corevelos Runtime & Build One Starter Template
 
-### 1. Guided Setup (Recommended)
+On your Linux / WSL2 runtime host, install [**Corevelos Runtime**](https://github.com/Corevelos/Corevelos-runtime/blob/main/docs/guide/quickstart.md) (`CubeAPI :3000`, `CubeOps :3010`, `CubeProxy :443`) and build one `READY` template (exact 2 commands in the [Self-Hosting Guide](./docs/self-hosting.md#step-1-install-corevelos-runtime--build-a-starter-template)).
+
+### 2. Run Guided Setup
 
 ```bash
 git clone https://github.com/Corevelos/Corevelos.git
@@ -77,91 +89,107 @@ cd Corevelos
 ./scripts/setup.sh
 ```
 
-`./scripts/setup.sh` generates a strong URL-safe PostgreSQL password, auto-detects a local runtime and its `mkcert` CA certificate (`./certs/cube-ca.pem`), writes `.env` (`0600`), pulls the prebuilt multi-arch image (falling back automatically to a local Docker build if needed), starts PostgreSQL 17 + Corevelos, syncs runtime templates, and runs `./scripts/doctor.sh`.
+`./scripts/setup.sh` detects your runtime, validates `E2B_API_KEY` and CubeProxy TLS automatically (enabling `compose.host.yaml` on Linux when needed), pulls the prebuilt multi-arch image, runs migrations, and syncs your templates.
 
-Open **`http://localhost:8787`** in your browser to create your local admin account.
+Open **`http://localhost:8787`** to create your local admin account.
 
-### 2. Verify End-to-End With One Command
+### 3. Verify With a Live MicroVM Test
 
 ```bash
 ./scripts/doctor.sh --live
 ```
 
-This checks all 7 layers — Docker/PostgreSQL, Control Plane `/health`, CubeAPI auth, CubeOps, CubeProxy TLS/CA trust, `READY` templates, and boots a real MicroVM, runs a command inside it, and cleans it up.
+Checks Docker, `/ready`, runtime auth, TLS, and templates — then boots a real MicroVM, runs a command inside it, and cleans it up.
 
-### 3. Connect SDK, CLI, or Coding Agents (MCP)
+### 4. Connect SDK, CLI, or MCP Clients
 
 ```bash
 export COREVELOS_API_URL="http://localhost:8787"
 export COREVELOS_API_KEY="$(docker compose exec corevelos cat /data/bootstrap-api-key.txt)"
 ```
 
-Connect MCP clients (Claude Code, Cursor, Codex, etc.) directly to:
+Point Claude Code, Cursor, Codex, or any Streamable HTTP MCP client at `http://localhost:8787/mcp` with header `Authorization: Bearer $COREVELOS_API_KEY`.
 
-```text
-URL:           http://localhost:8787/mcp
-Authorization: Bearer cv_...
+<details>
+<summary><strong>Contributing / Local Source Development</strong></summary>
+
+```bash
+docker compose -f compose.dev.yaml up -d   # Postgres 17 on 127.0.0.1:5432
+./scripts/setup.sh --dev                   # Writes validated local .env
+pnpm install
+pnpm run dev:api                           # API on http://127.0.0.1:8787
+pnpm run dev:console                       # Console on http://localhost:5174
 ```
 
----
-
-## Production & Enterprise Deployment
-
-For production teams running a dedicated control plane in front of one or more bare-metal / Kubernetes compute nodes:
-
-- **Automatic HTTPS & WebSockets:** Launch with the built-in Caddy TLS overlay on any dedicated control-plane host:
-  ```bash
-  CADDY_DOMAIN=sandboxes.example.com CADDY_EMAIL=ops@example.com \
-    docker compose -f compose.yaml -f compose.caddy.yaml up -d
-  ```
-- **Multi-Replica Rate Limiting:** Enable the Redis profile (`REDIS_URL=redis://redis:6379 docker compose --profile redis up -d`).
-- **Immutable Supply Chain:** Multi-arch (`linux/amd64`, `linux/arm64`) images are built and attested with GitHub build provenance at `ghcr.io/corevelos/corevelos`.
-- **Full Topology, Hardening & Backup Guide:** See [docs/self-hosting.md](./docs/self-hosting.md).
+</details>
 
 ---
 
 ## Architecture
 
-| Package / App | Description |
+```text
+SDK · CLI · MCP Clients · Web Console (:8787)
+                      │
+                      ▼
+      ┌───────────────────────────────┐
+      │   Corevelos Control Plane     │  ← This repo (API · Auth · Console · MCP · Hosting)
+      │     Fastify 5 + Postgres 17   │
+      └───────────────┬───────────────┘
+                      │ CubeAPI (:3000) · CubeProxy (:443)
+                      ▼
+      ┌───────────────────────────────┐
+      │       Corevelos Runtime       │  ← Linux KVM / PVM compute node(s)
+      │  Hardware-Isolated MicroVMs   │
+      └───────────────────────────────┘
+```
+
+<details>
+<summary><strong>Monorepo Layout</strong></summary>
+
+| Package / App | Responsibility |
 | :--- | :--- |
 | `packages/contract` | Runtime-agnostic Zod schemas & TypeScript types (`@corevelos/contract`) |
-| `packages/control-plane` | Reusable Fastify 5 control-plane plugins, services, ports, and PostgreSQL migrations |
-| `packages/console-core` | Reusable React 19 UI kit, API hooks, and dashboard screens |
-| `apps/api` | Standalone single-tenant control-plane server with local auth, runtime transport, template sync & BYOC Velos |
+| `packages/control-plane` | Reusable Fastify 5 routes, services, ports, and PostgreSQL migrations |
+| `packages/console-core` | Shared React 19 UI kit, API hooks, and dashboard views |
+| `apps/api` | Standalone self-hosted API server with local auth, template sync, and BYOC Velos |
 | `apps/console` | Standalone Vite 8 + TanStack Router dashboard SPA |
+
+</details>
+
+### Production Deployment
+
+- **Automatic HTTPS (Caddy):** Run `CADDY_DOMAIN=sandboxes.example.com CADDY_EMAIL=ops@example.com docker compose -f compose.yaml -f compose.caddy.yaml up -d` on a dedicated control-plane host.
+- **Multi-Replica Scaling:** Enable shared Redis rate limits via `REDIS_URL=redis://redis:6379 docker compose --profile redis up -d`.
+- **Attested Multi-Arch Images:** Pull `ghcr.io/corevelos/corevelos:latest` (`linux/amd64` + `linux/arm64`) with GitHub build provenance attestations. See [docs/self-hosting.md](./docs/self-hosting.md) for backups, custom CAs, and upgrades.
+
+> **Prefer managed infrastructure?** [**Corevelos Cloud (corevelos.com)**](https://corevelos.com) runs this open-core stack with managed multi-region MicroVMs, team workspaces, SSO/RBAC, usage metering, and managed AI models — no KVM servers to maintain.
+
+---
+
+## Ecosystem & Documentation
+
+| Project | Description |
+| :--- | :--- |
+| [**Corevelos Runtime**](https://github.com/Corevelos/Corevelos-runtime) | Hardware-isolated Linux MicroVM runtime (Apache 2.0) |
+| [**corevelos-sdk-typescript**](https://github.com/Corevelos/corevelos-sdk-typescript) | TypeScript / JavaScript SDK (Apache 2.0) |
+| [**corevelos-sdk-python**](https://github.com/Corevelos/corevelos-sdk-python) | Python SDK (Apache 2.0) |
+| [**corevelos-cli**](https://github.com/Corevelos/corevelos-cli) | Developer CLI (Apache 2.0) |
+| [**corevelos-mcp**](https://github.com/Corevelos/corevelos-mcp) | Local stdio / Streamable HTTP MCP bridge (Apache 2.0) |
 
 ### Documentation
 
-- [Self-Hosting Guide](./docs/self-hosting.md) — Single-server quickstart, split production architecture, Caddy TLS, custom CAs, backups, upgrades & troubleshooting
-- [Architecture](./docs/architecture.md) — System topology, workspace packages, and extension ports
-- [Parallel Evals & Batch Workloads](./docs/parallel-evals.md) — Running 50–250+ concurrent MicroVMs, admission control, and `bulk-kill`
-- [Previews & Idle Lifecycle](./docs/previews-and-lifecycle.md) — Auto-pause/wake, signed preview URLs, and scoped browser tokens (`cvs_...`)
-- [App Hosting](./docs/hosting.md) — Wildcard DNS, releases, encrypted env vars, and GitHub App previews
-- [Velos AI Agent (BYOC)](./docs/velos-agent.md) — Encrypted Bring-Your-Own-Credentials LLM setup
-- [MCP & API Keys](./docs/mcp-and-api-keys.md) — Expiring API keys (`cv_...`) and connecting Claude Code / Cursor / Codex to `/mcp`
+- [Self-Hosting Guide](./docs/self-hosting.md) — Single-server setup, split production topology, Caddy HTTPS, custom CAs, backups & troubleshooting
+- [Architecture](./docs/architecture.md) — System topology, packages, and extension ports
+- [Parallel Evals](./docs/parallel-evals.md) — Concurrent MicroVMs, admission control, and `bulk-kill`
+- [Previews & Lifecycle](./docs/previews-and-lifecycle.md) — Auto-pause/wake, signed preview URLs, and scoped browser tokens
+- [App Hosting](./docs/hosting.md) — Wildcard DNS, releases, encrypted env vars, and GitHub previews
+- [Velos AI Agent (BYOC)](./docs/velos-agent.md) — Encrypted Bring-Your-Own-Credentials LLM configuration
+- [MCP & API Keys](./docs/mcp-and-api-keys.md) — Scoped API keys (`cv_...`) and connecting coding agents to `/mcp`
 
 ---
 
-## Ecosystem
+## Contributing, Security & License
 
-- [**Corevelos Runtime**](https://github.com/Corevelos/Corevelos-runtime) — Hardware-isolated MicroVM runtime (Apache 2.0)
-- [**corevelos-sdk-typescript**](https://github.com/Corevelos/corevelos-sdk-typescript) — TypeScript/JavaScript SDK (Apache 2.0)
-- [**corevelos-sdk-python**](https://github.com/Corevelos/corevelos-sdk-python) — Python SDK (Apache 2.0)
-- [**corevelos-cli**](https://github.com/Corevelos/corevelos-cli) — Developer CLI (Apache 2.0)
-- [**corevelos-mcp**](https://github.com/Corevelos/corevelos-mcp) — Local stdio / Streamable HTTP MCP bridge (Apache 2.0)
-
-Need managed multi-region MicroVM infrastructure, multi-tenant organizations, SSO/SAML, team RBAC, per-tenant spend caps & usage attribution, consumption metering, or managed AI models? Check out **Corevelos Cloud** at [corevelos.com](https://corevelos.com).
-
----
-
-## Contributing
-
-Contributions are welcome under the **Apache License 2.0**. See [CONTRIBUTING.md](./CONTRIBUTING.md) for local development setup, tests, and DCO sign-off instructions.
-
-## Security
-
-Please report security vulnerabilities privately via GitHub Security Advisories — see [SECURITY.md](./SECURITY.md).
-
-## License
-
-Licensed under the [Apache License, Version 2.0](./LICENSE).
+- **Contributing:** PRs welcome under Apache 2.0 — see [CONTRIBUTING.md](./CONTRIBUTING.md) for local setup, tests, and DCO sign-off (`git commit -s`).
+- **Security:** Report vulnerabilities privately via GitHub Security Advisories — see [SECURITY.md](./SECURITY.md).
+- **License:** [Apache License, Version 2.0](./LICENSE).
