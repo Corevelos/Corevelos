@@ -23,6 +23,7 @@ export interface VelosCredentialRecord {
   providerId: string
   label: string
   baseUrl: string | null
+  defaultModel: string | null
   secret: SealedSecret
   createdAt: number
   updatedAt: number
@@ -38,6 +39,7 @@ export interface InsertVelosCredentialInput {
   providerId: string
   label: string
   baseUrl: string | null
+  defaultModel?: string | null
   secret: SealedSecret
   createdAt: number
 }
@@ -69,6 +71,7 @@ function toCredentialRecord(row: Row): VelosCredentialRecord {
     providerId: str(row.provider_id),
     label: str(row.label),
     baseUrl: nullableStr(row.base_url),
+    defaultModel: nullableStr(row.default_model),
     secret: {
       iv: buf(row.iv),
       authTag: buf(row.auth_tag),
@@ -91,9 +94,9 @@ export class PgVelosCredentialsStore implements VelosCredentialsStore {
     await this.db.query(
       `INSERT INTO velos_credentials (
          id, subject_id, owner_sub, organization_id, project_id,
-         provider_id, label, base_url, iv, auth_tag, ciphertext,
+         provider_id, label, base_url, default_model, iv, auth_tag, ciphertext,
          created_at, updated_at
-       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $12)`,
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $13)`,
       [
         input.id,
         input.subjectId,
@@ -103,6 +106,7 @@ export class PgVelosCredentialsStore implements VelosCredentialsStore {
         input.providerId,
         input.label,
         input.baseUrl,
+        input.defaultModel ?? null,
         input.secret.iv,
         input.secret.authTag,
         input.secret.ciphertext,

@@ -32,16 +32,55 @@ export function conversationHistoryPage(conversations: readonly VelosConversatio
   return { groups, page, pages, total, first: total === 0 ? 0 : page * HISTORY_PAGE_SIZE + 1, last: Math.min(total, (page + 1) * HISTORY_PAGE_SIZE) }
 }
 
-export interface AgentConfiguration { providerId: string; modelId: string }
-
-export function agentConfiguration(conversation: VelosConversation): AgentConfiguration {
-  return { providerId: 'corevelos', modelId: conversation.providerId === 'corevelos' ? conversation.modelId ?? '' : '' }
+export interface AgentConfiguration {
+  providerId: string
+  modelId: string
+  credentialId?: string | null
 }
 
-export function agentConfigurationPatch(draft: AgentConfiguration, providers: readonly VelosProviderInfo[]): UpdateConversationBody {
+export function agentConfiguration(conversation: VelosConversation): AgentConfiguration {
+  return {
+    providerId: conversation.providerId ?? '',
+    modelId: conversation.modelId ?? '',
+    ...(conversation.credentialId !== undefined ? { credentialId: conversation.credentialId } : {}),
+  }
+}
+
+export function isVelosModelAvailable(
+  conversation: Pick<VelosConversation, 'providerId' | 'modelId' | 'credentialId'>,
+  providers: readonly VelosProviderInfo[] | undefined,
+): boolean {
+  if (!conversation.providerId || !conversation.modelId || !providers || providers.length === 0) {
+    return false
+  }
+  return providers.some(
+    (provider) =>
+      provider.providerId === conversation.providerId &&
+      (conversation.credentialId == null || provider.credentialId === conversation.credentialId) &&
+      provider.models.some((model) => model.id === conversation.modelId),
+  )
+}
+
+export function agentConfigurationPatch(
+  draft: AgentConfiguration,
+  providers: readonly VelosProviderInfo[],
+): UpdateConversationBody {
+  const providerId = draft.providerId.trim()
   const modelId = draft.modelId.trim()
-  if (!providers.some(p => p.providerId === 'corevelos' && p.models.some(m => m.id === modelId))) throw new Error('Choose an available platform model.')
-  return { providerId: 'corevelos', modelId }
+  const matched = providers.find(
+    (provider) =>
+      provider.providerId === providerId &&
+      (draft.credentialId == null || provider.credentialId === draft.credentialId) &&
+      provider.models.some((model) => model.id === modelId),
+  )
+  if (!matched) throw new Error('Choose an available model.')
+  const patch: UpdateConversationBody = { providerId: matched.providerId, modelId }
+  if (matched.credentialId !== undefined) {
+    patch.credentialId = matched.credentialId
+  } else if (draft.credentialId === null) {
+    patch.credentialId = null
+  }
+  return patch
 }
 
 export function newConversationDefaults(): CreateConversationBody {

@@ -152,6 +152,7 @@ export interface CreateOssAppOptions {
   cubeOps?: CubeOpsClient
   hostingEnv?: NodeJS.ProcessEnv
   velosModelProvider?: VelosModelProvider
+  velosOpencode?: OpencodeClient
   serviceOverrides?: Omit<CubeSandboxServiceOptions, 'driver' | 'cubeApi' | 'logger'>
   previewUpstreamResolver?: PreviewUpstreamResolver
   logger?: boolean | Record<string, unknown>
@@ -519,7 +520,7 @@ export async function createOssApp(opts: CreateOssAppOptions = {}) {
     openrouterApiKey: config.VELOS_OPENROUTER_API_KEY || rawEnv.OPENROUTER_API_KEY?.trim() || undefined,
     openaiCompatibleApiKey: rawEnv.OPENAI_COMPATIBLE_API_KEY?.trim() || undefined,
     openaiCompatibleBaseUrl: config.VELOS_OLLAMA_BASE_URL || rawEnv.OPENAI_COMPATIBLE_BASE_URL?.trim() || undefined,
-    openaiCompatibleModel: rawEnv.OPENAI_COMPATIBLE_MODEL?.trim() || undefined,
+    openaiCompatibleModel: config.VELOS_OLLAMA_MODEL || rawEnv.OPENAI_COMPATIBLE_MODEL?.trim() || undefined,
   }
   const velosModelProvider =
     opts.velosModelProvider ??
@@ -527,6 +528,8 @@ export async function createOssApp(opts: CreateOssAppOptions = {}) {
       store: velosCredentialsStore,
       cipher: velosCipher,
       envFallbacks,
+      defaultProviderId: config.VELOS_DEFAULT_PROVIDER_ID || undefined,
+      defaultModelId: config.VELOS_DEFAULT_MODEL_ID || undefined,
     })
   const velos = new VelosService({
     store: new PgVelosStore({ db }),
@@ -535,12 +538,11 @@ export async function createOssApp(opts: CreateOssAppOptions = {}) {
     aiBaseUrl: '',
     cipher: velosCipher,
     sandboxes,
-    opencode: new OpencodeClient({ port: config.VELOS_OPENCODE_PORT, logger: app.log }),
+    opencode: opts.velosOpencode ?? new OpencodeClient({ port: config.VELOS_OPENCODE_PORT, logger: app.log }),
     projects,
     audit,
     logger: app.log,
     template: config.VELOS_TEMPLATE_ID ?? effectiveDefaultTemplate,
-    defaultModelId: config.VELOS_DEFAULT_MODEL_ID,
     sandboxTimeoutSeconds: Math.min(config.VELOS_SANDBOX_TIMEOUT_SECONDS, config.MAX_SANDBOX_TIMEOUT_SECONDS),
     maxRunSeconds: config.VELOS_MAX_RUN_SECONDS,
     credentialLeaseSeconds: config.VELOS_CREDENTIAL_LEASE_SECONDS,

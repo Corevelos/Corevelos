@@ -71,6 +71,7 @@ export const VelosModelRefSchema = z
   .object({
     providerId: z.string().min(1).max(100),
     modelId: z.string().min(1).max(200),
+    credentialId: VelosCredentialIdSchema.nullable().optional(),
   })
   .strict()
 export type VelosModelRef = z.infer<typeof VelosModelRefSchema>
@@ -305,7 +306,7 @@ export const CreateVelosCredentialBodySchema = z
   .object({
     providerId: VelosByocProviderIdSchema,
     label: z.string().trim().min(1).max(100),
-    apiKey: z.string().min(1).max(4096),
+    apiKey: z.string().max(4096).default(''),
     baseUrl: z
       .string()
       .trim()
@@ -314,9 +315,26 @@ export const CreateVelosCredentialBodySchema = z
       .refine((value) => /^https?:\/\//i.test(value), 'baseUrl must use http:// or https://')
       .nullable()
       .optional(),
+    defaultModel: z.string().trim().min(1).max(200).nullable().optional(),
     projectId: ProjectIdSchema.optional(),
   })
   .strict()
+  .superRefine((value, ctx) => {
+    if (value.providerId !== 'openai-compatible' && value.apiKey.trim().length === 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['apiKey'],
+        message: 'API key is required for this provider.',
+      })
+    }
+    if (value.providerId === 'openai-compatible' && (!value.baseUrl || value.baseUrl.trim().length === 0)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['baseUrl'],
+        message: 'A base URL (e.g. http://127.0.0.1:11434/v1) is required for OpenAI-compatible providers.',
+      })
+    }
+  })
 export type CreateVelosCredentialBody = z.infer<typeof CreateVelosCredentialBodySchema>
 
 export const VelosCredentialInfoSchema = z.object({
@@ -324,6 +342,7 @@ export const VelosCredentialInfoSchema = z.object({
   providerId: z.string(),
   label: z.string(),
   baseUrl: z.string().nullable(),
+  defaultModel: z.string().nullable().optional(),
   projectId: ProjectIdSchema.nullable(),
   createdAt: IsoTimestampSchema,
   updatedAt: IsoTimestampSchema,

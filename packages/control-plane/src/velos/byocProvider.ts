@@ -3,21 +3,24 @@
  *
  * Powers OSS self-hosted Velos AI with zero managed AI gateway dependency:
  * resolves models from encrypted `velos_credentials` rows (and optional
- * operator env fallbacks like `ANTHROPIC_API_KEY` / `OPENAI_API_KEY`) and
- * configures OpenCode inside the sandbox to talk directly to the user's chosen
- * LLM provider (`anthropic`, `openai`, `google`, `openrouter`, or any
- * `openai-compatible` endpoint such as Ollama / vLLM / LiteLLM).
+ * operator env fallbacks like `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, or
+ * `VELOS_OLLAMA_BASE_URL`) and configures OpenCode inside the sandbox to talk
+ * directly to the user's chosen LLM provider.
  */
-import type { VelosByocProviderId, VelosProviderInfo } from '@corevelos/contract'
+import type { VelosByocProviderId, VelosModelInfo, VelosProviderInfo } from '@corevelos/contract'
 
-import type { VelosModelProvider, VelosResolvedRuntimeModel } from '../ports/velos.js'
+import type {
+  VelosDefaultModelSelection,
+  VelosModelProvider,
+  VelosResolvedRuntimeModel,
+} from '../ports/velos.js'
 import type { VelosCipher } from './crypto.js'
 import {
   credentialAadContext,
   type VelosCredentialRecord,
   type VelosCredentialsStore,
 } from './credentialsStore.js'
-import { VelosValidationError } from './service.js'
+import { VelosValidationError } from './errors.js'
 
 interface ByocModelPreset {
   id: string
@@ -31,14 +34,18 @@ interface ByocProviderPreset {
   name: string
   npmPackage: string
   defaultBaseUrl?: string
+  defaultProbeUrl?: string
   models: readonly ByocModelPreset[]
 }
+
+const KEYLESS_LOCAL_TOKEN = 'not-required'
 
 export const BYOC_PROVIDER_PRESETS: Readonly<Record<VelosByocProviderId, ByocProviderPreset>> = {
   anthropic: {
     providerId: 'anthropic',
     name: 'Anthropic',
     npmPackage: '@ai-sdk/anthropic',
+    defaultProbeUrl: 'https://api.anthropic.com',
     models: [
       { id: 'claude-sonnet-4-5', name: 'Claude Sonnet 4.5', contextTokens: 200_000, maxOutputTokens: 16_384 },
       { id: 'claude-opus-4-1', name: 'Claude Opus 4.1', contextTokens: 200_000, maxOutputTokens: 16_384 },
@@ -49,6 +56,7 @@ export const BYOC_PROVIDER_PRESETS: Readonly<Record<VelosByocProviderId, ByocPro
     providerId: 'openai',
     name: 'OpenAI',
     npmPackage: '@ai-sdk/openai',
+    defaultProbeUrl: 'https://api.openai.com',
     models: [
       { id: 'gpt-5', name: 'GPT-5', contextTokens: 256_000, maxOutputTokens: 16_384 },
       { id: 'gpt-4.1', name: 'GPT-4.1', contextTokens: 1_000_000, maxOutputTokens: 16_384 },
@@ -59,6 +67,7 @@ export const BYOC_PROVIDER_PRESETS: Readonly<Record<VelosByocProviderId, ByocPro
     providerId: 'google',
     name: 'Google Gemini',
     npmPackage: '@ai-sdk/google',
+    defaultProbeUrl: 'https://generativelanguage.googleapis.com',
     models: [
       { id: 'gemini-2.5-pro', name: 'Gemini 2.5 Pro', contextTokens: 1_000_000, maxOutputTokens: 16_384 },
       { id: 'gemini-2.5-flash', name: 'Gemini 2.5 Flash', contextTokens: 1_000_000, maxOutputTokens: 16_384 },
@@ -69,6 +78,7 @@ export const BYOC_PROVIDER_PRESETS: Readonly<Record<VelosByocProviderId, ByocPro
     name: 'OpenRouter',
     npmPackage: '@ai-sdk/openai-compatible',
     defaultBaseUrl: 'https://openrouter.ai/api/v1',
+    defaultProbeUrl: 'https://openrouter.ai',
     models: [
       { id: 'anthropic/claude-sonnet-4.5', name: 'Claude Sonnet 4.5 (OpenRouter)', contextTokens: 200_000, maxOutputTokens: 16_384 },
       { id: 'openai/gpt-4.1', name: 'GPT-4.1 (OpenRouter)', contextTokens: 1_000_000, maxOutputTokens: 16_384 },
@@ -80,7 +90,7 @@ export const BYOC_PROVIDER_PRESETS: Readonly<Record<VelosByocProviderId, ByocPro
     name: 'OpenAI-Compatible',
     npmPackage: '@ai-sdk/openai-compatible',
     models: [
-      { id: 'default', name: 'Custom Model', contextTokens: 128_000, maxOutputTokens: 8_192 },
+      { id: 'default', name: 'Default Model', contextTokens: 128_000, maxOutputTokens: 8_192 },
     ],
   },
 }
@@ -108,22 +118,40 @@ export function readByocEnvFallbacks(env: NodeJS.ProcessEnv = process.env): Byoc
   }
 }
 
+function modelsForCredential(preset: ByocProviderPreset, defaultModel: string | null): VelosModelInfo[] {
+  const trimmed = defaultModel?.trim() || null
+  if (preset.providerId === 'openai-compatible') {
+    return trimmed
+      ? [{ id: trimmed, name: trimmed }]
+      : preset.models.map((m) => ({ id: m.id, name: m.name }))
+  }
+  const base = preset.models.map((m) => ({ id: m.id, name: m.name }))
+  if (!trimmed || base.some((m) => m.id === trimmed)) return base
+  return [{ id: trimmed, name: trimmed }, ...base]
+}
+
 export class ByocVelosModelProvider implements VelosModelProvider {
   readonly configured = true
   private readonly store: VelosCredentialsStore
   private readonly cipher: VelosCipher
   private readonly envFallbacks: ByocEnvFallbacks
+  private readonly preferredProviderId?: string
+  private readonly preferredModelId?: string
   private readonly now: () => number
 
   constructor(options: {
     store: VelosCredentialsStore
     cipher: VelosCipher
     envFallbacks?: ByocEnvFallbacks
+    defaultProviderId?: string
+    defaultModelId?: string
     now?: () => number
   }) {
     this.store = options.store
     this.cipher = options.cipher
     this.envFallbacks = options.envFallbacks ?? {}
+    this.preferredProviderId = options.defaultProviderId?.trim() || undefined
+    this.preferredModelId = options.defaultModelId?.trim() || undefined
     this.now = options.now ?? (() => Date.now())
   }
 
@@ -140,9 +168,10 @@ export class ByocVelosModelProvider implements VelosModelProvider {
           ? { apiKey: this.envFallbacks.openrouterApiKey, baseUrl: BYOC_PROVIDER_PRESETS.openrouter.defaultBaseUrl }
           : null
       case 'openai-compatible':
-        return this.envFallbacks.openaiCompatibleApiKey && this.envFallbacks.openaiCompatibleBaseUrl
+        // Local inference servers (Ollama, vLLM, LM Studio) frequently require no API key.
+        return this.envFallbacks.openaiCompatibleBaseUrl
           ? {
-              apiKey: this.envFallbacks.openaiCompatibleApiKey,
+              apiKey: this.envFallbacks.openaiCompatibleApiKey || KEYLESS_LOCAL_TOKEN,
               baseUrl: this.envFallbacks.openaiCompatibleBaseUrl,
             }
           : null
@@ -163,7 +192,7 @@ export class ByocVelosModelProvider implements VelosModelProvider {
         name: `${preset.name} (${cred.label})`,
         credentialId: cred.id,
         baseUrl: cred.baseUrl ?? preset.defaultBaseUrl ?? null,
-        models: preset.models.map((m) => ({ id: m.id, name: m.name })),
+        models: modelsForCredential(preset, cred.defaultModel),
       })
     }
 
@@ -185,6 +214,46 @@ export class ByocVelosModelProvider implements VelosModelProvider {
     }
 
     return providers
+  }
+
+  async defaultSelection(subjectId: string): Promise<VelosDefaultModelSelection | null> {
+    const providers = await this.listProviders(subjectId)
+    if (providers.length === 0) return null
+
+    if (this.preferredProviderId) {
+      const matched = providers.find((p) => p.providerId === this.preferredProviderId)
+      if (matched && matched.models.length > 0) {
+        const model =
+          (this.preferredModelId && matched.models.find((m) => m.id === this.preferredModelId)) ||
+          matched.models[0]!
+        return {
+          providerId: matched.providerId,
+          modelId: model.id,
+          credentialId: matched.credentialId ?? null,
+        }
+      }
+    }
+
+    if (this.preferredModelId) {
+      for (const provider of providers) {
+        const model = provider.models.find((m) => m.id === this.preferredModelId)
+        if (model) {
+          return {
+            providerId: provider.providerId,
+            modelId: model.id,
+            credentialId: provider.credentialId ?? null,
+          }
+        }
+      }
+    }
+
+    const first = providers.find((p) => p.models.length > 0)
+    if (!first) return null
+    return {
+      providerId: first.providerId,
+      modelId: first.models[0]!.id,
+      credentialId: first.credentialId ?? null,
+    }
   }
 
   async resolveModel(
@@ -216,10 +285,11 @@ export class ByocVelosModelProvider implements VelosModelProvider {
     let baseUrl: string | undefined
 
     if (record) {
-      apiKey = this.cipher.open(
+      const decrypted = this.cipher.open(
         record.secret,
         credentialAadContext(record.subjectId, record.providerId, record.id),
       )
+      apiKey = decrypted.trim() || (providerId === 'openai-compatible' ? KEYLESS_LOCAL_TOKEN : '')
       baseUrl = record.baseUrl ?? preset.defaultBaseUrl
       await this.store.touch(record.id, this.now()).catch(() => {})
     } else {
@@ -236,11 +306,16 @@ export class ByocVelosModelProvider implements VelosModelProvider {
     if (providerId === 'openai-compatible' && !baseUrl) {
       throw new VelosValidationError('OpenAI-compatible credentials require a baseUrl.')
     }
+    if (providerId !== 'openai-compatible' && (!apiKey || apiKey.trim().length === 0)) {
+      throw new VelosValidationError(`No API key configured for ${preset.name}.`)
+    }
 
     const modelPreset = preset.models.find((m) => m.id === modelId)
+    const connectivityProbeUrl = baseUrl ?? preset.defaultProbeUrl ?? null
+    const runtimeProviderName = record ? `${preset.name} [${record.id}]` : `${preset.name} [env]`
     return {
       providerId: preset.providerId,
-      providerName: preset.name,
+      providerName: runtimeProviderName,
       modelId,
       upstreamModel: modelId,
       modelName: modelPreset?.name ?? modelId,
@@ -248,6 +323,7 @@ export class ByocVelosModelProvider implements VelosModelProvider {
       maxOutputTokens: modelPreset?.maxOutputTokens ?? 16_384,
       npmPackage: preset.npmPackage,
       ...(baseUrl ? { baseUrl } : {}),
+      connectivityProbeUrl,
       apiKey,
       usesManagedGateway: false,
       reasoningConfig: {},

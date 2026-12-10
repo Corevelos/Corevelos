@@ -16,13 +16,15 @@ In self-hosted Corevelos, Velos runs strictly in **Bring Your Own Credentials (B
 
 ### Option 1: Operator Console UI (Recommended)
 
-1. Open **Settings -> Velos AI Providers** in the Corevelos Console.
-2. Select a provider, enter a label and API key (plus Base URL for OpenAI-compatible endpoints), and click **Save key**.
+1. Open **Settings → Velos Agent LLM Credentials (BYOC)** in the Corevelos Console.
+2. Select a provider, enter a label and API key (optional for local keyless OpenAI-compatible servers such as Ollama/vLLM; Base URL is required for OpenAI-compatible endpoints), optionally enter a custom Model ID, and click **Save key**.
 3. Keys are encrypted at rest in PostgreSQL (`velos_credentials`) using **AES-256-GCM** bound via AAD to `(subjectId, providerId, credentialId)` with `VELOS_ENCRYPTION_KEY`. Plaintext secrets are never stored in Postgres and never returned by any API endpoint.
+
+> **Production persistence:** Set `VELOS_ENCRYPTION_KEY` explicitly (`openssl rand -base64 32`) or mount a persistent `COREVELOS_DATA_DIR` so saved BYOC credentials remain decryptable across container restarts.
 
 ### Option 2: Environment Fallbacks
 
-Optionally seed default provider keys in `.env`:
+Optionally seed default provider keys and preferred defaults in `.env`:
 
 ```env
 VELOS_ANTHROPIC_API_KEY=sk-ant-...
@@ -30,8 +32,14 @@ VELOS_OPENAI_API_KEY=sk-...
 VELOS_GOOGLE_API_KEY=...
 VELOS_OPENROUTER_API_KEY=...
 VELOS_OLLAMA_BASE_URL=http://host.docker.internal:11434/v1
+VELOS_OLLAMA_MODEL=qwen2.5-coder:14b
+# Optional preferred initial model for new conversations (defaults to first configured provider)
+VELOS_DEFAULT_PROVIDER_ID=anthropic
+VELOS_DEFAULT_MODEL_ID=claude-sonnet-4-5
 ```
+
+When using a local inference server (`localhost`, `127.0.0.1`, or `host.docker.internal`), set `VELOS_MCP_ALLOW_HOST=true` in development so the MicroVM sandbox can reach the host IP on your local machine.
 
 ## Runtime Template
 
-Point `VELOS_TEMPLATE_ID` to a MicroVM template that includes `opencode` (or fall back to your default `CUBE_TEMPLATE_ID`).
+Point `VELOS_TEMPLATE_ID` to a MicroVM template that includes `opencode` (or fall back to your default `CUBE_TEMPLATE_ID`). If the configured template does not have `opencode` installed, Velos reports a clear startup error guiding you to configure `VELOS_TEMPLATE_ID`.

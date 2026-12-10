@@ -48,12 +48,15 @@ export const OssEnvSchema = CoreEnvSchema.extend({
   NODE_EXTRA_CA_CERTS: z.string().trim().default(''),
   OTEL_EXPORTER_OTLP_ENDPOINT: z.string().trim().default(''),
   OTEL_EXPORTER_OTLP_HEADERS: z.string().trim().default(''),
-  // Optional env-seeded BYOC LLM keys for Velos AI Agent
+  // Optional env-seeded BYOC LLM keys & default selection for Velos AI Agent
+  VELOS_DEFAULT_PROVIDER_ID: z.string().trim().default(''),
+  VELOS_DEFAULT_MODEL_ID: z.string().trim().default(''),
   VELOS_ANTHROPIC_API_KEY: z.string().trim().default(''),
   VELOS_OPENAI_API_KEY: z.string().trim().default(''),
   VELOS_GOOGLE_API_KEY: z.string().trim().default(''),
   VELOS_OPENROUTER_API_KEY: z.string().trim().default(''),
   VELOS_OLLAMA_BASE_URL: z.string().trim().default(''),
+  VELOS_OLLAMA_MODEL: z.string().trim().default(''),
 })
 
 interface PersistedSecrets {
@@ -108,6 +111,8 @@ export function parseOssConfig(source: NodeJS.ProcessEnv = process.env) {
     'MCP_PUBLIC_URL',
     'CUBE_TEMPLATE_ID',
     'VELOS_TEMPLATE_ID',
+    'VELOS_DEFAULT_MODEL_ID',
+    'VELOS_DEFAULT_PROVIDER_ID',
   ]) {
     if (normalized[key] !== undefined && normalized[key]!.trim() === '') {
       delete normalized[key]

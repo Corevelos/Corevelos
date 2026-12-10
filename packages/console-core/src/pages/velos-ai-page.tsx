@@ -18,6 +18,8 @@ export const VelosSearchSchema = z.object({ c: z.string().min(1).max(80).optiona
 
 export function VelosAiPage({ c }: { c?: string }) {
   const navigate = useConsoleNavigate()
+  const navigateRef = useRef(navigate)
+  navigateRef.current = navigate
   const cache = useQueryClient()
   const scope = useConsoleSessionStore((state) => JSON.stringify([state.userId ?? '', state.organizationId ?? null]))
   const [controller] = useState(() => createWorkspaceEntryController(api))
@@ -37,24 +39,24 @@ export function VelosAiPage({ c }: { c?: string }) {
         cache.setQueryData(queryKeys.velos.conversation(next.conversation.id), next.conversation)
         if (c === undefined) {
           handoff.current = { scope, id: next.conversation.id }
-          void navigate({ search: previous => ({ ...previous, c: next.conversation.id }), replace: true }).catch(() => {
+          void navigateRef.current({ search: previous => ({ ...previous, c: next.conversation.id }), replace: true }).catch(() => {
             if (!signal.aborted) setEntry({ binding: next.binding, status: 'error', message: 'Could not update the conversation link. Please try again.' })
           })
         }
       }
       setEntry(next)
     })
-  }, [c, scope, retry, controller, cache, navigate])
+  }, [c, scope, retry, controller, cache])
 
   const select = useCallback((id: string | null): void => {
     if (id === (c ?? null)) return
     controller.cancel()
     handoff.current = null
     const generation = ++navigationGeneration.current
-    void navigate({ search: previous => ({ ...previous, c: id ?? undefined }), replace: true }).catch(() => {
+    void navigateRef.current({ search: previous => ({ ...previous, c: id ?? undefined }), replace: true }).catch(() => {
       if (generation === navigationGeneration.current) setEntry({ binding: { scope, conversationId: c ?? null }, status: 'error', message: 'Could not open the conversation link. Please try again.' })
     })
-  }, [c, scope, controller, navigate])
+  }, [c, scope, controller])
   const matches = entry.binding.scope === scope && entry.binding.conversationId === (c ?? null)
   const ready = entry.status === 'ready' && entry.binding.scope === scope && (c === undefined ? entry.binding.conversationId === null : entry.conversation.id === c)
   const entryState = { pending: !ready && (!matches || entry.status === 'loading'), error: matches && entry.status === 'error' ? entry.message : undefined, retry: () => { handoff.current = null; setRetry(value => value + 1) } }

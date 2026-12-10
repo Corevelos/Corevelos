@@ -2,11 +2,14 @@ import { useState } from 'react'
 import * as Menu from '@radix-ui/react-dropdown-menu'
 import { Check, ChevronDown, LoaderCircle } from 'lucide-react'
 import type { VelosConversation, VelosProviderInfo } from '@corevelos/contract'
+import { useConsoleFeatures } from '../../runtime/console-context'
+import { ConsoleLink } from '../../runtime/console-link'
+import { isVelosModelAvailable } from './workspace-model'
 
 export interface SelectedVelosModel {
   providerId: string
   modelId: string
-  credentialId?: string
+  credentialId?: string | null
 }
 
 export function modelDisplayName(
@@ -52,6 +55,7 @@ export function ModelPicker({
   /** Optional multi-provider callback for BYOC deployments. */
   onSelectModel?: (selection: SelectedVelosModel) => Promise<unknown>
 }) {
+  const features = useConsoleFeatures()
   const [open, setOpen] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -68,11 +72,11 @@ export function ModelPicker({
     })),
   )
 
-  const selectedProviderId = conversation.providerId ?? 'corevelos'
-  const selectedId =
-    multiProvider || conversation.providerId === 'corevelos' ? conversation.modelId : null
+  const selectedProviderId = conversation.providerId ?? ''
+  const selectionValid = loading || loadError || isVelosModelAvailable(conversation, providers)
+  const selectedId = selectionValid ? conversation.modelId : null
   const selectedKey =
-    selectedId === null
+    selectedId === null || selectedProviderId === ''
       ? ''
       : (flatItems.find(
           (item) =>
@@ -81,7 +85,7 @@ export function ModelPicker({
             (conversation.credentialId == null || item.credentialId === conversation.credentialId),
         )?.key ?? `${selectedProviderId}:default:${selectedId}`)
 
-  const label = modelDisplayName(selectedId, providers, conversation.providerId)
+  const label = modelDisplayName(selectedId, providers, selectionValid ? conversation.providerId : null)
 
   const choose = async (item: (typeof flatItems)[number]): Promise<void> => {
     if (busy || saving) return
@@ -92,10 +96,16 @@ export function ModelPicker({
     setError(null)
     try {
       if (onSelectModel) {
+        const nextCredentialId =
+          item.credentialId !== undefined
+            ? item.credentialId
+            : conversation.credentialId != null
+              ? null
+              : undefined
         await onSelectModel({
           providerId: item.providerId,
           modelId: item.modelId,
-          ...(item.credentialId ? { credentialId: item.credentialId } : {}),
+          ...(nextCredentialId !== undefined ? { credentialId: nextCredentialId } : {}),
         })
       } else {
         await onSelect(item.modelId)
@@ -158,9 +168,18 @@ export function ModelPicker({
               </Menu.Item>
             </div>
           ) : flatItems.length === 0 ? (
-            <p role="status" className="px-2.5 py-2 text-xs leading-relaxed text-text-muted">
-              No models are available for this workspace yet.
-            </p>
+            <div role="status" className="space-y-1.5 px-2.5 py-2 text-xs leading-relaxed text-text-muted">
+              <p>No models are available for this workspace yet.</p>
+              {features.velosByoc ? (
+                <ConsoleLink
+                  to="/settings"
+                  onClick={() => setOpen(false)}
+                  className="inline-block font-medium text-text-link hover:underline"
+                >
+                  Add an LLM API key in Settings →
+                </ConsoleLink>
+              ) : null}
+            </div>
           ) : (
             <Menu.RadioGroup value={selectedKey}>
               {providers.map((provider) => {

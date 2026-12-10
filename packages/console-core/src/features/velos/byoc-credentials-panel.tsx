@@ -52,12 +52,14 @@ export function VelosByocCredentialsPanel() {
   const [label, setLabel] = useState('')
   const [apiKey, setApiKey] = useState('')
   const [baseUrl, setBaseUrl] = useState('')
+  const [defaultModel, setDefaultModel] = useState('')
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [submitError, setSubmitError] = useState<string | null>(null)
 
   const labelRef = useRef<HTMLInputElement>(null)
   const apiKeyRef = useRef<HTMLInputElement>(null)
   const baseUrlRef = useRef<HTMLInputElement>(null)
+  const defaultModelRef = useRef<HTMLInputElement>(null)
 
   const requiresBaseUrl = providerId === 'openai-compatible'
 
@@ -70,6 +72,7 @@ export function VelosByocCredentialsPanel() {
       label: label.trim(),
       apiKey: apiKey.trim(),
       ...(baseUrl.trim() !== '' ? { baseUrl: baseUrl.trim() } : {}),
+      ...(defaultModel.trim() !== '' ? { defaultModel: defaultModel.trim() } : {}),
     }
     const parsed = CreateVelosCredentialBodySchema.safeParse(payload)
     const fieldErrors: Record<string, string> = {}
@@ -89,6 +92,7 @@ export function VelosByocCredentialsPanel() {
       if (fieldErrors.label) labelRef.current?.focus()
       else if (fieldErrors.apiKey) apiKeyRef.current?.focus()
       else if (fieldErrors.baseUrl) baseUrlRef.current?.focus()
+      else if (fieldErrors.defaultModel) defaultModelRef.current?.focus()
       return
     }
 
@@ -98,6 +102,7 @@ export function VelosByocCredentialsPanel() {
       setLabel('')
       setApiKey('')
       setBaseUrl('')
+      setDefaultModel('')
       toast.success(`Saved ${PROVIDER_LABELS[providerId]} credential "${created.label}"`)
     } catch (error) {
       const desc = describeError(error)
@@ -178,8 +183,12 @@ export function VelosByocCredentialsPanel() {
           </div>
 
           <Field
-            label="API Key"
-            hint="Stored encrypted; never displayed again after saving."
+            label={requiresBaseUrl ? 'API Key (optional for local servers)' : 'API Key'}
+            hint={
+              requiresBaseUrl
+                ? 'Optional for local Ollama or vLLM servers; stored encrypted if provided.'
+                : 'Stored encrypted; never displayed again after saving.'
+            }
             error={errors.apiKey || undefined}
           >
             {(control) => (
@@ -190,7 +199,7 @@ export function VelosByocCredentialsPanel() {
                 value={apiKey}
                 autoComplete="new-password"
                 spellCheck={false}
-                placeholder="sk-..."
+                placeholder={requiresBaseUrl ? 'Optional' : 'sk-...'}
                 aria-invalid={Boolean(errors.apiKey)}
                 onChange={(e) => {
                   setApiKey(e.target.value)
@@ -200,32 +209,60 @@ export function VelosByocCredentialsPanel() {
             )}
           </Field>
 
-          <Field
-            label={requiresBaseUrl ? 'Base URL' : 'Custom Base URL (optional)'}
-            hint={
-              requiresBaseUrl
-                ? 'Required for Ollama, vLLM, LiteLLM, or custom proxies (e.g. http://127.0.0.1:11434/v1).'
-                : 'Leave blank to use the provider’s official endpoint.'
-            }
-            error={errors.baseUrl || undefined}
-          >
-            {(control) => (
-              <Input
-                {...control}
-                ref={baseUrlRef}
-                type="url"
-                value={baseUrl}
-                autoComplete="off"
-                spellCheck={false}
-                placeholder={requiresBaseUrl ? 'http://127.0.0.1:11434/v1' : 'https://...'}
-                aria-invalid={Boolean(errors.baseUrl)}
-                onChange={(e) => {
-                  setBaseUrl(e.target.value)
-                  if (errors.baseUrl) setErrors((prev) => ({ ...prev, baseUrl: '' }))
-                }}
-              />
-            )}
-          </Field>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field
+              label={requiresBaseUrl ? 'Base URL' : 'Custom Base URL (optional)'}
+              hint={
+                requiresBaseUrl
+                  ? 'Required for Ollama, vLLM, LiteLLM, or proxies (e.g. http://host.docker.internal:11434/v1).'
+                  : 'Leave blank to use the provider’s official endpoint.'
+              }
+              error={errors.baseUrl || undefined}
+            >
+              {(control) => (
+                <Input
+                  {...control}
+                  ref={baseUrlRef}
+                  type="url"
+                  value={baseUrl}
+                  autoComplete="off"
+                  spellCheck={false}
+                  placeholder={requiresBaseUrl ? 'http://host.docker.internal:11434/v1' : 'https://...'}
+                  aria-invalid={Boolean(errors.baseUrl)}
+                  onChange={(e) => {
+                    setBaseUrl(e.target.value)
+                    if (errors.baseUrl) setErrors((prev) => ({ ...prev, baseUrl: '' }))
+                  }}
+                />
+              )}
+            </Field>
+
+            <Field
+              label={requiresBaseUrl ? 'Model ID' : 'Custom Model ID (optional)'}
+              hint={
+                requiresBaseUrl
+                  ? 'Model exposed by your endpoint (e.g. qwen2.5-coder:14b, llama3.2).'
+                  : 'Optional custom model ID added alongside the provider’s presets.'
+              }
+              error={errors.defaultModel || undefined}
+            >
+              {(control) => (
+                <Input
+                  {...control}
+                  ref={defaultModelRef}
+                  value={defaultModel}
+                  autoComplete="off"
+                  spellCheck={false}
+                  placeholder={requiresBaseUrl ? 'qwen2.5-coder:14b' : 'Optional model ID'}
+                  aria-invalid={Boolean(errors.defaultModel)}
+                  onChange={(e) => {
+                    setDefaultModel(e.target.value)
+                    if (errors.defaultModel) setErrors((prev) => ({ ...prev, defaultModel: '' }))
+                  }}
+                />
+              )}
+            </Field>
+          </div>
 
           {submitError ? (
             <Alert variant="danger" title="Could not save credential">
@@ -268,6 +305,7 @@ export function VelosByocCredentialsPanel() {
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-medium text-text-primary">{cred.label}</span>
                       <Badge variant="neutral">{cred.providerId}</Badge>
+                      {cred.defaultModel ? <Badge variant="neutral">{cred.defaultModel}</Badge> : null}
                     </div>
                     <p className="truncate text-text-muted">
                       {cred.baseUrl ? `${cred.baseUrl} · ` : ''}

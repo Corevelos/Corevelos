@@ -298,7 +298,7 @@ export function reconcileTurn(conversationId: string, snapshot: {
   if (last?.role !== 'assistant' || info?.parentID !== turn.messageId) return
   if (info?.error != null) {
     if (isVelosInterruption(info.error)) store.cancelTurn(conversationId)
-    else store.setError(conversationId, 'The agent could not complete this request. Check your workspace billing account and platform model availability.')
+    else store.setError(conversationId, 'The agent could not complete this request. Check your model configuration, provider credentials, and account access.')
     return
   }
   if (snapshot.runtime?.status === 'idle' && isVelosAssistantFinished(info, last.parts)) store.endTurn(conversationId, info.time?.completed)

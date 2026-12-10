@@ -404,7 +404,7 @@ export class PgVelosStore implements VelosStore {
   async finishRuntimeRenewal(claim: VelosConversationRecord, nextAt: number): Promise<boolean> {
     const result = await this.db.query(`UPDATE velos_conversations SET runtime_renew_at=$2
       WHERE id=$1 AND state='active' AND sandbox_id=$3 AND opencode_session_id=$4
-        AND mcp_key_id=$5 AND runtime_expires_at=$6 AND runtime_renew_at=$7`,
+        AND mcp_key_id IS NOT DISTINCT FROM $5 AND runtime_expires_at=$6 AND runtime_renew_at=$7`,
     [claim.id, nextAt, claim.sandboxId, claim.opencodeSessionId, claim.mcpKeyId, claim.runtimeExpiresAt, claim.runtimeRenewAt])
     return result.rowCount > 0
   }
@@ -413,7 +413,7 @@ export class PgVelosStore implements VelosStore {
     const result = await this.db.query(`UPDATE velos_conversations
       SET state='paused',startup_id=$2,runtime_renew_at=NULL,last_error=$3,updated_at=$4
       WHERE id=$1 AND state='active' AND sandbox_id=$5 AND opencode_session_id=$6
-        AND mcp_key_id=$7 AND runtime_expires_at=$8 AND runtime_renew_at=$9 RETURNING *`,
+        AND mcp_key_id IS NOT DISTINCT FROM $7 AND runtime_expires_at=$8 AND runtime_renew_at=$9 RETURNING *`,
     [claim.id, cleanupId, reason, at, claim.sandboxId, claim.opencodeSessionId, claim.mcpKeyId, claim.runtimeExpiresAt, claim.runtimeRenewAt])
     return result.rows[0] ? toRecord(result.rows[0]) : null
   }

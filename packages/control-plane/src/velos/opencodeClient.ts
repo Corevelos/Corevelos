@@ -189,15 +189,25 @@ export class OpencodeClient {
   }
 
   /** Read the running instance's config, not the conversation's desired model.
-   * A model PATCH changes metadata before the guest has reloaded its provider. */
-  async isConfiguredForModel(target: OpencodeTarget, ref: { providerId: string; modelId: string }): Promise<boolean> {
+   * A model/credential PATCH changes metadata before the guest has reloaded its provider. */
+  async isConfiguredForModel(
+    target: OpencodeTarget,
+    ref: { providerId: string; modelId: string },
+    expected?: { providerName?: string; baseUrl?: string },
+  ): Promise<boolean> {
     const config = await this.request<{
       model?: string
       agent?: { velos?: { model?: string } }
-      provider?: Record<string, { models?: Record<string, unknown> }>
+      provider?: Record<string, { name?: string; options?: { baseURL?: string }; models?: Record<string, unknown> }>
     }>(target, 'GET', '/config', undefined, Math.min(this.requestTimeoutMs, 4_000), 1024 * 1024)
     const model = `${ref.providerId}/${ref.modelId}`
-    return config.model === model && config.agent?.velos?.model === model && !!config.provider?.[ref.providerId]?.models?.[ref.modelId]
+    const provider = config.provider?.[ref.providerId]
+    if (config.model !== model || config.agent?.velos?.model !== model || !provider?.models?.[ref.modelId]) {
+      return false
+    }
+    if (expected?.providerName !== undefined && provider.name !== expected.providerName) return false
+    if (expected?.baseUrl !== undefined && (provider.options?.baseURL ?? '') !== expected.baseUrl) return false
+    return true
   }
 
   /** An expected MCP connection must be ready before a paid prompt is sent.

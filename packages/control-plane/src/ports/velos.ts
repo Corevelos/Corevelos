@@ -33,6 +33,13 @@ export interface VelosResolvedRuntimeModel {
   npmPackage?: string
   /** Direct upstream base URL for BYOC; when absent, Velos uses its runtime AI base URL. */
   baseUrl?: string
+  /**
+   * Optional HTTP(S) endpoint probed from inside the sandbox before dispatching a prompt.
+   * - Managed gateway models leave this undefined (Velos probes its configured `aiBaseUrl`).
+   * - Direct BYOC models supply their provider's API origin (or custom `baseUrl`).
+   * - Explicit `null` skips the pre-dispatch probe.
+   */
+  connectivityProbeUrl?: string | null
   /** Decrypted BYOC API key for direct provider calls (never persisted in plaintext or returned in DTOs). */
   apiKey?: string
   /** Whether runtime uses Corevelos's managed AI proxy token instead of a BYOC key. */
@@ -41,10 +48,22 @@ export interface VelosResolvedRuntimeModel {
   reasoningConfig?: Record<string, unknown>
 }
 
+export interface VelosDefaultModelSelection {
+  providerId: string
+  modelId: string
+  credentialId?: string | null
+}
+
 export interface VelosModelProvider {
   readonly configured: boolean
   /** Lists available providers & models for the caller's workspace (`GET /api/v1/velos/providers`). */
   listProviders(subjectId: string): Promise<VelosProviderInfo[]>
+  /**
+   * Optional default model selection for new conversations.
+   * Returns `null` when no provider is configured yet (allowing a draft conversation
+   * to be created so the UI can guide the user to add credentials).
+   */
+  defaultSelection?(subjectId: string): Promise<VelosDefaultModelSelection | null>
   /** Validates and resolves a provider/model (and optional BYOC credential) for a conversation turn. */
   resolveModel(
     providerId: string,

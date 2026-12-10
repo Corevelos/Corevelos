@@ -12,14 +12,16 @@
  * because they are ephemeral and shared across the composer, transcript and
  * status chip; server data stays in Query and the selection stays in the URL.
  */
-import { useEffect, useMemo, useRef } from 'react'
-import { ArrowUp, Square } from 'lucide-react'
+import { useEffect, useId, useMemo, useRef } from 'react'
+import { ArrowUp, KeyRound, Square } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { Alert } from '../../components/ui/alert'
 import { Button } from '../../components/ui/button'
 import { coreApi as api } from '../../lib/api/core-endpoints'
 import { cn } from '../../lib/utils'
+import { useConsoleFeatures } from '../../runtime/console-context'
+import { ConsoleLink } from '../../runtime/console-link'
 import {
   useRefreshMessages,
   useSendMessage,
@@ -29,7 +31,7 @@ import {
   useUpdateConversation,
 } from './api'
 import { ModelPicker } from './model-picker'
-import { agentConfigurationPatch } from './workspace-model'
+import { agentConfigurationPatch, isVelosModelAvailable } from './workspace-model'
 import { WorkspaceHeader } from './workspace-header'
 import { VirtualTranscript } from './virtual-transcript'
 import { useVelosEventStream } from './stream'
@@ -74,8 +76,6 @@ function ThinkingIndicator({ label }: { label: string }): React.ReactNode {
   )
 }
 
-// <!-- VELOS-CHAT-APPEND-2 -->
-
 function Composer({
   conversationId,
   disabled,
@@ -93,6 +93,7 @@ function Composer({
   onStop: () => void
   modelPicker: React.ReactNode
 }): React.ReactNode {
+  const inputId = useId()
   const draft = useVelosStore((s) => s.drafts[conversationId] ?? '')
   const setDraft = useVelosStore((s) => s.setDraft)
   const ref = useRef<HTMLTextAreaElement>(null)
@@ -114,7 +115,11 @@ function Composer({
   return (
     <div className="px-4 pb-4">
       <div className="mx-auto flex max-w-3xl flex-col gap-1.5 rounded-2xl border border-border-default bg-surface-control p-2 shadow-sm">
+        <label htmlFor={inputId} className="sr-only">
+          Message Velos Agent
+        </label>
         <textarea
+          id={inputId}
           ref={ref}
           rows={1}
           className="max-h-52 w-full resize-none bg-surface-control px-2 pt-1.5 text-sm text-text-primary placeholder:text-text-faint focus:outline-none"
@@ -123,6 +128,7 @@ function Composer({
           onChange={(e) => setDraft(conversationId, e.target.value)}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !e.shiftKey) {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return
               e.preventDefault()
               submit()
             }
@@ -168,6 +174,7 @@ function Composer({
  * existing, is what closes the blank window between the dots and the first words.
  */
 function ChatPanel({ conversationId }: { conversationId: string }): React.ReactNode {
+  const features = useConsoleFeatures()
   const conversationQuery = useVelosConversation(conversationId)
   const conversation = conversationQuery.data
   const active = conversation?.state === 'active'
@@ -211,8 +218,9 @@ function ChatPanel({ conversationId }: { conversationId: string }): React.ReactN
   }
   if (restoration.loading) return <ConversationRestoring />
 
-  const canSend =
-    !aheadOfLiveSnapshot && conversation.providerId === 'corevelos' && !!providers.data?.find(provider => provider.providerId === 'corevelos')?.models.some(model => model.id === conversation.modelId)
+  const availableProviders = providers.data ?? []
+  const hasAnyModel = availableProviders.some((provider) => provider.models.length > 0)
+  const canSend = !aheadOfLiveSnapshot && isVelosModelAvailable(conversation, providers.data)
   const showThinking = history.atLive && inFlight && !stopping && !presentation.liveResponseVisible && !mirrorAnswerVisible
   const stopped = turn && turn.requestId !== 0 ? turn.interrupted : latest.data?.turns?.some(summary => summary.isLatest && summary.outcome === 'stopped')
   const streaming = inFlight || conversation.state === 'starting' || (active && latest.isFetchedAfterMount && !latest.isError && ['busy', 'retry'].includes(latest.data?.runtime?.status ?? ''))
@@ -242,7 +250,13 @@ function ChatPanel({ conversationId }: { conversationId: string }): React.ReactN
     <div className="flex h-full min-h-0 flex-col">
       {latest.error ? <div role="alert" className="flex items-center justify-center gap-3 px-5 py-3 text-xs text-state-error"><p>Could not refresh the conversation.</p><Button variant="outline" size="xs" loading={latest.isFetching} onClick={() => void latest.refetch()}>Try again</Button></div> : null}
       <VirtualTranscript messages={presentation.rows} conversationId={conversationId} history={history.scroll} onReturnToLive={() => void latest.refetch()}>
-          {latest.data !== undefined && !restoration.checking && history.messages.length === 0 && pendingText === null && !streaming && conversation.state === 'draft' ? <WelcomeState canSend={canSend} onPick={text => useVelosStore.getState().setDraft(conversationId, text)} /> : null}
+          {latest.data !== undefined && !restoration.checking && history.messages.length === 0 && pendingText === null && !streaming && conversation.state === 'draft' ? (
+            <WelcomeState
+              canSend={canSend}
+              needsByocSetup={features.velosByoc && !providers.isPending && !providers.isError && !hasAnyModel}
+              onPick={text => useVelosStore.getState().setDraft(conversationId, text)}
+            />
+          ) : null}
           {showThinking ? (
             <ThinkingIndicator
               label={conversation.state === 'draft' || conversation.state === 'starting' || conversation.state === 'stopped' || conversation.state === 'error' ? 'Starting the agent…' : 'Thinking…'}
@@ -273,21 +287,25 @@ function ChatPanel({ conversationId }: { conversationId: string }): React.ReactN
         stopping={stopping}
         onSend={handleSend}
         onStop={handleInterrupt}
-        modelPicker={<ModelPicker conversation={conversation} providers={providers.data ?? []} loading={providers.isPending} loadError={providers.isError}
+        modelPicker={<ModelPicker conversation={conversation} providers={availableProviders} loading={providers.isPending} loadError={providers.isError}
           busy={streaming || restoration.checking || aheadOfLiveSnapshot} saving={update.isPending} onRetry={() => void providers.refetch()}
-          onSelect={modelId => update.mutateAsync(agentConfigurationPatch({ providerId: 'corevelos', modelId }, providers.data ?? []))} />}
+          onSelect={modelId => {
+            const fallbackProvider = availableProviders.find(provider => provider.models.some(model => model.id === modelId))
+            return update.mutateAsync(agentConfigurationPatch({ providerId: fallbackProvider?.providerId ?? conversation.providerId ?? 'corevelos', modelId, ...(fallbackProvider?.credentialId ? { credentialId: fallbackProvider.credentialId } : {}) }, availableProviders))
+          }}
+          onSelectModel={selection => update.mutateAsync(agentConfigurationPatch(selection, availableProviders))} />}
       />
     </div>
   )
 }
 
-// <!-- VELOS-CHAT-APPEND-3 -->
-
-function WelcomeState({
+export function WelcomeState({
   canSend,
+  needsByocSetup,
   onPick,
 }: {
   canSend: boolean
+  needsByocSetup: boolean
   onPick: (text: string) => void
 }): React.ReactNode {
   return (
@@ -297,10 +315,19 @@ function WelcomeState({
         <p className="max-w-md text-sm text-text-muted">
           {canSend
             ? 'The agent plans, writes, and runs code in its own machine. Describe a task.'
-            : 'Choose an available model beside the send button to get started.'}
+            : needsByocSetup
+              ? 'Add an Anthropic, OpenAI, Google Gemini, OpenRouter, or OpenAI-compatible API key in Settings to start using Velos Agent.'
+              : 'Choose an available model beside the send button to get started.'}
         </p>
       </div>
-      {canSend ? (
+      {needsByocSetup ? (
+        <Button asChild variant="secondary" size="sm">
+          <ConsoleLink to="/settings">
+            <KeyRound className="size-3.5" aria-hidden />
+            Configure LLM credentials
+          </ConsoleLink>
+        </Button>
+      ) : canSend ? (
         <div className="flex w-full max-w-md flex-col gap-2">
           {EXAMPLE_PROMPTS.map((prompt) => (
             <button
