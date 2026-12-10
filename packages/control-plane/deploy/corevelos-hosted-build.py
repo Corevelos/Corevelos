@@ -1,5 +1,11 @@
-"""Run a source build inside a disposable Cube MicroVM."""
+"""Run a source build inside a disposable Cube MicroVM.
 
+The module has no import-time side effects so its helpers can be unit tested;
+`main()` loads the build spec and runs the requested phase.
+"""
+
+import base64
+import ctypes
 import json
 import os
 from pathlib import Path
@@ -13,21 +19,155 @@ import time
 
 
 root = Path('/var/lib/corevelos-build')
-spec = json.loads((root / 'spec.json').read_text())
-deadline = time.monotonic() + spec['buildSeconds']
+spec = {}
+deadline = float('inf')
 socket = 'unix:///run/corevelos-build/buildkit.sock'
 buildctl = ['buildctl', '--addr', socket]
 temp_auth = Path('/dev/shm/corevelos-build-registry')
 temp_git_auth = Path('/dev/shm/corevelos-build-git')
+temp_build_env = Path('/dev/shm/corevelos-build-env')
 archive = root / 'image.tar'
 max_archive_bytes = 768 * 1024 * 1024
-log = root / 'build.log'
+log_path = root / 'build.log'
+max_log_bytes = 256 * 1024
 env = {
     'PATH': '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
     'HOME': str(root), 'DOCKER_CONFIG': str(root / 'docker-config'),
     'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_GLOBAL': '/dev/null', 'GIT_TERMINAL_PROMPT': '0',
-    'LANG': 'C.UTF-8',
+    'GIT_LFS_SKIP_SMUDGE': '1', 'LANG': 'C.UTF-8',
 }
+
+PR_SET_CHILD_SUBREAPER = 36
+max_build_env_entries = 128
+max_build_env_bytes = 96 * 1024
+min_redacted_length = 6
+redaction_marker = b'[redacted]'
+env_name_pattern = re.compile(r'[A-Za-z_][A-Za-z0-9_]{0,127}')
+package_name_pattern = r'[0-9A-Za-z][0-9A-Za-z._-]{0,63}'
+package_version_pattern = r'[0-9A-Za-z][0-9A-Za-z._+-]{0,63}'
+# Names that would override the builder's own toolchain, dynamic loader or
+# BuildKit/Docker/Git configuration inside build steps.
+reserved_env_names = frozenset({
+    'PATH', 'HOME', 'PWD', 'OLDPWD', 'SHELL', 'USER', 'LOGNAME', 'HOSTNAME', 'TERM', 'TMPDIR',
+    'IFS', 'ENV', 'BASH_ENV', 'CDPATH', 'PORT', 'DOCKER_CONFIG', 'DOCKER_HOST',
+    'SSL_CERT_FILE', 'SSL_CERT_DIR', 'PYTHONPATH', 'PYTHONHOME', 'PYTHONSTARTUP',
+})
+reserved_env_prefixes = ('GIT_', 'LD_', 'BUILDKIT_', 'BUILDCTL_', 'DOCKER_', 'COREVELOS_')
+
+
+class BuildLog:
+    """Bounded build log whose persisted copy never contains build secret values.
+
+    The raw tail stays in memory; the file only ever receives redacted bytes.
+    Leading bytes that may hold the remainder of a secret cut off by the tail
+    window are dropped, and trailing bytes that may be the start of a secret
+    still being streamed are held back until the next chunk or a final flush.
+    """
+
+    def __init__(self, path, limit=max_log_bytes):
+        self.path = path
+        self.limit = limit
+        self.raw = b''
+        self.truncated = False
+        self.patterns = []
+        self.margin = 0
+        self.matcher = None
+        self.last_flush = 0.0
+
+    def set_secrets(self, values):
+        self.patterns = redaction_patterns(values)
+        self.margin = max((len(item) for item in self.patterns), default=0)
+        self.matcher = secret_matcher(self.patterns)
+
+    def append(self, data):
+        self.raw += data
+        keep = self.limit + self.margin
+        if len(self.raw) > keep:
+            self.raw = self.raw[-keep:]
+            self.truncated = True
+
+    def rendered(self, final=True):
+        skip = self.margin if self.truncated else 0
+        hold = 0 if final else max(0, self.margin - 1)
+        text = redact(self.raw, self.matcher, skip=skip, hold=hold)
+        return text[-self.limit:]
+
+    def flush(self, final=True):
+        self.last_flush = time.monotonic()
+        staged = self.path.with_name(self.path.name + '.tmp')
+        staged.write_bytes(self.rendered(final))
+        staged.replace(self.path)
+
+    def maybe_flush(self, interval=1.0):
+        if time.monotonic() - self.last_flush >= interval:
+            self.flush(final=False)
+
+    def scrub(self, text):
+        return redact(text.encode(), self.matcher).decode(errors='replace')
+
+
+log = BuildLog(log_path)
+
+
+def redaction_patterns(values):
+    """Secret values (UTF-8) plus their base64 encodings, longest first."""
+    patterns = set()
+    for value in values:
+        raw = value.encode() if isinstance(value, str) else bytes(value)
+        if len(raw) < min_redacted_length:
+            continue
+        patterns.add(raw)
+        for encoded in (base64.b64encode(raw), base64.urlsafe_b64encode(raw)):
+            patterns.add(encoded)
+            stripped = encoded.rstrip(b'=')
+            if len(stripped) >= min_redacted_length:
+                patterns.add(stripped)
+    return sorted(patterns, key=lambda item: (-len(item), item))
+
+
+def secret_matcher(patterns):
+    """Zero-width matcher reporting the longest secret starting at every offset (overlaps included)."""
+    if not patterns:
+        return None
+    return re.compile(b'(?=(' + b'|'.join(re.escape(item) for item in patterns) + b'))')
+
+
+def secret_spans(data, matcher):
+    spans = []
+    for match in matcher.finditer(data):
+        start, stop = match.start(), match.end(1)
+        if spans and start <= spans[-1][1]:
+            spans[-1][1] = max(spans[-1][1], stop)
+        else:
+            spans.append([start, stop])
+    return spans
+
+
+def redact(data, matcher, skip=0, hold=0):
+    """Replace secret matches; drop `skip` leading bytes and `hold` trailing bytes conservatively."""
+    end = len(data) - hold
+    if end <= skip:
+        return b''
+    if matcher is None:
+        return data[skip:end]
+    out = []
+    position = skip
+    for start, stop in secret_spans(data, matcher):
+        if stop <= skip:
+            continue
+        if start >= end:
+            break
+        if start > position:
+            out.append(data[position:start])
+        if stop > end:
+            # A complete secret straddles the held-back tail: stop before it.
+            position = end
+            break
+        out.append(redaction_marker)
+        position = stop
+    if position < end:
+        out.append(data[position:end])
+    return b''.join(out)
 
 
 def status(phase, **details):
@@ -52,8 +192,181 @@ def stop(proc):
             proc.wait()
 
 
+def become_subreaper():
+    """Adopt orphaned descendants so daemonized build processes stay visible."""
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        return libc.prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) == 0
+    except (OSError, AttributeError):
+        return False
+
+
+def process_table(proc_root='/proc'):
+    """Map pid -> (ppid, state) for every visible process."""
+    table = {}
+    try:
+        entries = os.listdir(proc_root)
+    except OSError:
+        return table
+    for entry in entries:
+        if not entry.isdigit():
+            continue
+        try:
+            with open(os.path.join(proc_root, entry, 'stat'), 'rb') as handle:
+                stat = handle.read().decode(errors='replace')
+        except OSError:
+            continue
+        # The command name may contain spaces and parentheses: parse after the last ')'.
+        fields = stat[stat.rfind(')') + 2:].split()
+        if len(fields) >= 2 and fields[1].lstrip('-').isdigit():
+            table[int(entry)] = (int(fields[1]), fields[0])
+    return table
+
+
+def descendants(ancestor, table):
+    children = {}
+    for pid, (ppid, _) in table.items():
+        children.setdefault(ppid, []).append(pid)
+    found = []
+    pending = list(children.get(ancestor, []))
+    while pending:
+        pid = pending.pop()
+        if pid == ancestor or pid in found:
+            continue
+        found.append(pid)
+        pending.extend(children.get(pid, []))
+    return found
+
+
+def reap_children():
+    while True:
+        try:
+            pid, _ = os.waitpid(-1, os.WNOHANG)
+        except ChildProcessError:
+            return
+        if pid == 0:
+            return
+
+
+def kill_descendants(ancestor=None, timeout=10.0, proc_root='/proc'):
+    """SIGKILL every live descendant of `ancestor` until none remain. Returns True when clean."""
+    ancestor = os.getpid() if ancestor is None else ancestor
+    own = ancestor == os.getpid()
+    until = time.monotonic() + timeout
+    while True:
+        table = process_table(proc_root)
+        live = [pid for pid in descendants(ancestor, table) if table[pid][1] != 'Z']
+        if not live:
+            if own:
+                reap_children()
+            return True
+        for pid in live:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+        if own:
+            reap_children()
+        if time.monotonic() >= until:
+            return False
+        time.sleep(0.1)
+
+
+def load_build_env(directory=temp_build_env):
+    """Read and immediately delete build-time environment entries uploaded by the control plane."""
+    path = directory / 'env.json'
+    try:
+        if not path.is_file():
+            return [], [], []
+        with path.open('rb') as handle:
+            data = handle.read(max_build_env_bytes * 8 + 1)
+    finally:
+        shutil.rmtree(directory, ignore_errors=True)
+    if len(data) > max_build_env_bytes * 8:
+        raise RuntimeError('The build environment is too large.')
+    try:
+        entries = json.loads(data)
+    except ValueError:
+        raise RuntimeError('The build environment is invalid.') from None
+    return validate_build_env(entries)
+
+
+def validate_build_env(entries):
+    """Return (accepted [(name, value)], skipped names, secret values to redact).
+
+    Every accepted entry becomes a BuildKit secret, but only `secret`-kind values
+    are redacted from logs; plain variables (NODE_ENV=production) stay readable.
+    Entries without a kind are treated as secrets.
+    """
+    if not isinstance(entries, list) or len(entries) > max_build_env_entries:
+        raise RuntimeError(f'The build environment must contain at most {max_build_env_entries} variables.')
+    accepted, skipped, secrets, seen, size = [], [], [], set(), 0
+    for entry in entries:
+        name = entry.get('name') if isinstance(entry, dict) else None
+        value = entry.get('value') if isinstance(entry, dict) else None
+        kind = entry.get('kind', 'secret') if isinstance(entry, dict) else None
+        if not isinstance(name, str) or not isinstance(value, str) or not env_name_pattern.fullmatch(name) or '\0' in value \
+                or kind not in ('secret', 'variable'):
+            raise RuntimeError('The build environment contains an invalid variable.')
+        if name in seen:
+            continue
+        seen.add(name)
+        if name in reserved_env_names or name.startswith(reserved_env_prefixes):
+            skipped.append(name)
+            continue
+        size += len(name) + len(value.encode())
+        if size > max_build_env_bytes:
+            raise RuntimeError('The build environment exceeds 96 KiB.')
+        accepted.append((name, value))
+        if kind == 'secret':
+            secrets.append(value)
+    return accepted, skipped, secrets
+
+
+def secret_env_name(index):
+    return f'COREVELOS_BUILD_SECRET_{index}'
+
+
+def buildctl_secret_args(entries):
+    """`--secret` flags plus the private environment that carries their values (never argv)."""
+    args, values = [], {}
+    for index, (name, value) in enumerate(entries):
+        variable = secret_env_name(index)
+        args += ['--secret', f'id={name},env={variable}']
+        values[variable] = value
+    return args, values
+
+
+def validate_previous(packages):
+    accepted = []
+    if not isinstance(packages, list):
+        return accepted
+    for item in packages[:24]:
+        name = item.get('name') if isinstance(item, dict) else None
+        version = item.get('version') if isinstance(item, dict) else None
+        if isinstance(name, str) and isinstance(version, str) and \
+                re.fullmatch(package_name_pattern, name) and re.fullmatch(package_version_pattern, version):
+            accepted.append((name, version))
+    return accepted
+
+
+def railpack_prepare_command(context, plan, entries, previous, has_runtime_command):
+    command = ['railpack', 'prepare',
+               '--plan-out', str(plan / 'railpack-plan.json'),
+               '--info-out', str(plan / 'railpack-info.json')]
+    # Railpack parses `--env KEY=VALUE` during planning (before any user code runs in this VM)
+    # and records only secret names in railpack-plan.json; values reach BuildKit via `--secret`.
+    for name, value in entries:
+        command += ['--env', f'{name}={value}']
+    for name, version in previous:
+        command += ['--previous', f'{name}@{version}']
+    if not has_runtime_command:
+        command.append('--error-missing-start')
+    command.append(str(context))
+    return command
+
+
 def run(args, extra_env=None, *, check=True, exporting=False):
-    tail = log.read_bytes()[-16384:] if log.exists() else b''
     run_env = {**env, **extra_env} if extra_env else env
     with subprocess.Popen(args, env=run_env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT, start_new_session=True) as proc:
@@ -66,31 +379,52 @@ def run(args, extra_env=None, *, check=True, exporting=False):
                     if exporting and archive.exists() and archive.stat().st_size > max_archive_bytes:
                         raise RuntimeError('The image archive exceeds 768 MiB. Reduce image size before publishing.')
                     for key, _ in selector.select(0.5):
-                        data = os.read(key.fd, 8192)
+                        data = os.read(key.fd, 65536)
                         if data:
-                            tail = (tail + data)[-16384:]
-                            log.write_bytes(tail)
+                            log.append(data)
                         else:
                             selector.unregister(key.fileobj)
+                    log.maybe_flush()
             code = proc.wait(timeout=max(1, deadline - time.monotonic()))
             if check and code:
                 raise RuntimeError(f'{args[0]} failed. See the build log.')
             return code
         finally:
             stop(proc)
+            log.flush()
+
+
+def escaping_symlinks(checkout_root, limit=200_000):
+    """Relative paths of symlinks whose resolved target leaves `checkout_root`."""
+    base = os.path.realpath(checkout_root)
+    found = []
+    seen = 0
+    for directory, dirs, files in os.walk(base, followlinks=False):
+        for name in dirs + files:
+            seen += 1
+            if seen > limit:
+                raise RuntimeError('The repository has too many files to inspect.')
+            path = os.path.join(directory, name)
+            if not os.path.islink(path):
+                continue
+            target = os.path.realpath(path)
+            if target != base and not target.startswith(base + os.sep):
+                found.append(os.path.relpath(path, base))
+    return found
 
 
 def checkout(source):
     checkout_root = root / 'source'
     checkout_root.mkdir()
-    git = ['git', '-C', str(checkout_root), '-c', 'http.followRedirects=false', '-c', 'core.hooksPath=/dev/null']
+    git = ['git', '-C', str(checkout_root), '-c', 'http.followRedirects=false', '-c', 'core.hooksPath=/dev/null',
+           '-c', 'protocol.file.allow=never', '-c', 'submodule.recurse=false']
     askpass = root / 'askpass'
     git_env = {'GIT_ASKPASS': str(askpass), 'GIT_TERMINAL_PROMPT': '0'} if askpass.is_file() else None
     try:
         run([*git, 'init', '--quiet'])
         ref = source['ref']
         remote_ref = ref if re.fullmatch(r'[a-f0-9]{40}', ref) else 'refs/heads/' + ref
-        run([*git, 'fetch', '--quiet', '--depth=1', '--no-tags', '--',
+        run([*git, 'fetch', '--quiet', '--depth=1', '--no-tags', '--no-recurse-submodules', '--',
              'https://github.com/' + source['repository'] + '.git', remote_ref], extra_env=git_env)
         run([*git, 'checkout', '--quiet', '--detach', 'FETCH_HEAD'])
         sha = subprocess.check_output([*git, 'rev-parse', 'HEAD'], env=env, timeout=5, text=True).strip()
@@ -100,6 +434,9 @@ def checkout(source):
         shutil.rmtree(temp_git_auth, ignore_errors=True)
         askpass.unlink(missing_ok=True)
     shutil.rmtree(checkout_root / '.git')
+    escaping = escaping_symlinks(checkout_root)
+    if escaping:
+        raise RuntimeError(f'The repository contains a symlink that points outside the checkout: {escaping[0][:200]}')
     context = (checkout_root / source.get('directory', '')).resolve()
     if not context.is_relative_to(checkout_root) or not context.is_dir():
         raise RuntimeError('The requested source directory does not exist inside the checkout.')
@@ -120,17 +457,12 @@ def prepare_buildkit_root(buildkit_root):
 
 
 def note(message):
-    tail = log.read_bytes() if log.exists() else b''
-    log.write_bytes((tail + (message + '\n').encode())[-16384:])
+    log.append((message + '\n').encode())
+    log.flush()
 
 
-def prepare_railpack(context, plan):
-    command = ['railpack', 'prepare',
-               '--plan-out', str(plan / 'railpack-plan.json'),
-               '--info-out', str(plan / 'railpack-info.json')]
-    if not spec.get('hasRuntimeCommand'):
-        command.append('--error-missing-start')
-    command.append(str(context))
+def prepare_railpack(context, plan, entries, previous):
+    command = railpack_prepare_command(context, plan, entries, previous, spec.get('hasRuntimeCommand'))
     for wait in (1, 3, None):
         code = run(command, check=False)
         if code == 0:
@@ -147,8 +479,8 @@ def railpack_info(path):
     def matches(pattern, value):
         return isinstance(value, str) and re.fullmatch(pattern, value)
 
-    name = r'[0-9A-Za-z][0-9A-Za-z._-]{0,63}'
-    version = r'[0-9A-Za-z][0-9A-Za-z._+-]{0,63}'
+    name = package_name_pattern
+    version = package_version_pattern
     try:
         with path.open() as source:
             data = source.read(65_537)
@@ -229,7 +561,13 @@ def prepare_build_swap():
     return swap_image, loop_dev
 
 
-def build():
+def stop_build_processes():
+    """No build-step process may survive into the publish phase, which receives registry credentials."""
+    if not kill_descendants():
+        raise RuntimeError('Build processes did not exit. The image was not published.')
+
+
+def build(entries):
     status('checkout')
     source = spec['source']
     context, sha = checkout(source)
@@ -249,12 +587,13 @@ def build():
     else:
         plan = root / 'plan'
         plan.mkdir()
-        prepare_railpack(context, plan)
+        prepare_railpack(context, plan, entries, validate_previous(spec.get('previous')))
         info = railpack_info(plan / 'railpack-info.json')
         if info is not None:
             details['railpack'] = info
         frontend = ['--frontend', 'gateway.v0', '--local', 'dockerfile=' + str(plan),
                     '--opt', 'source=' + spec['frontend']]
+    secret_args, secret_env = buildctl_secret_args(entries)
 
     buildkit_root = root / 'buildkit'
     buildkit_image = prepare_buildkit_root(buildkit_root)
@@ -276,8 +615,9 @@ def build():
         else:
             raise RuntimeError('BuildKit did not become ready.')
         previous_kills = oom_kills()
-        code = run([*buildctl, 'build', '--progress=plain', '--local', 'context=' + str(context), *frontend,
-                    '--output', 'type=docker,name=corevelos-build:local,dest=' + str(archive)], check=False, exporting=True)
+        code = run([*buildctl, 'build', '--progress=plain', '--local', 'context=' + str(context), *frontend, *secret_args,
+                    '--output', 'type=docker,name=corevelos-build:local,dest=' + str(archive)],
+                   secret_env, check=False, exporting=True)
         if code:
             current_kills = oom_kills()
             if previous_kills is not None and current_kills is not None and current_kills > previous_kills:
@@ -286,6 +626,7 @@ def build():
     finally:
         if daemon is not None:
             stop(daemon)
+        kill_descendants()
         if swap:
             remove_build_swap(*swap, active=True)
         subprocess.run(['umount', str(buildkit_root)], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
@@ -294,6 +635,7 @@ def build():
         raise RuntimeError('The image archive exceeds 768 MiB. Reduce image size before publishing.')
     shutil.rmtree(root / 'source', ignore_errors=True)
     shutil.rmtree(root / 'plan', ignore_errors=True)
+    stop_build_processes()
     status('built', **details)
 
 
@@ -315,15 +657,39 @@ def publish():
     status('published', **details, digest=digest.read_text().strip())
 
 
-if __name__ == '__main__':
+def main(argv):
+    global spec, deadline
+    phase = argv[1] if len(argv) > 1 else ''
     try:
-        if sys.argv[1] == 'build':
-            build()
-        else:
+        if phase == 'build':
+            become_subreaper()
+            try:
+                entries, skipped, secret_values = load_build_env()
+            finally:
+                shutil.rmtree(temp_build_env, ignore_errors=True)
+            log.set_secrets(secret_values)
+            spec = json.loads((root / 'spec.json').read_text())
+            deadline = time.monotonic() + spec['buildSeconds']
+            if skipped:
+                note('Skipped build variables reserved for the builder: ' + ', '.join(sorted(skipped)[:32]))
+            if entries:
+                note(f'Using {len(entries)} environment variable(s) as build secrets.')
+            build(entries)
+        elif phase == 'publish':
+            spec = json.loads((root / 'spec.json').read_text())
             publish()
+        else:
+            raise ValueError('Usage: worker.py build|publish')
     except (OSError, ValueError, RuntimeError, TimeoutError, subprocess.SubprocessError) as error:
+        if phase == 'build':
+            kill_descendants()
         archive.unlink(missing_ok=True)
         shutil.rmtree(root / 'source', ignore_errors=True)
         shutil.rmtree(root / 'plan', ignore_errors=True)
-        status('failed', reason=str(error)[:512])
-        sys.exit(1)
+        status('failed', reason=log.scrub(str(error))[:512])
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv))

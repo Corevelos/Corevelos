@@ -8,6 +8,7 @@ Official open-source OCI definitions for Corevelos MicroVM templates, automatica
 | --- | --- | --- | --- | --- |
 | `codex-cli` | `ghcr.io/corevelos/templates/codex-cli:v1` | `corevelos-codex-cli` | `4G` | `49983` |
 | `desktop-cua` | `ghcr.io/corevelos/templates/desktop-cua:v1` | `corevelos-desktop-cua` | `8G` | `49983, 5900, 6080, 9222` |
+| `hosted-builder` | `ghcr.io/corevelos/templates/hosted-builder:v1` | `corevelos-hosted-builder` | `10G` | `49983` |
 | `rlvr-code` | `ghcr.io/corevelos/templates/rlvr-code:v1` | `corevelos-rlvr-code` | `2G` | `49983, 8080` |
 | `swe-bench` | `ghcr.io/corevelos/templates/swe-bench:v1` | `corevelos-swe-bench` | `6G` | `49983` |
 

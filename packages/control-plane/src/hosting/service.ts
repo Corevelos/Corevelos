@@ -12,11 +12,12 @@ import type { AuthActor } from '../ports/auth.js'
 import { WildcardEdgeDnsAdapter, type HostingDnsConnectAdapter, type HostingEdgeDnsAdapter } from '../ports/hosting.js'
 import { AppError, badRequest, conflict, forbidden, notFound } from '../errors.js'
 import type { HostingConfig } from './config.js'
-import { GitHubAppClient, readGitHubSourceFile } from './github.js'
+import { GitHubAppClient, listGitHubSourceDirectory, readGitHubSourceFile, type SourceDirectoryEntry } from './github.js'
 import { HostedReleaseStore, type ReleaseWork } from './releases.js'
 import { HostedRegistryCredentials } from './registry.js'
 import { HostedEnvironmentStore } from './environment.js'
 import { suggestSourcePort } from './sourcePort.js'
+import { detectSource } from './sourceDetect.js'
 import { catalogApp, hostedCatalog, catalogReleaseSpec, catalogEnvironment, type CatalogApp } from './catalog.js'
 import type { CubeSandboxService } from '../services/cubeSandbox.js'
 
@@ -1056,16 +1057,36 @@ export class HostingService {
   async suggestGitHubPort(actor: ProjectActor, { projectId, source, command }: HostedPortSuggestionRequest) {
     const { repository, ref, installationId } = source
     await this.projects.getAccessible(actor, projectId)
-    if (installationId === undefined) {
-      const signal = AbortSignal.timeout(8_000)
-      return suggestSourcePort(source, path => readGitHubSourceFile(repository, path, ref, { signal }), command)
-    }
-    const github = this.github
-    if (!github) throw conflict('GitHub App integration is unavailable.')
-    await this.getWorkspaceInstallation(this.subjectOf(actor), installationId)
-    const { token } = await github.createInstallationToken(installationId, [repository.split('/')[1]!], { contents: 'read' })
+    let readFile: (path: string) => Promise<string | undefined>
+    let listDirectory: (path: string) => Promise<SourceDirectoryEntry[] | undefined>
     const signal = AbortSignal.timeout(8_000)
-    return suggestSourcePort(source, path => github.readSourceFile(repository, path, ref, token, signal), command)
+    if (installationId === undefined) {
+      readFile = path => readGitHubSourceFile(repository, path, ref, { signal })
+      listDirectory = path => listGitHubSourceDirectory(repository, path, ref, { signal })
+    } else {
+      const github = this.github
+      if (!github) throw conflict('GitHub App integration is unavailable.')
+      await this.getWorkspaceInstallation(this.subjectOf(actor), installationId)
+      const { token } = await github.createInstallationToken(installationId, [repository.split('/')[1]!], { contents: 'read' })
+      readFile = path => github.readSourceFile(repository, path, ref, token, signal)
+      listDirectory = path => github.listSourceDirectory(repository, path, ref, token, signal)
+    }
+    // Port inference and detection read overlapping manifests; fetch each file once.
+    const cache = new Map<string, Promise<string | undefined>>()
+    const read = (path: string) => {
+      let pending = cache.get(path)
+      if (!pending) {
+        pending = readFile(path)
+        cache.set(path, pending)
+      }
+      return pending
+    }
+    const [suggestion, detection] = await Promise.all([
+      suggestSourcePort(source, read, command),
+      // Detection is a convenience: it must never fail or delay the port answer's error semantics.
+      detectSource(source, read, listDirectory).catch(() => undefined),
+    ])
+    return detection ? { ...suggestion, detection } : suggestion
   }
 
   async saveServiceSource(

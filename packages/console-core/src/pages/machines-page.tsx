@@ -337,6 +337,7 @@ function ProjectResources({ search }: { search: MachinesPageSearch }) {
         imageAvailable={Boolean(caps.imageReleasesAvailable)}
         githubAvailable={Boolean(caps.githubReleasesAvailable)}
         githubAppAvailable={Boolean(caps.githubAppAvailable)}
+        environmentAvailable={Boolean(caps.environmentAvailable)}
         releaseTargetPortsAvailable={caps.releaseTargetPortsAvailable}
         buildRegistry={caps.buildRegistry}
         buildRegistryManaged={Boolean(caps.buildRegistryManaged)}

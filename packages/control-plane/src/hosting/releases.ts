@@ -462,12 +462,26 @@ export class HostedReleaseStore {
     [release.id, release.lease_token])).rowCount === 1
   }
 
+  /**
+   * Railpack package versions resolved by the service's most recent release
+   * that went live, so a rebuild keeps runtimes stable across Railpack default
+   * bumps (`railpack prepare --previous name@version`).
+   */
+  async previousRailpackPackages(serviceId: string, excludeReleaseId: string): Promise<Array<{ name: string, version: string }>> {
+    const { rows: [row] } = await this.db.query<{ railpack_info: HostedRailpackInfo | null }>(`
+      SELECT railpack_info FROM hosted_releases WHERE service_id=$1 AND id<>$2
+        AND status IN ('active','retired') AND activated_at IS NOT NULL
+        AND railpack_info IS NOT NULL AND built_image->>'builder'='railpack'
+      ORDER BY activated_at DESC,created_at DESC LIMIT 1`, [serviceId, excludeReleaseId])
+    return (row?.railpack_info?.packages ?? []).slice(0, 24).map(({ name, version }) => ({ name, version }))
+  }
+
   async recordBuild(release: ReleaseWork, phase: NonNullable<ReleaseRow['build_phase']>, log: string, image?: HostedBuiltImage,
     railpack?: HostedRailpackInfo) {
     const update = async (tx: Queryable) => (await tx.query(`UPDATE hosted_releases SET build_phase=$3,build_log=$4,
       built_image=COALESCE($5::jsonb,built_image),railpack_info=COALESCE($6::jsonb,railpack_info),updated_at=now()
       WHERE id=$1 AND lease_token=$2 AND status='deploying' AND lease_until>now()`,
-    [release.id, release.lease_token, phase, log.replaceAll('\0', '').slice(-16_384), image ?? null, railpack ?? null])).rowCount === 1
+    [release.id, release.lease_token, phase, log.replaceAll('\0', '').slice(-65_536), image ?? null, railpack ?? null])).rowCount === 1
     const ok = image ? await this.db.withTransaction(async tx => {
       const repository = image.image.split('@')[0]!
       await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 6731))', [repository])

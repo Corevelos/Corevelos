@@ -50,9 +50,30 @@ export const HostedPortSuggestionRequestSchema = z.strictObject({
   source: HostedGitHubSourceSchema,
   command: ReleaseCommandSchema.optional(),
 })
+/**
+ * What a repository looks like before it is built, read from real files only
+ * (directory listing plus small manifests). Every field is optional evidence:
+ * absence means "not detected", never a guess.
+ */
+export const HostedSourceDetectionSchema = z.object({
+  builder: z.enum(['dockerfile', 'railpack']).describe('Builder the auto mode will choose for this source.'),
+  railpackConfig: z.boolean().describe('Whether a railpack.json is present in the build directory.'),
+  language: z.string().max(40).optional(),
+  framework: z.object({ id: z.string().max(40), name: z.string().max(60) }).optional(),
+  packageManager: z.string().max(20).optional(),
+  buildCommand: z.string().max(512).optional(),
+  startCommand: z.string().max(512).optional(),
+  envFile: z.string().max(64).optional().describe('Example environment file the suggested keys were read from.'),
+  envKeys: z.array(z.string().max(128)).max(50).describe('Variable names declared in the example environment file.'),
+  workspaces: z.array(z.string().max(255)).max(24).describe('Candidate app directories in a monorepo.'),
+})
+export type HostedSourceDetection = z.output<typeof HostedSourceDetectionSchema>
 export const HostedPortSuggestionSchema = z.discriminatedUnion('kind', [
-  z.object({ kind: z.enum(['command', 'expose', 'environment']), port: HostingPortSchema }),
-  z.object({ kind: z.literal('unknown'), port: z.null() }),
+  z.object({
+    kind: z.enum(['command', 'expose', 'environment']), port: HostingPortSchema,
+    detection: HostedSourceDetectionSchema.optional(),
+  }),
+  z.object({ kind: z.literal('unknown'), port: z.null(), detection: HostedSourceDetectionSchema.optional() }),
 ])
 export type HostedPortSuggestionRequest = z.output<typeof HostedPortSuggestionRequestSchema>
 export type HostedPortSuggestion = z.output<typeof HostedPortSuggestionSchema>
@@ -233,7 +254,7 @@ export const HostedBuiltImageSchema = z.strictObject({
 export type HostedBuiltImage = z.infer<typeof HostedBuiltImageSchema>
 export const HostedBuildPhaseSchema = z.enum(['checkout', 'build', 'publish', 'complete', 'failed'])
 export const HostedBuildLogsSchema = z.object({
-  phase: HostedBuildPhaseSchema.nullable(), output: z.string().max(16_384),
+  phase: HostedBuildPhaseSchema.nullable(), output: z.string().max(65_536),
 })
 const toolVersion = z.string().regex(/^[0-9A-Za-z][0-9A-Za-z._+-]{0,63}$/)
 const toolName = z.string().regex(/^[0-9A-Za-z][0-9A-Za-z._-]{0,63}$/)

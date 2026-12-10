@@ -1,0 +1,249 @@
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { test } from 'node:test'
+
+// Exercises the builder worker's pure helpers through python3 without running a build.
+const WORKER = fileURLToPath(new URL('../../../packages/control-plane/deploy/corevelos-hosted-build.py', import.meta.url))
+
+const PRELUDE = `
+import importlib.util, json, os, sys
+spec = importlib.util.spec_from_file_location('worker', ${JSON.stringify(WORKER)})
+worker = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(worker)
+def emit(value):
+    print(json.dumps(value))
+`
+
+function python(body: string, timeoutMs = 30_000): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    const child = spawn('python3', ['-c', `${PRELUDE}\n${body}`], { stdio: ['ignore', 'pipe', 'pipe'] })
+    let stdout = ''
+    let stderr = ''
+    const timer = setTimeout(() => { child.kill('SIGKILL'); reject(new Error('python helper timed out')) }, timeoutMs)
+    child.stdout.on('data', chunk => { stdout += chunk })
+    child.stderr.on('data', chunk => { stderr += chunk })
+    child.on('close', code => {
+      clearTimeout(timer)
+      if (code !== 0) return reject(new Error(`python exited ${code}: ${stderr}`))
+      try {
+        resolve(JSON.parse(stdout.trim().split('\n').at(-1)!))
+      } catch (error) {
+        reject(new Error(`invalid python output: ${stdout} ${stderr} ${String(error)}`))
+      }
+    })
+  })
+}
+
+test('worker imports without side effects', async () => {
+  const result = await python(`emit({'spec': worker.spec, 'log_exists': worker.log.raw == b''})`)
+  assert.deepEqual(result, { spec: {}, log_exists: true })
+})
+
+test('build log redacts secrets, their base64 forms, and secrets split across chunks or the tail window', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'corevelos-worker-'))
+  try {
+    const result = await python(`
+import base64
+from pathlib import Path
+secret = 'sk_live_51HxAbCdEfGh'
+other = 'p@ss:word/with+chars'
+log = worker.BuildLog(Path(${JSON.stringify(dir)}) / 'build.log', limit=200)
+log.set_secrets([secret, other, 'abcde'])
+log.append(b'step 1 token=' + secret.encode() + b' b64=' + base64.b64encode(other.encode()) + b' short=abcde\\n')
+# A secret streamed across two chunks must never be persisted partially.
+log.append(b'next=' + secret[:7].encode())
+log.flush(final=False)
+partial = (Path(${JSON.stringify(dir)}) / 'build.log').read_bytes()
+log.append(secret[7:].encode() + b' done\\n')
+log.flush()
+full = (Path(${JSON.stringify(dir)}) / 'build.log').read_bytes()
+# Overflow the tail window so the window starts in the middle of a secret.
+tail = worker.BuildLog(Path(${JSON.stringify(dir)}) / 'tail.log', limit=64)
+tail.set_secrets([secret])
+tail.append(b'x' * 40 + secret.encode() + b'y' * 50)
+cut = tail.rendered()
+emit({
+  'partial': partial.decode(), 'full': full.decode(), 'cut': cut.decode(),
+  'scrub': log.scrub('failed with ' + other),
+  'b64_patterns': base64.b64encode(secret.encode()) in log.patterns,
+})
+`) as Record<string, string | boolean>
+    const leaked = (text: string) => ['sk_live', 'AbCdEfGh', 'p@ss:word', Buffer.from('p@ss:word/with+chars').toString('base64')]
+      .some(fragment => text.includes(fragment))
+    assert.equal(leaked(result.partial as string), false, `partial log leaked: ${result.partial}`)
+    assert.equal(leaked(result.full as string), false, `full log leaked: ${result.full}`)
+    assert.match(result.full as string, /token=\[redacted\] b64=\[redacted\] short=abcde/)
+    assert.match(result.full as string, /next=\[redacted\] done/)
+    assert.equal(leaked(result.cut as string), false, `tail window leaked: ${result.cut}`)
+    assert.ok((result.cut as string).length <= 64)
+    assert.equal(result.scrub, 'failed with [redacted]')
+    assert.equal(result.b64_patterns, true)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('build log redaction merges overlapping secrets', async () => {
+  const result = await python(`
+m = worker.secret_matcher(worker.redaction_patterns(['abcdef1', 'def1ghijk']))
+emit(worker.redact(b'xxabcdef1ghijkyy', m).decode())
+`)
+  assert.equal(result, 'xx[redacted]yy')
+})
+
+test('build environment validation skips reserved names and rejects invalid input', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'corevelos-worker-env-'))
+  try {
+    const result = await python(`
+from pathlib import Path
+d = Path(${JSON.stringify(dir)}) / 'env'
+d.mkdir()
+entries = [{'name': n, 'kind': 'variable', 'value': 'v-' + n} for n in ['NEXT_PUBLIC_API', 'PATH', 'GIT_DIR', 'LD_PRELOAD', 'BUILDKIT_HOST', 'RAILPACK_NODE_VERSION', 'HOME']]
+entries.append({'name': 'DATABASE_URL', 'kind': 'secret', 'value': 'postgres://u:hunter22@db/app'})
+entries.append({'name': 'LEGACY_TOKEN', 'value': 'no-kind-means-secret'})
+(d / 'env.json').write_text(json.dumps(entries))
+accepted, skipped, secret_values = worker.load_build_env(d)
+errors = []
+for bad in ([{'name': '1BAD', 'value': 'x'}], [{'name': 'A', 'kind': 'public', 'value': 'x'}], [{'name': 'A', 'value': 'x\\u0000'}], [{'name': 'A'}], 'nope',
+            [{'name': f'N{i}', 'value': 'x'} for i in range(129)], [{'name': 'BIG', 'value': 'x' * (97 * 1024)}]):
+    try:
+        worker.validate_build_env(bad)
+        errors.append(False)
+    except RuntimeError:
+        errors.append(True)
+emit({'accepted': accepted, 'skipped': skipped, 'secrets': secret_values, 'deleted': not d.exists(), 'errors': errors})
+`) as { accepted: [string, string][], skipped: string[], secrets: string[], deleted: boolean, errors: boolean[] }
+    assert.deepEqual(result.accepted.map(([name]) => name), ['NEXT_PUBLIC_API', 'RAILPACK_NODE_VERSION', 'DATABASE_URL', 'LEGACY_TOKEN'])
+    // Every entry is a build secret, but only secret-kind values are redacted from logs.
+    assert.deepEqual(result.secrets, ['postgres://u:hunter22@db/app', 'no-kind-means-secret'])
+    assert.deepEqual(result.skipped.sort(), ['BUILDKIT_HOST', 'GIT_DIR', 'HOME', 'LD_PRELOAD', 'PATH'])
+    assert.equal(result.deleted, true)
+    assert.deepEqual(result.errors, [true, true, true, true, true, true, true])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('railpack prepare passes --env KEY=VALUE before user code and buildctl carries secret values only in env', async () => {
+  const result = await python(`
+from pathlib import Path
+entries = [('NEXT_PUBLIC_API', 'https://api.example.test'), ('DATABASE_URL', 'postgres://user:hunter22@db/app')]
+previous = worker.validate_previous([{'name': 'node', 'version': '22.11.0'}, {'name': 'python', 'version': '3.13.1'},
+  {'name': '-rf', 'version': '1'}, {'name': 'go', 'version': '1.2 3'}, 'junk', {'name': 'bun'}])
+cmd = worker.railpack_prepare_command(Path('/src'), Path('/plan'), entries, previous, False)
+cmd_with_start = worker.railpack_prepare_command(Path('/src'), Path('/plan'), [], [], True)
+args, env = worker.buildctl_secret_args(entries)
+emit({'cmd': cmd, 'cmd_with_start': cmd_with_start, 'args': args, 'env': env, 'previous': previous,
+      'not_list': worker.validate_previous(None)})
+`) as { cmd: string[], cmd_with_start: string[], args: string[], env: Record<string, string>, previous: string[][], not_list: unknown[] }
+  assert.deepEqual(result.cmd, ['railpack', 'prepare', '--plan-out', '/plan/railpack-plan.json', '--info-out', '/plan/railpack-info.json',
+    '--env', 'NEXT_PUBLIC_API=https://api.example.test', '--env', 'DATABASE_URL=postgres://user:hunter22@db/app',
+    '--previous', 'node@22.11.0', '--previous', 'python@3.13.1',
+    '--error-missing-start', '/src'])
+  assert.ok(!result.cmd_with_start.includes('--error-missing-start'))
+  assert.deepEqual(result.args, ['--secret', 'id=NEXT_PUBLIC_API,env=COREVELOS_BUILD_SECRET_0',
+    '--secret', 'id=DATABASE_URL,env=COREVELOS_BUILD_SECRET_1'])
+  assert.deepEqual(result.env, { COREVELOS_BUILD_SECRET_0: 'https://api.example.test', COREVELOS_BUILD_SECRET_1: 'postgres://user:hunter22@db/app' })
+  assert.ok(!result.args.some(arg => arg.includes('hunter22')))
+  assert.deepEqual(result.previous, [['node', '22.11.0'], ['python', '3.13.1']])
+  assert.deepEqual(result.not_list, [])
+})
+
+test('checkout symlink guard rejects links that resolve outside the checkout', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'corevelos-worker-links-'))
+  try {
+    const result = await python(`
+import os
+from pathlib import Path
+base = Path(${JSON.stringify(dir)})
+repo = base / 'repo'
+(repo / 'src' / 'nested').mkdir(parents=True)
+(repo / 'src' / 'app.js').write_text('x')
+os.symlink('app.js', repo / 'src' / 'alias.js')
+os.symlink('../src', repo / 'src' / 'nested' / 'up')
+os.symlink('missing-inside', repo / 'dangling')
+clean = worker.escaping_symlinks(repo)
+os.symlink('/etc/passwd', repo / 'src' / 'passwd')
+os.symlink('../../inside-root', repo / 'src' / 'nested' / 'inside')
+os.symlink('../../../outside', repo / 'src' / 'nested' / 'escape')
+os.symlink('/', repo / 'rootdir')
+dirty = sorted(worker.escaping_symlinks(repo))
+emit({'clean': clean, 'dirty': dirty})
+`) as { clean: string[], dirty: string[] }
+    assert.deepEqual(result.clean, [])
+    assert.deepEqual(result.dirty, ['rootdir', 'src/nested/escape', 'src/passwd'])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('worker kills every descendant, including daemonized processes adopted as subreaper', async () => {
+  const result = await python(`
+import subprocess, time
+subreaper = worker.become_subreaper()
+# A process group plus a double-forked, setsid daemon that escapes its parent.
+subprocess.Popen(['sh', '-c', 'sleep 300 & sleep 300 & wait'], start_new_session=True)
+subprocess.run(['sh', '-c', '(setsid sleep 301 &) ; exit 0'])
+time.sleep(0.5)
+table = worker.process_table()
+before = [pid for pid in worker.descendants(os.getpid(), table) if table[pid][1] != 'Z']
+clean = worker.kill_descendants(timeout=5)
+table = worker.process_table()
+after = [pid for pid in worker.descendants(os.getpid(), table) if table[pid][1] != 'Z']
+alive = [pid for pid in before if os.path.exists(f'/proc/{pid}') and worker.process_table().get(pid, (0, 'Z'))[1] != 'Z']
+emit({'subreaper': subreaper, 'before': len(before), 'clean': clean, 'after': after, 'alive': alive})
+`)
+  const value = result as { subreaper: boolean, before: number, clean: boolean, after: number[], alive: number[] }
+  assert.equal(value.subreaper, true)
+  // sh + two sleeps + the adopted setsid daemon.
+  assert.ok(value.before >= 4, `expected adopted daemon among descendants, saw ${value.before}`)
+  assert.equal(value.clean, true)
+  assert.deepEqual(value.after, [])
+  assert.deepEqual(value.alive, [])
+})
+
+test('descendant discovery parses command names containing spaces and parentheses', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'corevelos-worker-proc-'))
+  try {
+    const result = await python(`
+from pathlib import Path
+base = Path(${JSON.stringify(dir)})
+for pid, ppid, comm in [(10, 1, 'init'), (20, 10, 'a b) (c'), (30, 20, 'child'), (40, 1, 'other'), (50, 30, 'z')]:
+    (base / str(pid)).mkdir()
+    (base / str(pid) / 'stat').write_text(f'{pid} ({comm}) S {ppid} 1 1 0 -1')
+(base / 'self').mkdir()
+table = worker.process_table(str(base))
+emit(sorted(worker.descendants(10, table)))
+`)
+    assert.deepEqual(result, [20, 30, 50])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('plain build variables stay readable in the log while secret values are redacted', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'corevelos-worker-kinds-'))
+  try {
+    const result = await python(`
+from pathlib import Path
+accepted, skipped, secrets = worker.validate_build_env([
+  {'name': 'NODE_ENV', 'kind': 'variable', 'value': 'production'},
+  {'name': 'FEATURE', 'kind': 'variable', 'value': 'true'},
+  {'name': 'API_TOKEN', 'kind': 'secret', 'value': 'tok_9f8e7d6c5b'},
+  {'name': 'PIN', 'kind': 'secret', 'value': '12345'},
+])
+log = worker.BuildLog(Path(${JSON.stringify(dir)}) / 'build.log')
+log.set_secrets(secrets)
+log.append(b'NODE_ENV=production FEATURE=true token=tok_9f8e7d6c5b pin=12345\\n')
+log.flush()
+emit((Path(${JSON.stringify(dir)}) / 'build.log').read_text())
+`)
+    assert.equal(result, 'NODE_ENV=production FEATURE=true token=[redacted] pin=12345\n')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

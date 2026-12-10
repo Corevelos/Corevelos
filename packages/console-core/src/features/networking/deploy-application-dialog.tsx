@@ -2,81 +2,89 @@ import {
   CreateHostedReleaseSchema,
   CreateHostedServiceSchema,
   HostedAppPortSchema,
+  HostedEnvironmentSchema,
   HostedPortSuggestionRequestSchema,
   HostedReleaseSchema,
   type CreateHostedService,
   type HostedService,
+  type HostedSourceDetection,
 } from '@corevelos/contract'
-import { ConsoleLink } from '../../runtime/console-link'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import {
   ArrowLeft,
   Box,
   Check,
+  ChevronRight,
+  CircleDashed,
   ExternalLink,
+  FolderTree,
   GitBranch,
   Globe,
+  Hammer,
+  HeartPulse,
   Layers,
-  Lock,
   LockKeyhole,
-  RefreshCw,
+  Lock,
+  Rocket,
+  SlidersHorizontal,
   Waypoints,
   Workflow,
 } from 'lucide-react'
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useId, useMemo, useRef, useState } from 'react'
 import type { z } from 'zod'
+
 import { PageBody, PageHeader, PageShell } from '../../components/layout/page'
 import { Alert } from '../../components/ui/alert'
 import { Badge } from '../../components/ui/badge'
 import { Button } from '../../components/ui/button'
 import { Field } from '../../components/ui/field'
 import { Input } from '../../components/ui/input'
+import { Kbd } from '../../components/ui/kbd'
+import { Skeleton } from '../../components/ui/skeleton'
+import { Switch } from '../../components/ui/switch'
+import { ConsoleLink } from '../../runtime/console-link'
 import { apiRequest, apiRequestVoid } from '../../lib/api/client'
 import { describeError } from '../../lib/api/errors'
 import { SERVICE_ACCESS } from '../../lib/hosting'
 import { cn } from '../../lib/utils'
+import { ChoiceCard, FormSection, SegmentedControl, SettingRow } from '../sandboxes/create-vm/form-primitives'
 import {
   createHostedService,
   hostingKeys,
   hostingPath,
   startGitHubConnect,
   useGitHubBranches,
-  useGitHubInstallations,
   useGitHubPortSuggestion,
-  useGitHubRepositories,
 } from './api'
+import { DeployCodePanel, type DeploySnippetInput } from './deploy/deploy-code-panel'
+import { EnvironmentEditor, envDraftError, type EnvDraft } from './deploy/env-editor'
+import { GitHubMark } from './deploy/github-mark'
+import { formatStartCommand, parseStartCommand } from './deploy/shell-command'
+import { SourcePicker, type SourceKind, type SourcePick } from './deploy/source-picker'
 import { networkSelectClass } from './service-dialogs'
 
-const sources = [
-  { kind: 'github', label: 'GitHub', description: 'Build & deploy from a repo', icon: GitBranch },
-  { kind: 'image', label: 'Docker image', description: 'Run a registry image digest', icon: Box },
-  { kind: 'template', label: 'Machine template', description: 'Boot a saved image template', icon: Layers },
-] as const
+const ACCESS_ICONS = { https: Globe, private: LockKeyhole, tcp: Waypoints, worker: Workflow } as const
 
-const accessModes: readonly {
-  mode: HostedService['mode']
-  icon: typeof Globe
-}[] = [
-  { mode: 'https', icon: Globe },
-  { mode: 'private', icon: LockKeyhole },
-  { mode: 'tcp', icon: Waypoints },
-  { mode: 'worker', icon: Workflow },
-]
+const BUILDER_OPTIONS = [
+  { value: 'auto', label: 'Auto' },
+  { value: 'railpack', label: 'Railpack' },
+  { value: 'dockerfile', label: 'Dockerfile' },
+] as const
 
 function imageRegistry(image: string) {
   const first = image.trim().split('/')[0]!
   return image.includes('/') && /[.:]/.test(first) ? first.toLowerCase() : 'docker.io'
 }
 
-function defaultServiceName(repoFullName: string) {
-  const raw = repoFullName.split('/').pop() ?? ''
-  const cleaned = raw
+/** A DNS-safe default app name from a repository, image or template reference. */
+export function defaultServiceName(reference: string) {
+  const raw = reference.split('@')[0]!.split(':')[0]!.split('/').pop() ?? ''
+  return raw
     .toLowerCase()
     .replace(/[^a-z0-9-]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 32)
     .replace(/-+$/g, '')
-  return cleaned || ''
 }
 
 type Request = z.output<typeof CreateHostedReleaseSchema>
@@ -85,7 +93,7 @@ export interface DeployApplicationInitialPreset {
   id: string
   title?: string
   description?: string
-  defaultSource?: (typeof sources)[number]['kind']
+  defaultSource?: SourceKind
   mode?: HostedService['mode']
   port?: string
   readinessPath?: string
@@ -100,26 +108,204 @@ export interface DeployApplicationViewProps {
   imageAvailable: boolean
   githubAvailable: boolean
   githubAppAvailable?: boolean
+  environmentAvailable?: boolean
   releaseTargetPortsAvailable?: boolean
   buildRegistry?: string
   buildRegistryManaged?: boolean
   publicTcpAvailable?: boolean
   initialPreset?: DeployApplicationInitialPreset
+  /** Skip Import and open Configure for this source (deep links, onboarding, tests). */
+  initialSource?: SourcePick
   backLabel?: string
   onClose: (created?: HostedService) => void
   onDeployed: (service: HostedService) => void
 }
 
+function initialPick(service: HostedService | undefined): SourcePick | undefined {
+  const source = service?.sourceConfig
+  if (!source) return undefined
+  return { kind: 'github', repository: source.repository, branch: source.branch, installationId: source.installationId }
+}
+
 /**
- * Dedicated full-page workflow for deploying a new application or publishing a new release.
+ * Deploy an app: Import (choose a repository, image or template) → Configure
+ * (one page with detected defaults and plain-language choices) → Deploy.
+ * Every choice still maps 1:1 onto the hosted service, environment and release
+ * APIs, so nothing here is UI-only state.
  */
-export function DeployApplicationView({
+export function DeployApplicationView(props: DeployApplicationViewProps) {
+  const { service, initialPreset, backLabel, onClose, projectName } = props
+  const [pick, setPick] = useState<SourcePick | undefined>(() => props.initialSource ?? initialPick(service))
+  const [connectError, setConnectError] = useState('')
+  const connectGitHub = useMutation({
+    mutationFn: () => startGitHubConnect({ projectId: props.projectId, ...(service ? { serviceId: service.id } : {}) }),
+    onSuccess: ({ url }) => {
+      if (url) window.location.assign(url)
+      else setConnectError('GitHub App integration is unavailable on this deployment.')
+    },
+  })
+
+  if (!pick) {
+    const title = service ? `Deploy ${service.name}` : initialPreset?.title ?? 'Deploy an app'
+    return (
+      <PageShell>
+        <PageHeader className="py-3.5">
+          <div className="min-w-0">
+            <BackButton label={backLabel ?? (service ? service.name : 'Machines')} onClick={() => onClose()} />
+            <div className="flex flex-wrap items-center gap-2">
+              <h1>{title}</h1>
+              {projectName ? <Badge variant="outline">{projectName}</Badge> : null}
+            </div>
+            <p className="mt-0.5 text-xs text-text-muted">
+              {(!service && initialPreset?.description) ||
+                'Import a repository and we’ll detect how to build it, or run a container image or machine template.'}
+            </p>
+          </div>
+        </PageHeader>
+        <PageBody contentClassName="max-w-3xl">
+          <ImportSteps current="import" />
+          <SourcePicker
+            githubAppAvailable={Boolean(props.githubAppAvailable)}
+            githubAvailable={props.githubAvailable}
+            imageAvailable={props.imageAvailable}
+            defaultSource={initialPreset?.defaultSource}
+            connecting={connectGitHub.isPending}
+            onConnectGitHub={() => connectGitHub.mutate()}
+            onPick={setPick}
+          />
+          {connectError || connectGitHub.error ? (
+            <Alert variant="danger" role="alert">
+              {connectError || describeError(connectGitHub.error).title}
+            </Alert>
+          ) : null}
+          {!service && !initialPreset ? (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border-default bg-surface-base px-5 py-4">
+              <div className="min-w-0">
+                <p className="text-sm font-medium text-text-primary">Don’t have a repository ready?</p>
+                <p className="mt-0.5 text-xs text-text-muted">
+                  Start with a pre-configured app from the catalog and launch in one click.
+                </p>
+              </div>
+              <Button asChild size="sm" variant="secondary">
+                <ConsoleLink to="/templates" search={{ type: 'apps' }}>
+                  Browse app templates
+                  <ChevronRight className="size-3.5" aria-hidden />
+                </ConsoleLink>
+              </Button>
+            </div>
+          ) : null}
+        </PageBody>
+      </PageShell>
+    )
+  }
+
+  return (
+    <ConfigureDeployment
+      key={JSON.stringify(pick)}
+      {...props}
+      pick={pick}
+      onChangeSource={() => setPick(undefined)}
+    />
+  )
+}
+
+function BackButton({ label, onClick, disabled }: { label: string; onClick: () => void; disabled?: boolean }) {
+  return (
+    <button
+      type="button"
+      disabled={disabled}
+      onClick={onClick}
+      className="mb-1 inline-flex cursor-pointer items-center gap-1.5 text-xs text-text-muted transition-colors hover:text-text-primary disabled:opacity-50"
+    >
+      <ArrowLeft className="size-3.5" aria-hidden />
+      <span>{label}</span>
+    </button>
+  )
+}
+
+/** Import → Configure → Deploy breadcrumb, so first-time users always know where they are. */
+function ImportSteps({ current }: { current: 'import' | 'configure' }) {
+  const steps = [
+    { id: 'import', label: 'Import' },
+    { id: 'configure', label: 'Configure' },
+    { id: 'deploy', label: 'Deploy' },
+  ] as const
+  const index = steps.findIndex((step) => step.id === current)
+  return (
+    <ol aria-label="Deploy steps" className="flex items-center gap-2 text-xs">
+      {steps.map((step, position) => (
+        <li key={step.id} className="flex items-center gap-2">
+          <span
+            aria-current={position === index ? 'step' : undefined}
+            className={cn(
+              'inline-flex items-center gap-1.5 font-medium',
+              position === index ? 'text-text-primary' : position < index ? 'text-text-secondary' : 'text-text-faint',
+            )}
+          >
+            <span
+              aria-hidden
+              className={cn(
+                'flex size-4.5 items-center justify-center rounded-full text-[0.625rem] tabular-nums ring-1 ring-inset',
+                position < index
+                  ? 'bg-primary text-text-on-brand ring-primary'
+                  : position === index
+                    ? 'bg-surface-raised text-text-primary ring-border-strong'
+                    : 'text-text-faint ring-border-default',
+              )}
+            >
+              {position < index ? <Check className="size-2.5 stroke-[3]" /> : position + 1}
+            </span>
+            {step.label}
+          </span>
+          {position < steps.length - 1 ? <ChevronRight className="size-3 text-text-faint" aria-hidden /> : null}
+        </li>
+      ))}
+    </ol>
+  )
+}
+
+function DetectionChips({ detection, checking, builder }: { detection?: HostedSourceDetection; checking: boolean; builder: string }) {
+  if (checking && !detection) {
+    return (
+      <div className="flex items-center gap-2" role="status" aria-label="Inspecting repository">
+        <Skeleton className="h-6 w-24 rounded-md" />
+        <Skeleton className="h-6 w-20 rounded-md" />
+        <Skeleton className="h-6 w-28 rounded-md" />
+      </div>
+    )
+  }
+  const chips: { label: string; strong?: boolean }[] = []
+  if (detection?.framework) chips.push({ label: detection.framework.name, strong: true })
+  if (detection?.language && detection.language !== detection.framework?.name) chips.push({ label: detection.language })
+  if (detection?.packageManager) chips.push({ label: detection.packageManager })
+  chips.push({ label: builder === 'dockerfile' ? 'Builds from Dockerfile' : 'Builds with Railpack' })
+  if (detection?.railpackConfig) chips.push({ label: 'railpack.json' })
+  return (
+    <ul aria-label="Detected stack" className="flex flex-wrap items-center gap-1.5">
+      {chips.map((chip) => (
+        <li
+          key={chip.label}
+          className={cn(
+            'inline-flex min-h-6 items-center rounded-md px-2 text-xs ring-1 ring-inset',
+            chip.strong
+              ? 'bg-brand-500/12 font-medium text-tone-brand ring-brand-500/30'
+              : 'bg-surface-hover text-text-secondary ring-border-subtle',
+          )}
+        >
+          {chip.label}
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+function ConfigureDeployment({
   projectId,
   projectName,
   service,
-  imageAvailable,
-  githubAvailable,
+  imageAvailable: _imageAvailable,
   githubAppAvailable,
+  environmentAvailable = true,
   releaseTargetPortsAvailable,
   buildRegistry,
   buildRegistryManaged,
@@ -128,168 +314,164 @@ export function DeployApplicationView({
   backLabel,
   onClose,
   onDeployed,
-}: DeployApplicationViewProps) {
+  pick,
+  onChangeSource,
+}: DeployApplicationViewProps & { pick: SourcePick; onChangeSource: () => void }) {
   const formId = useId()
+  const ids = { name: useId(), access: useId(), env: useId(), build: useId() }
+  const formRef = useRef<HTMLFormElement>(null)
   const client = useQueryClient()
   const created = useRef<HostedService | undefined>(service)
-  const pendingCredentials = useRef<{ registry: string; username: string; password: string } | undefined>(undefined)
+  const envSaved = useRef(false)
   const request = useRef<{ fingerprint: string; id: string } | undefined>(undefined)
-  const initialSource = service?.sourceConfig
-  const [kind, setKind] = useState<(typeof sources)[number]['kind']>(() => {
-    const preferred = initialPreset?.defaultSource
-    if (preferred === 'github' && githubAvailable) return 'github'
-    if (preferred === 'image' && imageAvailable) return 'image'
-    if (preferred === 'template') return 'template'
-    return githubAvailable ? 'github' : imageAvailable ? 'image' : 'template'
-  })
-  const [name, setName] = useState('')
+  const saved = service?.sourceConfig
+  const kind = pick.kind
+  const reference = pick.kind === 'github' ? pick.repository : pick.kind === 'image' ? pick.image : pick.templateId
+
+  const [name, setName] = useState(() => (service ? service.name : defaultServiceName(reference)))
   const [mode, setMode] = useState<HostedService['mode']>(service?.mode ?? initialPreset?.mode ?? 'https')
   const [portMode, setPortMode] = useState<'auto' | 'manual'>(
-    initialSource?.targetPort === 'auto' || (!service && initialPreset?.port === undefined) ? 'auto' : 'manual',
+    saved?.targetPort === 'auto' || (!service && initialPreset?.port === undefined) ? 'auto' : 'manual',
   )
   const [manualPort, setManualPort] = useState<{ source: string; value: string }>()
-  const [source, setSource] = useState(initialSource?.repository ?? '')
-  const [ref, setRef] = useState(initialSource?.branch ?? 'main')
-  const [directory, setDirectory] = useState(initialSource?.directory ?? '')
-  const [builder, setBuilder] = useState(initialSource?.builder ?? 'auto')
-  const [dockerfile, setDockerfile] = useState(initialSource?.dockerfile ?? '')
-  const [command, setCommand] = useState(initialSource?.command ? JSON.stringify(initialSource.command) : '')
-  const [readiness, setReadiness] = useState(initialSource?.readinessPath ?? initialPreset?.readinessPath ?? '/')
+  const [ref, setRef] = useState(pick.kind === 'github' ? pick.branch : 'main')
+  const [pinCommit, setPinCommit] = useState(false)
+  const [directory, setDirectory] = useState(saved?.directory ?? '')
+  const [builder, setBuilder] = useState<'auto' | 'dockerfile' | 'railpack'>(saved?.builder ?? 'auto')
+  const [dockerfile, setDockerfile] = useState(saved?.dockerfile ?? '')
+  const [startCommand, setStartCommand] = useState(() => formatStartCommand(saved?.command ?? undefined))
+  const [installCommand, setInstallCommand] = useState('')
+  const [buildCommand, setBuildCommand] = useState('')
+  const [readiness, setReadiness] = useState(saved?.readinessPath ?? initialPreset?.readinessPath ?? '/')
+  const [autoDeploy, setAutoDeploy] = useState(saved?.autoDeploy ?? true)
+  const [prPreviews, setPrPreviews] = useState(saved?.prPreviews ?? initialPreset?.prPreviews ?? false)
+  const [envDrafts, setEnvDrafts] = useState<EnvDraft[]>([])
   const [registryUser, setRegistryUser] = useState('')
   const [registryPassword, setRegistryPassword] = useState('')
-  const [manualGitHub, setManualGitHub] = useState(false)
-  const [repoSearch, setRepoSearch] = useState('')
-  const [selectedInstallation, setSelectedInstallation] = useState<number | undefined>(initialSource?.installationId)
-  const [autoDeploy, setAutoDeploy] = useState(initialSource?.autoDeploy ?? true)
-  const [prPreviews, setPrPreviews] = useState(initialSource?.prPreviews ?? initialPreset?.prPreviews ?? false)
-  const [customSha, setCustomSha] = useState(false)
+  // Templates have no default process, so their required start command must be visible.
+  const [advancedOpen, setAdvancedOpen] = useState(kind === 'template')
   const [error, setError] = useState('')
 
-  const useGitHubApp = kind === 'github' && Boolean(githubAppAvailable) && !manualGitHub
-  const installations = useGitHubInstallations(useGitHubApp)
-  const activeInstallation = selectedInstallation ?? installations.data?.[0]?.installationId
-  const repositories = useGitHubRepositories(useGitHubApp ? activeInstallation : undefined, repoSearch)
-  const branches = useGitHubBranches(useGitHubApp ? activeInstallation : undefined, source)
-  const installationId = useGitHubApp ? activeInstallation : undefined
+  const installationId = pick.kind === 'github' ? pick.installationId : undefined
+  const connected = kind === 'github' && installationId !== undefined && Boolean(githubAppAvailable)
+  const branches = useGitHubBranches(connected ? installationId : undefined, reference)
   const githubSource = useMemo(
-    () => ({
-      kind: 'github' as const,
-      installationId,
-      repository: source.trim().replace(/^https:\/\/github\.com\//i, '').replace(/\/$/, '').replace(/\.git$/i, ''),
-      ref: ref.trim(),
-      directory: directory.trim() || undefined,
-      builder,
-      dockerfile: builder === 'railpack' ? undefined : dockerfile.trim() || undefined,
-    }),
-    [installationId, source, ref, directory, builder, dockerfile],
+    () =>
+      pick.kind === 'github'
+        ? {
+            kind: 'github' as const,
+            installationId,
+            repository: pick.repository,
+            ref: ref.trim(),
+            directory: directory.trim().replace(/^\/+|\/+$/g, '') || undefined,
+            builder,
+            dockerfile: builder === 'railpack' ? undefined : dockerfile.trim() || undefined,
+          }
+        : undefined,
+    [pick, installationId, ref, directory, builder, dockerfile],
   )
+  const parsedCommand = parseStartCommand(startCommand)
+  const argv = parsedCommand.ok ? parsedCommand.argv : undefined
+
   const canAutoPort = Boolean(releaseTargetPortsAvailable) && kind === 'github' && mode === 'https'
   const autoPort = canAutoPort && portMode === 'auto'
-  const canSuggestPort = kind === 'github' && mode !== 'worker' && (!useGitHubApp || Boolean(installationId))
   const portRequest = useMemo(() => {
-    if (!canSuggestPort) return undefined
-    try {
-      const parsed = HostedPortSuggestionRequestSchema.safeParse({
-        projectId,
-        source: githubSource,
-        command: command.trim() ? JSON.parse(command) : undefined,
-      })
-      if (parsed.success) return parsed.data
-    } catch {
-      /* Invalid command JSON is surfaced clearly on form submit. */
-    }
-    return undefined
-  }, [canSuggestPort, projectId, githubSource, command])
+    if (!githubSource || !githubSource.ref) return undefined
+    const command = parseStartCommand(startCommand)
+    const parsed = HostedPortSuggestionRequestSchema.safeParse({
+      projectId, source: githubSource, command: command.ok ? command.argv : undefined,
+    })
+    return parsed.success ? parsed.data : undefined
+  }, [projectId, githubSource, startCommand])
   const { suggestion, checking, unavailable } = useGitHubPortSuggestion(portRequest)
+  const detection = suggestion?.detection
   const suggestedPort = HostedAppPortSchema.safeParse(suggestion?.port).data
-  const portSource = kind === 'github' ? JSON.stringify(githubSource) : kind
-  const savedPort = typeof initialSource?.targetPort === 'number' ? initialSource.targetPort : service?.port
+  const effectiveBuilder = builder === 'auto' ? detection?.builder ?? 'railpack' : builder
+  const portSource = githubSource ? JSON.stringify(githubSource) : kind
+  const savedPort = typeof saved?.targetPort === 'number' ? saved.targetPort : service?.port
   const port =
     manualPort?.source === portSource
       ? manualPort.value
-      : savedPort?.toString() ??
-        initialPreset?.port ??
-        (kind === 'github' ? suggestedPort?.toString() ?? '' : '3000')
-  const portHint = autoPort
-    ? 'Corevelos detects the listening port automatically after the app starts.'
-    : kind !== 'github'
-      ? 'Enter the port your application binds to on 0.0.0.0.'
-      : checking
-        ? 'Inspecting the repository for a listening port…'
-        : unavailable
-          ? 'Could not inspect the repository automatically. Verify the branch or enter the port manually.'
-          : suggestedPort != null
-            ? suggestion?.kind === 'environment'
-              ? `Detected port ${suggestedPort} from runtime configuration.`
-              : suggestion?.kind === 'expose'
-                ? `Detected port ${suggestedPort} from Dockerfile EXPOSE.`
-                : `Suggested port ${suggestedPort} from startup config.`
-            : 'Enter the port your application listens on at startup.'
+      : savedPort?.toString() ?? initialPreset?.port ?? (kind === 'github' ? suggestedPort?.toString() ?? '' : '3000')
 
-  useEffect(() => {
-    if (!selectedInstallation && installations.data?.[0]) {
-      setSelectedInstallation(installations.data[0].installationId)
-    }
-  }, [installations.data, selectedInstallation])
-
-  const connectGitHub = useMutation({
-    mutationFn: () => startGitHubConnect({ projectId, ...(service ? { serviceId: service.id } : {}) }),
-    onSuccess: ({ url }) => {
-      if (url) window.location.assign(url)
-      else setError('GitHub App integration is unavailable on this deployment.')
-    },
-  })
+  const registry =
+    kind === 'github' ? (buildRegistryManaged ? undefined : buildRegistry) : kind === 'image' ? imageRegistry(reference) : undefined
 
   const deploy = useMutation({
-    mutationFn: async ({ app, release }: { app?: CreateHostedService; release: Request }) => {
-      const credentials = pendingCredentials.current
-      pendingCredentials.current = undefined
+    mutationFn: async ({
+      app,
+      release,
+      environment,
+      credentials,
+    }: {
+      app?: CreateHostedService
+      release: Request
+      environment: { op: 'set'; name: string; kind: 'variable' | 'secret'; value: string }[]
+      credentials?: { registry: string; username: string; password: string }
+    }) => {
       const target = created.current ?? (await createHostedService(app!))
       created.current = target
-      if (credentials) {
-        const { registry, ...body } = credentials
-        await apiRequestVoid({
-          method: 'PUT',
-          path: `${hostingPath}/${target.id}/registries/${encodeURIComponent(registry)}`,
-          body,
+      if (environment.length > 0 && !envSaved.current) {
+        await apiRequest(HostedEnvironmentSchema, {
+          method: 'PATCH',
+          path: `${hostingPath}/${target.id}/environment`,
+          body: { baseRevision: null, changes: environment },
         })
+        envSaved.current = true
+      }
+      if (credentials) {
+        const { registry: host, ...body } = credentials
+        await apiRequestVoid({ method: 'PUT', path: `${hostingPath}/${target.id}/registries/${encodeURIComponent(host)}`, body })
         setRegistryUser('')
         setRegistryPassword('')
       }
-      await apiRequest(HostedReleaseSchema, {
-        method: 'POST',
-        path: `${hostingPath}/${target.id}/releases`,
-        body: release,
-      })
+      await apiRequest(HostedReleaseSchema, { method: 'POST', path: `${hostingPath}/${target.id}/releases`, body: release })
       return target
     },
     onSuccess: onDeployed,
     onSettled: () => void client.invalidateQueries({ queryKey: hostingKeys.all }),
   })
+  const busy = deploy.isPending
 
-  const registry =
-    kind === 'github'
-      ? buildRegistryManaged
-        ? undefined
-        : buildRegistry
-      : kind === 'image'
-        ? imageRegistry(source)
-        : undefined
-  const close = () => onClose(service ? undefined : created.current)
-  const busy = deploy.isPending || connectGitHub.isPending
+  const envProblems = environmentAvailable ? envDrafts.map((draft) => envDraftError(draft, envDrafts)).filter(Boolean).length : 0
+  // Deduplicate by name so setting RAILPACK_* in both the env editor and the build fields never conflicts.
+  const environment = useMemo(() => {
+    if (!environmentAvailable || service) return []
+    const byName = new Map<string, { op: 'set'; name: string; kind: 'variable' | 'secret'; value: string }>()
+    for (const draft of envDrafts) {
+      const key = draft.name.trim()
+      if (!key) continue
+      byName.set(key, { op: 'set', name: key, kind: draft.secret ? 'secret' : 'variable', value: draft.value })
+    }
+    if (kind === 'github' && effectiveBuilder === 'railpack') {
+      if (installCommand.trim()) {
+        byName.set('RAILPACK_INSTALL_CMD', { op: 'set', name: 'RAILPACK_INSTALL_CMD', kind: 'variable', value: installCommand.trim() })
+      }
+      if (buildCommand.trim()) {
+        byName.set('RAILPACK_BUILD_CMD', { op: 'set', name: 'RAILPACK_BUILD_CMD', kind: 'variable', value: buildCommand.trim() })
+      }
+    }
+    return [...byName.values()]
+  }, [environmentAvailable, service, envDrafts, kind, effectiveBuilder, installCommand, buildCommand])
 
-  const availableSources = sources.filter(
-    (item) => item.kind === 'template' || (item.kind === 'github' ? githubAvailable : imageAvailable),
-  )
+  const issues = [
+    !service && !name.trim() ? 'name' : null,
+    !parsedCommand.ok ? 'start command' : null,
+    kind === 'template' && !argv ? 'start command' : null,
+    envProblems > 0 ? 'environment' : null,
+    mode !== 'worker' && !autoPort && !HostedAppPortSchema.safeParse(Number(port)).success ? 'port' : null,
+    kind === 'github' && !ref.trim() ? 'branch' : null,
+  ].filter((item, index, list): item is string => item !== null && list.indexOf(item) === index)
 
-  const handleSubmit = (event: React.FormEvent) => {
-    event.preventDefault()
+  function handleSubmit() {
     if (busy) return
-    let argv: unknown
-    try {
-      if (command.trim()) argv = JSON.parse(command)
-    } catch {
-      setError('Enter the command as a JSON array of strings.')
+    if (!parsedCommand.ok) {
+      setError(parsedCommand.error)
+      setAdvancedOpen(true)
+      return
+    }
+    if (envProblems > 0) {
+      setError('Fix the highlighted environment variables.')
       return
     }
     const app = created.current
@@ -302,728 +484,645 @@ export function DeployApplicationView({
         })
     if (app && !app.success) {
       setError(app.error.issues[0]?.message ?? 'Check the application settings.')
+      requestAnimationFrame(() => document.getElementById(ids.name)?.focus())
       return
     }
     const spec = {
       source:
-        kind === 'github'
-          ? githubSource
-          : kind === 'image'
-            ? { kind, image: source.trim() }
-            : { kind, templateId: source.trim() },
+        kind === 'github' ? githubSource! : kind === 'image' ? { kind, image: reference } : { kind, templateId: reference },
       command: argv,
-      ...(mode === 'https' ? { readinessPath: readiness.trim() } : {}),
+      ...(mode === 'https' ? { readinessPath: readiness.trim() || '/' } : {}),
       ...(canAutoPort ? { targetPort: autoPort ? 'auto' : Number(port) } : {}),
     }
-    const fingerprint = JSON.stringify({
-      spec,
-      autoDeploy: useGitHubApp && !customSha ? autoDeploy : undefined,
-      prPreviews: useGitHubApp && !customSha ? prPreviews : undefined,
-    })
+    const automation = connected && !pinCommit && /^[a-f0-9]{40}$/.test(ref.trim()) === false
+    const fingerprint = JSON.stringify({ spec, autoDeploy: automation ? autoDeploy : undefined, prPreviews: automation ? prPreviews : undefined })
     const requestId = request.current?.fingerprint === fingerprint ? request.current.id : crypto.randomUUID()
-    const parsed = CreateHostedReleaseSchema.safeParse({
-      requestId,
-      spec,
-      ...(useGitHubApp && activeInstallation && !customSha ? { autoDeploy, prPreviews } : {}),
-    })
+    const parsed = CreateHostedReleaseSchema.safeParse({ requestId, spec, ...(automation ? { autoDeploy, prPreviews } : {}) })
     if (!parsed.success) {
-      setError(parsed.error.issues[0]?.message ?? 'Check the deployment settings.')
+      const issue = parsed.error.issues[0]
+      setError(issue?.message ?? 'Check the deployment settings.')
+      if (issue?.path.includes('readinessPath') || issue?.path.includes('directory') || issue?.path.includes('dockerfile')) setAdvancedOpen(true)
       return
     }
     if (registry && Boolean(registryUser.trim()) !== Boolean(registryPassword)) {
-      setError('Enter both registry username and password.')
+      setError('Enter both the registry username and password.')
       return
     }
     request.current = { fingerprint, id: requestId }
     setError('')
-    pendingCredentials.current =
-      registry && registryUser.trim() && registryPassword
+    deploy.mutate({
+      app: app?.data,
+      release: parsed.data,
+      environment,
+      credentials: registry && registryUser.trim() && registryPassword
         ? { registry, username: registryUser.trim(), password: registryPassword }
-        : undefined
-    deploy.mutate({ app: app?.data, release: parsed.data })
+        : undefined,
+    })
   }
 
-  const returnLabel = backLabel ?? (service ? service.name : 'Machines')
-  const headingTitle = service ? `Deploy ${service.name}` : initialPreset?.title ?? 'Deploy application'
-  const headingDescription =
-    (!service && initialPreset?.description) ||
-    'Configure your source, runtime access, and build pipeline in one workspace.'
-  const sourceSummary =
+  const accessModes = (['https', 'private', 'worker', 'tcp'] as const).filter((item) => item !== 'tcp' || publicTcpAvailable)
+  const automationAvailable = connected && !pinCommit && !/^[a-f0-9]{40}$/.test(ref.trim())
+  const snippetInput: DeploySnippetInput = useMemo(
+    () => ({
+      ...(service ? { serviceId: service.id } : {
+        app: {
+          projectId,
+          name: name.trim() || defaultServiceName(reference) || 'my-app',
+          mode,
+          ...(mode === 'worker' ? {} : { port: autoPort ? suggestedPort ?? 3000 : Number(port) || 3000 }),
+        },
+      }),
+      environment,
+      release: {
+        spec: {
+          source:
+            kind === 'github'
+              ? {
+                  kind: 'github',
+                  ...(githubSource?.installationId !== undefined ? { installationId: githubSource.installationId } : {}),
+                  repository: reference,
+                  ref: ref.trim() || 'main',
+                  ...(githubSource?.directory ? { directory: githubSource.directory } : {}),
+                  builder,
+                  ...(githubSource?.dockerfile ? { dockerfile: githubSource.dockerfile } : {}),
+                }
+              : kind === 'image'
+                ? { kind: 'image', image: reference }
+                : { kind: 'template', templateId: reference },
+          ...(argv ? { command: argv } : {}),
+          ...(mode === 'https' ? { readinessPath: readiness.trim() || '/' } : {}),
+          ...(canAutoPort ? { targetPort: autoPort ? 'auto' : Number(port) || 3000 } : {}),
+        },
+        ...(automationAvailable ? { autoDeploy, prPreviews } : {}),
+      },
+    }),
+    [service, projectId, name, reference, mode, autoPort, suggestedPort, port, environment, kind, githubSource, ref, builder, argv, readiness, canAutoPort, automationAvailable, autoDeploy, prPreviews],
+  )
+  const failure = error || (deploy.error ? describeError(deploy.error).title : '')
+  const title = service ? `Deploy ${service.name}` : initialPreset?.title ?? 'Deploy an app'
+  const advancedSummary = [
+    directory.trim() ? `Root ${directory.trim()}` : null,
+    builder !== 'auto' ? (builder === 'railpack' ? 'Railpack' : 'Dockerfile') : null,
+    argv ? 'Custom start command' : null,
+    installCommand.trim() || buildCommand.trim() ? 'Custom build' : null,
+    mode !== 'worker' ? (autoPort ? 'Port auto-detected' : port ? `Port ${port}` : null) : null,
+    mode === 'https' ? `Health check ${readiness.trim() || '/'}` : null,
+    automationAvailable ? (autoDeploy ? 'Auto-deploy on push' : 'Manual deploys') : null,
+    automationAvailable && prPreviews ? 'PR previews' : null,
+  ].filter((item): item is string => item !== null)
+
+  const steps: { icon: typeof Rocket; label: string; detail: string }[] =
     kind === 'github'
-      ? githubSource.repository
-        ? `${githubSource.repository}${githubSource.ref ? `@${githubSource.ref}` : ''}`
-        : 'Select a repository'
-      : source.trim() || (kind === 'image' ? 'No image reference set' : 'No template ID set')
+      ? [
+          { icon: GitBranch, label: 'Clone', detail: `${reference}@${ref.trim() || 'main'}` },
+          { icon: Hammer, label: 'Build', detail: effectiveBuilder === 'dockerfile' ? 'From your Dockerfile' : 'Railpack detects and builds your stack' },
+          { icon: HeartPulse, label: 'Start & check', detail: mode === 'https' ? `Waits for ${readiness.trim() || '/'} to respond` : 'Waits for the process to start' },
+          { icon: Rocket, label: 'Go live', detail: SERVICE_ACCESS[mode].label },
+        ]
+      : [
+          { icon: kind === 'image' ? Box : Layers, label: kind === 'image' ? 'Pull image' : 'Boot template', detail: reference },
+          { icon: HeartPulse, label: 'Start & check', detail: mode === 'https' ? `Waits for ${readiness.trim() || '/'} to respond` : 'Waits for the process to start' },
+          { icon: Rocket, label: 'Go live', detail: SERVICE_ACCESS[mode].label },
+        ]
 
   return (
     <PageShell>
-      <PageHeader className="py-3">
+      <PageHeader className="py-3.5">
         <div className="min-w-0">
-          <button
-            type="button"
+          <BackButton
+            label={backLabel ?? (service ? service.name : 'Machines')}
             disabled={busy}
-            onClick={close}
-            className="mb-1 inline-flex items-center gap-1.5 text-xs text-text-muted transition-colors hover:text-text-primary disabled:opacity-50"
-          >
-            <ArrowLeft className="size-3.5" aria-hidden />
-            <span>{returnLabel}</span>
-          </button>
+            onClick={() => onClose(service ? undefined : created.current)}
+          />
           <div className="flex flex-wrap items-center gap-2">
-            <h1>{headingTitle}</h1>
+            <h1>{title}</h1>
             {projectName ? <Badge variant="outline">{projectName}</Badge> : null}
           </div>
-          <p className="mt-0.5 text-xs text-text-muted">{headingDescription}</p>
+          <p className="mt-0.5 text-xs text-text-muted">
+            We filled in what we could detect. Review, add any environment variables, and deploy.
+          </p>
         </div>
       </PageHeader>
 
-      <PageBody contentClassName="max-w-5xl">
+      <PageBody contentClassName="max-w-6xl">
+        <ImportSteps current="configure" />
         <form
           id={formId}
-          className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_17.5rem] lg:items-start"
-          onSubmit={handleSubmit}
+          ref={formRef}
+          noValidate
+          aria-label="Configure deployment"
+          className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_20rem] lg:items-start xl:gap-6"
+          onKeyDown={(event) => {
+            if (event.key !== 'Enter' || event.nativeEvent.isComposing) return
+            if (event.metaKey || event.ctrlKey) {
+              event.preventDefault()
+              handleSubmit()
+            } else if (event.target instanceof HTMLInputElement) {
+              // A stray Enter in a text field should never start a deploy.
+              event.preventDefault()
+            }
+          }}
+          onSubmit={(event) => {
+            event.preventDefault()
+            handleSubmit()
+          }}
         >
           <div className="min-w-0 space-y-4">
-            {/* 1. Source */}
-            <section className="overflow-hidden rounded-lg border border-border-default bg-transparent">
-              <div className="flex items-center justify-between border-b border-border-subtle px-4 py-2.5">
-                <h2 className="text-sm font-medium text-text-primary">Source</h2>
-                <span className="text-xs text-text-faint">Code repository or artifact</span>
-              </div>
-              <fieldset disabled={busy} className="space-y-4 p-4">
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                  {availableSources.map((item) => {
-                    const active = item.kind === kind
-                    return (
-                      <button
-                        key={item.kind}
-                        type="button"
-                        aria-pressed={active}
-                        onClick={() => {
-                          setKind(item.kind)
-                          setSource('')
-                          setRegistryUser('')
-                          setRegistryPassword('')
-                          setError('')
-                          deploy.reset()
-                        }}
-                        className={cn(
-                          'flex items-start gap-2.5 rounded-md border px-3 py-2.5 text-left transition-colors',
-                          active
-                            ? 'border-border-brand bg-surface-selected text-text-primary'
-                            : 'border-border-subtle bg-transparent text-text-secondary hover:border-border-default hover:bg-surface-hover',
-                        )}
-                      >
-                        <item.icon
-                          className={cn('mt-0.5 size-3.5 shrink-0', active ? 'text-tone-brand' : 'text-text-muted')}
-                          aria-hidden
-                        />
-                        <span className="min-w-0 flex-1">
-                          <span className="block text-sm font-medium text-text-primary">{item.label}</span>
-                          <span className="mt-0.5 block text-xs leading-snug text-text-muted">{item.description}</span>
-                        </span>
-                      </button>
-                    )
-                  })}
+            <fieldset disabled={busy} className="min-w-0 divide-y divide-border-subtle rounded-xl border border-border-default bg-surface-base">
+              {/* Source header: what we are deploying, and what we found in it */}
+              <div className="space-y-3 px-5 py-4 sm:px-6">
+                <div className="flex flex-wrap items-center gap-3">
+                  <span aria-hidden className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-surface-hover ring-1 ring-border-default ring-inset">
+                    {kind === 'github' ? <GitHubMark className="size-5 text-text-primary" /> : kind === 'image' ? <Box className="size-5 text-text-primary" /> : <Layers className="size-5 text-text-primary" />}
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <p className="flex min-w-0 items-center gap-1.5">
+                      <span className="truncate font-mono text-sm font-medium text-text-primary" title={reference}>
+                        {reference}
+                      </span>
+                      {pick.kind === 'github' && pick.private ? <Lock className="size-3.5 shrink-0 text-text-faint" aria-label="Private repository" /> : null}
+                      {kind === 'github' ? (
+                        <a
+                          href={`https://github.com/${reference}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          aria-label="Open repository on GitHub"
+                          className="shrink-0 text-text-faint transition-colors hover:text-text-primary"
+                        >
+                          <ExternalLink className="size-3.5" aria-hidden />
+                        </a>
+                      ) : null}
+                    </p>
+                    <p className="text-xs text-text-muted">
+                      {kind === 'github'
+                        ? connected ? 'Connected repository' : 'Public repository'
+                        : kind === 'image' ? 'Container image' : 'Machine template'}
+                    </p>
+                  </div>
+                  {!(created.current && !service) ? (
+                    <Button type="button" size="xs" variant="ghost" onClick={onChangeSource}>
+                      Change source
+                    </Button>
+                  ) : null}
                 </div>
 
-                {kind === 'github' && githubAppAvailable ? (
-                  <div className="space-y-3 border-t border-border-subtle pt-3.5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-xs font-medium text-text-secondary">
-                        {manualGitHub ? 'Public GitHub repository URL' : 'Connected GitHub account'}
-                      </span>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <Button
-                          type="button"
-                          size="xs"
-                          variant="ghost"
-                          onClick={() => {
-                            setManualGitHub(!manualGitHub)
-                            setError('')
-                          }}
+                {kind === 'github' ? (
+                  <div className="grid gap-3 sm:grid-cols-[minmax(0,18rem)_minmax(0,1fr)] sm:items-center">
+                    <div className="flex items-center gap-2">
+                      <GitBranch className="size-4 shrink-0 text-text-muted" aria-hidden />
+                      {connected && !pinCommit && branches.data?.branches.length ? (
+                        <select
+                          aria-label="Branch"
+                          className={cn(networkSelectClass, 'h-8 min-w-0 flex-1 font-mono text-xs')}
+                          value={ref}
+                          onChange={(event) => setRef(event.target.value)}
                         >
-                          {manualGitHub ? 'Use connected GitHub' : 'Public repo URL'}
-                        </Button>
-                        {!manualGitHub ? (
-                          <Button
-                            type="button"
-                            size="xs"
-                            variant="outline"
-                            loading={connectGitHub.isPending}
-                            onClick={() => connectGitHub.mutate()}
-                          >
-                            <ExternalLink className="size-3" />{' '}
-                            {installations.data?.length ? 'Configure repos' : 'Connect GitHub'}
-                          </Button>
-                        ) : null}
-                      </div>
-                    </div>
-
-                    {!manualGitHub ? (
-                      installations.isPending ? (
-                        <p className="text-xs text-text-muted">Loading GitHub connections…</p>
-                      ) : !installations.data?.length ? (
-                        <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-border-subtle bg-secondary-bg p-3 text-xs text-text-muted">
-                          <p className="min-w-0 flex-1">
-                            Connect GitHub to deploy private repositories with auto-deploy and PR previews.
-                          </p>
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="primary"
-                            loading={connectGitHub.isPending}
-                            onClick={() => connectGitHub.mutate()}
-                          >
-                            <GitBranch /> Connect GitHub
-                          </Button>
-                        </div>
+                          {!branches.data.branches.some((item) => item.name === ref) && ref ? <option value={ref}>{ref}</option> : null}
+                          {branches.data.branches.map((item) => (
+                            <option key={item.name} value={item.name}>
+                              {item.name}
+                            </option>
+                          ))}
+                        </select>
                       ) : (
-                        <div className="space-y-2.5">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <select
-                              aria-label="GitHub account"
-                              className={cn(networkSelectClass, 'flex-1')}
-                              value={activeInstallation ?? ''}
-                              onChange={(event) => {
-                                setSelectedInstallation(Number(event.target.value))
-                                setSource('')
-                              }}
-                            >
-                              {installations.data.map((item) => (
-                                <option key={item.id} value={item.installationId}>
-                                  {item.accountLogin} ({item.accountType})
-                                  {item.suspendedAt ? ' — suspended' : ''}
-                                </option>
-                              ))}
-                            </select>
-                            <Input
-                              aria-label="Filter repositories"
-                              placeholder="Filter owner/repo…"
-                              value={repoSearch}
-                              onChange={(event) => setRepoSearch(event.target.value)}
-                              className="sm:w-56"
-                            />
-                            <Button
-                              type="button"
-                              size="icon-sm"
-                              variant="ghost"
-                              aria-label="Refresh repositories"
-                              onClick={() => void repositories.refetch()}
-                            >
-                              <RefreshCw
-                                className={cn('size-3.5', repositories.isFetching && 'motion-safe:animate-spin')}
-                              />
-                            </Button>
-                          </div>
-
-                          {repositories.isPending ? (
-                            <p className="text-xs text-text-muted">Loading repositories…</p>
-                          ) : repositories.error ? (
-                            <Alert variant="danger">{describeError(repositories.error).title}</Alert>
-                          ) : !repositories.data?.repositories.length ? (
-                            <p className="text-xs text-text-muted">
-                              No repositories granted for this installation. Use Configure repos to grant access.
-                            </p>
-                          ) : (
-                            <div
-                              className="max-h-48 divide-y divide-border-subtle overflow-y-auto rounded-md border border-border-default bg-surface-sunken/70"
-                              role="listbox"
-                              aria-label="GitHub repositories"
-                            >
-                              {repositories.data.repositories.map((repo) => {
-                                const selected = source === repo.fullName
-                                return (
-                                  <button
-                                    key={repo.id}
-                                    type="button"
-                                    role="option"
-                                    aria-selected={selected}
-                                    onClick={() => {
-                                      setSource(repo.fullName)
-                                      setRef(repo.defaultBranch)
-                                      setCustomSha(false)
-                                      if (!service && !created.current && !name.trim()) {
-                                        setName(defaultServiceName(repo.fullName))
-                                      }
-                                    }}
-                                    className={cn(
-                                      'flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs transition-colors',
-                                      selected
-                                        ? 'bg-surface-selected font-medium text-text-primary'
-                                        : 'text-text-secondary hover:bg-surface-hover',
-                                    )}
-                                  >
-                                    <span className="flex min-w-0 items-center gap-2">
-                                      <Check
-                                        className={cn('size-3.5 shrink-0 text-tone-brand', !selected && 'invisible')}
-                                        aria-hidden
-                                      />
-                                      <span className="truncate font-mono">{repo.fullName}</span>
-                                    </span>
-                                    <span className="inline-flex shrink-0 items-center gap-1 text-xs text-text-muted">
-                                      {repo.private ? (
-                                        <>
-                                          <Lock className="size-3" /> Private
-                                        </>
-                                      ) : (
-                                        'Public'
-                                      )}
-                                    </span>
-                                  </button>
-                                )
-                              })}
-                            </div>
-                          )}
-
-                          {source ? (
-                            <div className="space-y-2.5 border-t border-border-subtle pt-3">
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="text-xs font-medium text-text-secondary">Branch or commit</span>
-                                <button
-                                  type="button"
-                                  className="text-xs text-text-link hover:underline"
-                                  onClick={() => setCustomSha(!customSha)}
-                                >
-                                  {customSha ? 'Pick a branch' : 'Use commit SHA'}
-                                </button>
-                              </div>
-                              {!customSha && branches.data?.branches.length ? (
-                                <select
-                                  aria-label="Branch"
-                                  className={networkSelectClass}
-                                  value={ref}
-                                  onChange={(event) => setRef(event.target.value)}
-                                >
-                                  {!branches.data.branches.some((item) => item.name === ref) && ref ? (
-                                    <option value={ref}>{ref}</option>
-                                  ) : null}
-                                  {branches.data.branches.map((item) => (
-                                    <option key={item.name} value={item.name}>
-                                      {item.name}
-                                    </option>
-                                  ))}
-                                </select>
-                              ) : (
-                                <Input
-                                  aria-label="Branch or commit SHA"
-                                  value={ref}
-                                  placeholder="main or 40-char commit SHA"
-                                  onChange={(event) => setRef(event.target.value)}
-                                />
-                              )}
-                              {!customSha ? (
-                                <div className="flex flex-wrap gap-x-5 gap-y-2 pt-0.5 text-xs text-text-secondary">
-                                  <label className="flex cursor-pointer items-center gap-2">
-                                    <input
-                                      type="checkbox"
-                                      checked={autoDeploy}
-                                      onChange={(event) => setAutoDeploy(event.target.checked)}
-                                    />
-                                    <span>
-                                      Auto-deploy on push to <code className="text-text-primary">{ref || 'main'}</code>
-                                    </span>
-                                  </label>
-                                  <label className="flex cursor-pointer items-center gap-2">
-                                    <input
-                                      type="checkbox"
-                                      checked={prPreviews}
-                                      onChange={(event) => setPrPreviews(event.target.checked)}
-                                    />
-                                    <span>
-                                      PR previews for <code className="text-text-primary">{ref || 'main'}</code>
-                                    </span>
-                                  </label>
-                                </div>
-                              ) : null}
-                            </div>
-                          ) : null}
-                        </div>
-                      )
-                    ) : null}
+                        <Input
+                          aria-label={pinCommit ? 'Commit SHA' : 'Branch or commit SHA'}
+                          value={ref}
+                          onChange={(event) => setRef(event.target.value)}
+                          placeholder={pinCommit ? '40-char commit SHA' : 'main'}
+                          spellCheck={false}
+                          autoComplete="off"
+                          className="h-8 min-w-0 flex-1 font-mono text-xs"
+                        />
+                      )}
+                      {connected && branches.data?.branches.length ? (
+                        <button
+                          type="button"
+                          onClick={() => setPinCommit((pinned) => !pinned)}
+                          className="shrink-0 cursor-pointer text-xs text-text-muted transition-colors hover:text-text-primary"
+                        >
+                          {pinCommit ? 'Pick branch' : 'Pin commit'}
+                        </button>
+                      ) : null}
+                    </div>
+                    <DetectionChips detection={detection} checking={checking} builder={effectiveBuilder} />
                   </div>
                 ) : null}
+                {kind === 'github' && unavailable ? (
+                  <p className="text-xs text-text-muted">
+                    We couldn’t inspect this branch automatically. Check the branch name, or set the port in Advanced settings.
+                  </p>
+                ) : null}
+              </div>
 
-                {kind !== 'github' || !githubAppAvailable || manualGitHub ? (
-                  <div className="grid gap-3.5 border-t border-border-subtle pt-3.5 sm:grid-cols-2">
+              <FormSection step={1} labelledBy={ids.access} title="Name and access" description="How your app is identified and who can reach it.">
+                <div className="space-y-4">
+                  {!service ? (
+                    <Field id={ids.name} label="App name" hint="Lowercase letters, numbers and hyphens. Used in its URL." required className="max-w-sm">
+                      {(control) => (
+                        <Input
+                          {...control}
+                          value={name}
+                          maxLength={32}
+                          disabled={Boolean(created.current)}
+                          placeholder={initialPreset?.namePlaceholder ?? 'my-app'}
+                          onChange={(event) => setName(event.target.value.toLowerCase())}
+                          spellCheck={false}
+                          autoComplete="off"
+                          className="h-9 font-mono text-[0.8125rem]"
+                        />
+                      )}
+                    </Field>
+                  ) : null}
+                  <fieldset disabled={Boolean(created.current) || Boolean(service)} className="min-w-0">
+                    <legend className="sr-only">Access</legend>
+                    <div role="radiogroup" aria-label="Access" className="grid gap-2.5 sm:grid-cols-2">
+                      {accessModes.map((item) => (
+                        <ChoiceCard
+                          key={item}
+                          name={`${formId}-access`}
+                          value={item}
+                          checked={mode === item}
+                          onSelect={() => setMode(item)}
+                          icon={ACCESS_ICONS[item]}
+                          title={SERVICE_ACCESS[item].label}
+                          badge={item === 'https' ? <Badge variant="brand">Most apps</Badge> : undefined}
+                          description={SERVICE_ACCESS[item].description}
+                        />
+                      ))}
+                    </div>
+                  </fieldset>
+                </div>
+              </FormSection>
+
+              <FormSection
+                step={2}
+                labelledBy={ids.env}
+                title="Environment variables"
+                description={
+                  !environmentAvailable
+                    ? 'Encrypted environment storage is not enabled on this deployment.'
+                    : service
+                      ? 'This app already has an environment. Change it from the app’s Environment tab.'
+                      : 'Available during the build and when your app runs.'
+                }
+              >
+                {!environmentAvailable ? (
+                  <p className="text-xs text-text-muted">Configure an environment encryption key on the server to manage variables here.</p>
+                ) : service ? (
+                  <p className="text-xs text-text-muted">The next deploy uses the app’s current environment.</p>
+                ) : (
+                  <EnvironmentEditor
+                    drafts={envDrafts}
+                    onChange={setEnvDrafts}
+                    suggestions={detection?.envKeys}
+                    suggestionSource={detection?.envFile}
+                    disabled={busy || envSaved.current}
+                  />
+                )}
+              </FormSection>
+            </fieldset>
+
+            {/* Advanced settings — the expert controls, summarised when closed */}
+            <fieldset disabled={busy} className="min-w-0 rounded-xl border border-border-default bg-surface-base">
+              <button
+                type="button"
+                aria-expanded={advancedOpen}
+                onClick={() => setAdvancedOpen((open) => !open)}
+                className="flex w-full cursor-pointer items-center gap-3 rounded-xl px-5 py-4 text-left transition-colors hover:bg-surface-hover sm:px-6"
+              >
+                <SlidersHorizontal className="size-4 shrink-0 text-text-muted" aria-hidden />
+                <span className="min-w-0 flex-1">
+                  <span className="block text-sm font-semibold tracking-tight text-text-primary">Build and runtime settings</span>
+                  <span className="mt-0.5 block truncate text-xs text-text-muted">
+                    {advancedOpen ? 'Root directory, builder, commands, port, health check and Git automation' : advancedSummary.join(' · ') || 'Defaults'}
+                  </span>
+                </span>
+                <ChevronRight
+                  className={cn('size-4 shrink-0 text-text-faint motion-safe:transition-transform motion-safe:duration-150', advancedOpen && 'rotate-90')}
+                  aria-hidden
+                />
+              </button>
+
+              {advancedOpen ? (
+                <div className="divide-y divide-border-subtle border-t border-border-subtle">
+                  {kind === 'github' ? (
+                    <>
+                      <SettingRow title="Root directory" description="The folder that contains your app. Leave empty for the repository root.">
+                        <div className="relative max-w-sm">
+                          <FolderTree className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-text-faint" aria-hidden />
+                          <Input
+                            aria-label="Root directory"
+                            value={directory}
+                            onChange={(event) => setDirectory(event.target.value)}
+                            placeholder="/"
+                            spellCheck={false}
+                            autoComplete="off"
+                            className="h-9 pl-8 font-mono text-xs"
+                          />
+                        </div>
+                        {detection?.workspaces.length ? (
+                          <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                            <span className="text-xs text-text-muted">Apps in this repo:</span>
+                            {detection.workspaces.map((workspace) => (
+                              <button
+                                key={workspace}
+                                type="button"
+                                aria-pressed={directory.trim() === workspace}
+                                onClick={() => setDirectory(workspace)}
+                                className={cn(
+                                  'cursor-pointer rounded-md px-2 py-0.5 font-mono text-[0.6875rem] ring-1 ring-inset transition-colors',
+                                  directory.trim() === workspace
+                                    ? 'bg-surface-selected text-text-primary ring-border-brand'
+                                    : 'text-text-secondary ring-border-default hover:bg-surface-hover',
+                                )}
+                              >
+                                {workspace}
+                              </button>
+                            ))}
+                          </div>
+                        ) : null}
+                      </SettingRow>
+
+                      <SettingRow
+                        title="Builder"
+                        description="Auto uses your Dockerfile if there is one, otherwise Railpack detects the language and framework."
+                      >
+                        <SegmentedControl label="Builder" value={builder} options={BUILDER_OPTIONS} onChange={setBuilder} />
+                        {builder !== 'railpack' ? (
+                          <div className="mt-3 max-w-sm">
+                            <Field label="Dockerfile path" hint="Relative to the root directory.">
+                              {(control) => (
+                                <Input
+                                  {...control}
+                                  value={dockerfile}
+                                  onChange={(event) => setDockerfile(event.target.value)}
+                                  placeholder="Dockerfile"
+                                  spellCheck={false}
+                                  autoComplete="off"
+                                  className="h-9 font-mono text-xs"
+                                />
+                              )}
+                            </Field>
+                          </div>
+                        ) : null}
+                        {effectiveBuilder === 'railpack' && environmentAvailable && !service ? (
+                          <div className="mt-3 grid max-w-xl gap-3 sm:grid-cols-2">
+                            <Field label="Install command" hint={detection?.packageManager ? `Default: ${detection.packageManager} install` : 'Leave empty to use the detected default.'}>
+                              {(control) => (
+                                <Input
+                                  {...control}
+                                  value={installCommand}
+                                  onChange={(event) => setInstallCommand(event.target.value)}
+                                  placeholder={detection?.packageManager ? `${detection.packageManager} install` : 'Detected automatically'}
+                                  disabled={Boolean(service)}
+                                  spellCheck={false}
+                                  autoComplete="off"
+                                  className="h-9 font-mono text-xs"
+                                />
+                              )}
+                            </Field>
+                            <Field label="Build command" hint={detection?.buildCommand ? `Default: ${detection.buildCommand}` : 'Leave empty to use the detected default.'}>
+                              {(control) => (
+                                <Input
+                                  {...control}
+                                  value={buildCommand}
+                                  onChange={(event) => setBuildCommand(event.target.value)}
+                                  placeholder={detection?.buildCommand ?? 'Detected automatically'}
+                                  disabled={Boolean(service)}
+                                  spellCheck={false}
+                                  autoComplete="off"
+                                  className="h-9 font-mono text-xs"
+                                />
+                              )}
+                            </Field>
+                          </div>
+                        ) : null}
+                      </SettingRow>
+                    </>
+                  ) : null}
+
+                  <SettingRow
+                    title="Start command"
+                    description={kind === 'template' ? 'Required for templates: the program to run and its arguments.' : 'Override how your app starts. Runs directly, not through a shell.'}
+                  >
                     <Field
-                      className={kind !== 'github' ? 'sm:col-span-2' : undefined}
-                      required
-                      label={
-                        kind === 'github'
-                          ? 'Public GitHub repository'
-                          : kind === 'image'
-                            ? 'Image reference with SHA-256 digest'
-                            : 'Machine template ID'
+                      label="Start command"
+                      required={kind === 'template'}
+                      error={parsedCommand.ok ? undefined : parsedCommand.error}
+                      hint={
+                        argv ? (
+                          <span className="font-mono">Runs as {JSON.stringify(argv)}</span>
+                        ) : detection?.startCommand ? (
+                          `Detected: ${detection.startCommand}`
+                        ) : (
+                          'Leave empty to use the detected or image default.'
+                        )
                       }
                     >
                       {(control) => (
                         <Input
                           {...control}
-                          placeholder={
-                            kind === 'github'
-                              ? 'owner/repository'
-                              : kind === 'image'
-                                ? 'registry.example.com/app@sha256:…'
-                                : 'tpl-…'
-                          }
-                          value={source}
-                          onChange={(event) => {
-                            const value = event.target.value
-                            if (kind === 'image' && registry !== imageRegistry(value)) {
-                              setRegistryUser('')
-                              setRegistryPassword('')
-                            }
-                            setSource(value)
-                          }}
+                          value={startCommand}
+                          onChange={(event) => setStartCommand(event.target.value)}
+                          placeholder={detection?.startCommand ?? (kind === 'template' ? './start --port 8080' : 'npm start')}
+                          spellCheck={false}
+                          autoComplete="off"
+                          className="h-9 max-w-xl font-mono text-xs"
                         />
                       )}
                     </Field>
-                    {kind === 'github' ? (
-                      <Field required label="Branch or commit SHA">
-                        {(control) => (
-                          <Input {...control} value={ref} onChange={(event) => setRef(event.target.value)} />
-                        )}
-                      </Field>
-                    ) : null}
-                  </div>
-                ) : null}
-
-                {registry ? (
-                  <div className="space-y-3 border-t border-border-subtle pt-3.5">
-                    <div>
-                      <p className="text-xs font-medium text-text-primary">
-                        {kind === 'github' ? 'Build registry credentials' : 'Private image credentials'}
-                      </p>
-                      <p className="text-xs text-text-muted">Optional credentials scoped on {registry}.</p>
-                    </div>
-                    <div className="grid gap-3.5 sm:grid-cols-2">
-                      <Field label="Registry username">
-                        {(control) => (
-                          <Input
-                            {...control}
-                            autoComplete="off"
-                            value={registryUser}
-                            onChange={(event) => setRegistryUser(event.target.value)}
-                          />
-                        )}
-                      </Field>
-                      <Field label="Registry password">
-                        {(control) => (
-                          <Input
-                            {...control}
-                            type="password"
-                            autoComplete="new-password"
-                            value={registryPassword}
-                            onChange={(event) => setRegistryPassword(event.target.value)}
-                          />
-                        )}
-                      </Field>
-                    </div>
-                  </div>
-                ) : null}
-              </fieldset>
-            </section>
-
-            {/* 2. Application & Access */}
-            {!service ? (
-              <section className="overflow-hidden rounded-lg border border-border-default bg-transparent">
-                <div className="flex items-center justify-between border-b border-border-subtle px-4 py-2.5">
-                  <h2 className="text-sm font-medium text-text-primary">Application &amp; Access</h2>
-                  <span className="text-xs text-text-faint">Name, exposure, and port</span>
-                </div>
-                <div className="space-y-4 p-4">
-                  <fieldset disabled={deploy.isPending || Boolean(created.current)} className="space-y-4">
-                    <Field label="Application name" hint="Lowercase letters, numbers, and hyphens." required>
-                      {(control) => (
-                        <Input
-                          {...control}
-                          placeholder={initialPreset?.namePlaceholder ?? 'my-app'}
-                          maxLength={32}
-                          value={name}
-                          onChange={(event) => setName(event.target.value)}
-                        />
-                      )}
-                    </Field>
-
-                    <div className="space-y-2">
-                      <p className="text-xs font-medium text-text-secondary">Access tier</p>
-                      <div className="grid gap-2 sm:grid-cols-2">
-                        {accessModes
-                          .filter((item) => item.mode !== 'tcp' || publicTcpAvailable)
-                          .map(({ mode: itemMode, icon: ModeIcon }) => {
-                            const selected = mode === itemMode
-                            const meta = SERVICE_ACCESS[itemMode]
-                            return (
-                              <button
-                                key={itemMode}
-                                type="button"
-                                aria-pressed={selected}
-                                onClick={() => setMode(itemMode)}
-                                className={cn(
-                                  'flex items-start gap-2.5 rounded-md border px-3 py-2.5 text-left transition-colors',
-                                  selected
-                                    ? 'border-border-brand bg-surface-selected'
-                                    : 'border-border-subtle bg-transparent hover:border-border-default hover:bg-surface-hover',
-                                )}
-                              >
-                                <ModeIcon
-                                  className={cn(
-                                    'mt-0.5 size-3.5 shrink-0',
-                                    selected ? 'text-tone-brand' : 'text-text-muted',
-                                  )}
-                                  aria-hidden
-                                />
-                                <span className="min-w-0 flex-1">
-                                  <span className="block text-sm font-medium text-text-primary">{meta.label}</span>
-                                  <span className="mt-0.5 block text-xs leading-snug text-text-muted">
-                                    {meta.description}
-                                  </span>
-                                </span>
-                              </button>
-                            )
-                          })}
-                      </div>
-                    </div>
-                  </fieldset>
+                  </SettingRow>
 
                   {mode !== 'worker' ? (
-                    <fieldset
-                      disabled={busy}
-                      className="grid gap-3.5 border-t border-border-subtle pt-3.5 sm:grid-cols-2"
-                    >
+                    <SettingRow title="Port" description="The port your app listens on, bound to 0.0.0.0.">
                       {canAutoPort ? (
-                        <Field label="App port" hint={autoPort ? portHint : undefined}>
-                          {(control) => (
-                            <select
-                              {...control}
-                              className={networkSelectClass}
-                              value={portMode}
-                              onChange={(event) => setPortMode(event.target.value === 'auto' ? 'auto' : 'manual')}
-                            >
-                              <option value="auto">Automatic</option>
-                              <option value="manual">Set manually</option>
-                            </select>
-                          )}
-                        </Field>
+                        <SegmentedControl
+                          label="Port detection"
+                          value={portMode}
+                          options={[
+                            { value: 'auto', label: 'Detect automatically' },
+                            { value: 'manual', label: 'Set manually' },
+                          ]}
+                          onChange={setPortMode}
+                        />
                       ) : null}
                       {!autoPort ? (
-                        <Field
-                          label={canAutoPort ? 'Port number' : 'App port'}
-                          hint={<span aria-live="polite">{portHint}</span>}
-                          required
-                        >
-                          {(control) => (
-                            <Input
-                              {...control}
-                              type="number"
-                              min={1}
-                              max={65535}
-                              value={port}
-                              onChange={(event) => setManualPort({ source: portSource, value: event.target.value })}
-                            />
-                          )}
-                        </Field>
-                      ) : null}
-                    </fieldset>
-                  ) : null}
-                </div>
-              </section>
-            ) : canAutoPort ? (
-              <section className="overflow-hidden rounded-lg border border-border-default bg-transparent">
-                <div className="flex items-center justify-between border-b border-border-subtle px-4 py-2.5">
-                  <h2 className="text-sm font-medium text-text-primary">Port Configuration</h2>
-                  <span className="text-xs text-text-faint">Listening port</span>
-                </div>
-                <div className="p-4">
-                  <fieldset disabled={busy} className="grid gap-3.5 sm:grid-cols-2">
-                    <Field label="App port" hint={autoPort ? portHint : undefined}>
-                      {(control) => (
-                        <select
-                          {...control}
-                          className={networkSelectClass}
-                          value={portMode}
-                          onChange={(event) => setPortMode(event.target.value === 'auto' ? 'auto' : 'manual')}
-                        >
-                          <option value="auto">Automatic</option>
-                          <option value="manual">Set manually</option>
-                        </select>
-                      )}
-                    </Field>
-                    {!autoPort ? (
-                      <Field label="Port number" hint={<span aria-live="polite">{portHint}</span>} required>
-                        {(control) => (
+                        <div className={cn('max-w-[10rem]', canAutoPort && 'mt-3')}>
                           <Input
-                            {...control}
+                            aria-label="Port number"
                             type="number"
                             min={1}
                             max={65535}
                             value={port}
                             onChange={(event) => setManualPort({ source: portSource, value: event.target.value })}
+                            className="h-9 font-mono text-xs"
                           />
-                        )}
-                      </Field>
-                    ) : null}
-                  </fieldset>
-                </div>
-              </section>
-            ) : null}
+                        </div>
+                      ) : null}
+                      <p className="mt-2 text-xs text-text-muted" aria-live="polite">
+                        {autoPort
+                          ? suggestedPort
+                            ? `Expected ${suggestedPort}; confirmed after the app starts.`
+                            : 'Detected after the app starts.'
+                          : kind !== 'github'
+                            ? 'Enter the port your app binds to.'
+                            : checking
+                              ? 'Inspecting the repository…'
+                              : suggestedPort != null
+                                ? `Suggested ${suggestedPort} from ${suggestion?.kind === 'expose' ? 'Dockerfile EXPOSE' : suggestion?.kind === 'environment' ? 'the runtime default' : 'the start command'}.`
+                                : 'Enter the port your app listens on.'}
+                      </p>
+                    </SettingRow>
+                  ) : null}
 
-            {/* 3. Build & Readiness */}
-            <section className="overflow-hidden rounded-lg border border-border-default bg-transparent">
-              <div className="flex items-center justify-between border-b border-border-subtle px-4 py-2.5">
-                <h2 className="text-sm font-medium text-text-primary">Build &amp; Readiness</h2>
-                <span className="text-xs text-text-faint">Build pipeline and health probe</span>
-              </div>
-              <fieldset disabled={busy} className="grid gap-3.5 p-4 sm:grid-cols-2">
-                {kind === 'github' ? (
-                  <>
-                    <Field label="Build directory">
-                      {(control) => (
-                        <Input
-                          {...control}
-                          placeholder="apps/web"
-                          value={directory}
-                          onChange={(event) => setDirectory(event.target.value)}
-                        />
-                      )}
-                    </Field>
-                    <Field label="Builder">
-                      {(control) => (
-                        <select
-                          {...control}
-                          className={networkSelectClass}
-                          value={builder}
-                          onChange={(event) => setBuilder(event.target.value as 'auto' | 'dockerfile' | 'railpack')}
-                        >
-                          <option value="auto">Auto-detect</option>
-                          <option value="dockerfile">Dockerfile</option>
-                          <option value="railpack">Railpack</option>
-                        </select>
-                      )}
-                    </Field>
-                    {builder !== 'railpack' ? (
-                      <Field label="Dockerfile path">
-                        {(control) => (
-                          <Input
-                            {...control}
-                            placeholder="Dockerfile"
-                            value={dockerfile}
-                            onChange={(event) => setDockerfile(event.target.value)}
-                          />
-                        )}
-                      </Field>
-                    ) : null}
-                  </>
-                ) : null}
-                <Field
-                  className={kind !== 'github' || builder === 'railpack' ? 'sm:col-span-2' : undefined}
-                  required={kind === 'template'}
-                  label={kind === 'template' ? 'Command and arguments' : 'Override command'}
-                  hint='JSON array, e.g. ["./start", "--port", "8080"].'
-                >
-                  {(control) => (
-                    <Input
-                      {...control}
-                      placeholder='["./start", "--verbose"]'
-                      value={command}
-                      onChange={(event) => setCommand(event.target.value)}
-                    />
-                  )}
-                </Field>
-                {mode === 'https' ? (
-                  <Field label="Readiness path" required hint="HTTP GET checked before live cutover.">
-                    {(control) => (
+                  {mode === 'https' ? (
+                    <SettingRow title="Health check path" description="We send GET requests here and only switch traffic once it responds.">
                       <Input
-                        {...control}
+                        aria-label="Health check path"
                         value={readiness}
                         onChange={(event) => setReadiness(event.target.value)}
+                        placeholder="/"
+                        spellCheck={false}
+                        autoComplete="off"
+                        className="h-9 max-w-xs font-mono text-xs"
                       />
+                    </SettingRow>
+                  ) : null}
+
+                  {kind === 'github' ? (
+                    <SettingRow
+                      title="Git automation"
+                      description={automationAvailable ? 'Keep the app in sync with the repository.' : connected ? 'Unavailable when deploying a fixed commit.' : 'Connect GitHub to deploy on push and preview pull requests.'}
+                    >
+                      <div className="space-y-3">
+                        <label className="flex items-center justify-between gap-3">
+                          <span className="min-w-0">
+                            <span className="block text-sm text-text-primary">Deploy on every push</span>
+                            <span className="block text-xs text-text-muted">
+                              New commits to <code className="font-mono">{ref.trim() || 'main'}</code> deploy automatically.
+                            </span>
+                          </span>
+                          <Switch checked={automationAvailable && autoDeploy} disabled={!automationAvailable} onCheckedChange={setAutoDeploy} />
+                        </label>
+                        <label className="flex items-center justify-between gap-3">
+                          <span className="min-w-0">
+                            <span className="block text-sm text-text-primary">Preview pull requests</span>
+                            <span className="block text-xs text-text-muted">Each pull request gets its own temporary URL, removed when it closes.</span>
+                          </span>
+                          <Switch checked={automationAvailable && prPreviews} disabled={!automationAvailable} onCheckedChange={setPrPreviews} />
+                        </label>
+                      </div>
+                    </SettingRow>
+                  ) : null}
+                </div>
+              ) : null}
+            </fieldset>
+
+            {registry ? (
+              <fieldset disabled={busy} className="min-w-0 rounded-xl border border-border-default bg-surface-base px-5 py-4 sm:px-6">
+                <legend className="sr-only">Registry credentials</legend>
+                <p className="text-sm font-semibold tracking-tight text-text-primary">
+                  {kind === 'github' ? 'Build registry credentials' : 'Private registry credentials'}
+                </p>
+                <p className="mt-0.5 text-xs text-text-muted">
+                  {kind === 'github'
+                    ? `Where built images are stored (${registry}). Saved encrypted for this app only.`
+                    : `Only needed if ${registry} requires sign-in. Saved encrypted for this app only.`}
+                </p>
+                <div className="mt-3 grid max-w-xl gap-3 sm:grid-cols-2">
+                  <Field label="Username">
+                    {(control) => <Input {...control} autoComplete="off" value={registryUser} onChange={(event) => setRegistryUser(event.target.value)} className="h-9" />}
+                  </Field>
+                  <Field label="Password or token">
+                    {(control) => (
+                      <Input {...control} type="password" autoComplete="new-password" value={registryPassword} onChange={(event) => setRegistryPassword(event.target.value)} className="h-9" />
                     )}
                   </Field>
-                ) : null}
+                </div>
               </fieldset>
-            </section>
+            ) : null}
           </div>
 
-          {/* Right sticky pre-flight summary column — selective documented dark secondary-bg */}
-          <aside className="lg:sticky lg:top-4">
-            <div className="rounded-lg border border-border-default bg-secondary-bg p-4">
-              <h2 className="text-sm font-semibold text-text-primary">Deployment summary</h2>
-              <p className="mt-0.5 text-xs text-text-muted">Configuration overview</p>
+          {/* Summary rail */}
+          <aside aria-label="Deployment summary" className="space-y-4 lg:sticky lg:top-4">
+            <div className="rounded-xl border border-border-default bg-secondary-bg">
+              <div className="flex items-center justify-between gap-2 border-b border-border-subtle p-4">
+                <h2 className="text-sm font-semibold text-text-primary">What happens next</h2>
+                <span
+                  role="status"
+                  className={cn('inline-flex items-center gap-1.5 text-xs font-medium', issues.length === 0 ? 'text-state-running' : 'text-tone-warning')}
+                >
+                  <span aria-hidden className={cn('size-1.5 rounded-full', issues.length === 0 ? 'bg-state-running' : 'bg-warn-500')} />
+                  {issues.length === 0 ? 'Ready to deploy' : `Check ${issues.join(', ')}`}
+                </span>
+              </div>
+              <ol className="space-y-0 p-4">
+                {steps.map((step, index) => (
+                  <li key={step.label} className="relative flex gap-3 pb-4 last:pb-0">
+                    {index < steps.length - 1 ? <span aria-hidden className="absolute top-7 bottom-0 left-[0.8125rem] w-px bg-border-default" /> : null}
+                    <span aria-hidden className="relative flex size-6.5 shrink-0 items-center justify-center rounded-full bg-surface-base ring-1 ring-border-default ring-inset">
+                      <step.icon className="size-3.5 text-text-secondary" />
+                    </span>
+                    <span className="min-w-0 pt-0.5">
+                      <span className="block text-sm font-medium text-text-primary">{step.label}</span>
+                      <span className="block text-xs break-words text-text-muted">{step.detail}</span>
+                    </span>
+                  </li>
+                ))}
+              </ol>
 
-              <dl className="mt-3 divide-y divide-border-subtle text-xs">
-                {projectName ? (
-                  <div className="flex items-center justify-between gap-2 py-2 first:pt-0">
-                    <dt className="text-text-faint">Project</dt>
-                    <dd className="font-medium text-text-primary">{projectName}</dd>
+              <dl className="divide-y divide-border-subtle border-t border-border-subtle px-4 text-xs">
+                {[
+                  { label: 'App', value: service?.name ?? (name.trim() || '—'), mono: true },
+                  ...(projectName ? [{ label: 'Project', value: projectName }] : []),
+                  { label: 'Access', value: SERVICE_ACCESS[mode].label },
+                  ...(!service ? [{ label: 'Environment', value: environment.length ? `${environment.length} ${environment.length === 1 ? 'variable' : 'variables'}` : 'None' }] : []),
+                  ...(kind === 'github' ? [{ label: 'Updates', value: automationAvailable ? `${autoDeploy ? 'On every push' : 'Manual'}${prPreviews ? ' · PR previews' : ''}` : 'Manual' }] : []),
+                ].map((row) => (
+                  <div key={row.label} className="flex items-start justify-between gap-3 py-2.5">
+                    <dt className="shrink-0 text-text-muted">{row.label}</dt>
+                    <dd className={cn('min-w-0 text-right text-text-primary [overflow-wrap:anywhere]', row.mono && 'font-mono')}>{row.value}</dd>
                   </div>
-                ) : null}
-                <div className="flex items-start justify-between gap-2 py-2 first:pt-0">
-                  <dt className="text-text-faint">Source</dt>
-                  <dd className="min-w-0 break-all text-right font-mono text-text-primary">{sourceSummary}</dd>
-                </div>
-                <div className="flex items-center justify-between gap-2 py-2">
-                  <dt className="text-text-faint">Application</dt>
-                  <dd className="truncate font-medium text-text-primary">
-                    {service?.name ?? (name.trim() || (initialPreset?.namePlaceholder ?? 'my-app'))}
-                  </dd>
-                </div>
-                <div className="flex items-center justify-between gap-2 py-2">
-                  <dt className="text-text-faint">Access</dt>
-                  <dd className="text-text-secondary">{SERVICE_ACCESS[mode].label}</dd>
-                </div>
-                {mode !== 'worker' ? (
-                  <div className="flex items-center justify-between gap-2 py-2">
-                    <dt className="text-text-faint">Port</dt>
-                    <dd className="font-mono text-text-secondary">
-                      {autoPort ? (suggestedPort ? `Auto (${suggestedPort})` : 'Automatic') : port || 'Unset'}
-                    </dd>
-                  </div>
-                ) : null}
-                {mode === 'https' ? (
-                  <div className="flex items-center justify-between gap-2 py-2">
-                    <dt className="text-text-faint">Health probe</dt>
-                    <dd className="font-mono text-text-secondary">{readiness.trim() || '/'}</dd>
-                  </div>
-                ) : null}
-                {kind === 'github' ? (
-                  <div className="flex items-center justify-between gap-2 py-2 last:pb-0">
-                    <dt className="text-text-faint">Automation</dt>
-                    <dd className="text-text-secondary">
-                      {useGitHubApp && !customSha
-                        ? `${autoDeploy ? 'Auto-deploy' : 'Manual'}${prPreviews ? ' · PR previews' : ''}`
-                        : 'Manual release'}
-                    </dd>
-                  </div>
-                ) : null}
+                ))}
               </dl>
 
-              {error || deploy.error || connectGitHub.error ? (
-                <Alert variant="danger" className="mt-3">
-                  {error || describeError(deploy.error ?? connectGitHub.error).title}
-                  {!service && created.current ? (
-                    <p className="mt-1">The application was created. Retry the deployment or open the application.</p>
-                  ) : null}
-                </Alert>
-              ) : null}
-
-              <div className="mt-4 flex items-center gap-2">
-                <Button type="button" variant="ghost" size="sm" className="flex-1 justify-center" disabled={busy} onClick={close}>
-                  {!service && created.current ? 'Open application' : 'Cancel'}
+              <div className="space-y-3 border-t border-border-subtle p-4">
+                {failure ? (
+                  <Alert variant="danger" role="alert">
+                    {failure}
+                    {!service && created.current ? <p className="mt-1">The app was created. Deploy again, or open it to review.</p> : null}
+                  </Alert>
+                ) : null}
+                <Button type="submit" variant="primary" size="lg" className="w-full justify-center" loading={busy}>
+                  {busy ? (
+                    'Deploying…'
+                  ) : (
+                    <>
+                      <Rocket className="size-4" aria-hidden />
+                      <span>Deploy</span>
+                      <Kbd className="ml-1 hidden bg-text-on-brand/12 text-text-on-brand ring-text-on-brand/20 sm:inline-flex">⌘↵</Kbd>
+                    </>
+                  )}
                 </Button>
-                <Button type="submit" variant="primary" size="sm" className="flex-[1.5] justify-center" loading={deploy.isPending}>
-                  Deploy application
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="w-full justify-center"
+                  disabled={busy}
+                  onClick={() => onClose(service ? undefined : created.current)}
+                >
+                  {!service && created.current ? 'Open app' : 'Cancel'}
                 </Button>
+                <p className="flex items-start gap-1.5 text-xs leading-relaxed text-text-muted">
+                  <CircleDashed className="mt-0.5 size-3 shrink-0" aria-hidden />
+                  You can watch the build live and roll back to any previous release.
+                </p>
               </div>
-
-              {!service && !initialPreset ? (
-                <div className="mt-3 border-t border-border-subtle pt-3 text-center">
-                  <ConsoleLink to="/templates" search={{ type: 'apps' }} className="text-xs text-text-link hover:underline">
-                    Browse app templates →
-                  </ConsoleLink>
-                </div>
-              ) : null}
             </div>
+
+            <DeployCodePanel input={snippetInput} />
           </aside>
         </form>
       </PageBody>

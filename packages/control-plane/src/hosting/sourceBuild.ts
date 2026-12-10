@@ -14,6 +14,7 @@ import type { HostingService } from './service.js'
 const root = '/var/lib/corevelos-build'
 const auth = '/dev/shm/corevelos-build-registry'
 const gitAuth = '/dev/shm/corevelos-build-git'
+const buildEnv = '/dev/shm/corevelos-build-env'
 const digest = z.string().regex(/^sha256:[a-f0-9]{64}$/)
 const progress = z.object({
   phase: z.enum(['checkout', 'build', 'built', 'published', 'failed']),
@@ -51,6 +52,16 @@ export async function buildHostedSource(settings: HostingConfig, hosting: Hostin
     }
   }
   signal.throwIfAborted()
+  // Build-time variables reach BuildKit only as secrets; they are never baked into image layers.
+  let buildEnvironment: Array<{ name: string, kind: 'variable' | 'secret', value: string }>
+  try {
+    buildEnvironment = (await hosting.environment.runtimeValues(release.service_id, release.environment_revision_id))
+      .map(({ name, kind, value }) => ({ name, kind, value }))
+  } catch {
+    throw new SourceBuildError('The release environment could not be loaded. Check the revision and encryption key.')
+  }
+  const previous = githubSource.builder === 'dockerfile' ? []
+    : await hosting.releases.previousRailpackPackages(release.service_id, release.id)
   const script = await readFile(new URL('../../deploy/corevelos-hosted-build.py', import.meta.url))
   const started = Date.now()
   const deadline = Math.min(started + Math.min(hostedBuildSeconds, maxSandboxTimeoutSeconds) * 1000,
@@ -113,12 +124,20 @@ export async function buildHostedSource(settings: HostingConfig, hosting: Hostin
       const chmodAskpass = await run(`chmod 0400 ${gitAuth}/token && chmod 0500 ${root}/askpass && test "$(${root}/askpass Username)" = x-access-token`)
       if (chmodAskpass.exitCode !== 0) throw conflict('The builder could not protect temporary GitHub credentials.')
     }
+    if (buildEnvironment.length) {
+      const memEnv = await run(`test "$(stat -f -c %T /dev/shm)" = tmpfs && umask 077 && mkdir ${buildEnv}`)
+      if (memEnv.exitCode !== 0) throw conflict('The builder could not prepare the temporary build environment.')
+      await write(`${buildEnv}/env.json`, Buffer.from(JSON.stringify(buildEnvironment), 'utf8'))
+      const chmodEnv = await run(`chmod 0400 ${buildEnv}/env.json`)
+      if (chmodEnv.exitCode !== 0) throw conflict('The builder could not protect the temporary build environment.')
+    }
     const { installationId: _ignoredInstallation, ...sourceSpec } = githubSource
     const buildSeconds = Math.floor((deadline - Date.now()) / 1000) - 170
     if (buildSeconds <= 0) throw new SourceBuildError('The builder ran out of time before it could start the build.')
     await write(`${root}/spec.json`, Buffer.from(JSON.stringify({
       source: sourceSpec, frontend, target: `${repository}:${release.id}`, buildSeconds,
       hasRuntimeCommand: release.spec.command !== undefined,
+      ...(previous.length ? { previous } : {}),
     })))
     const start = await run(`umask 077; nohup python3 ${root}/worker.py build </dev/null >/dev/null 2>&1 &`)
     if (start.exitCode !== 0) throw conflict('The source build worker failed to start.')
@@ -129,7 +148,7 @@ export async function buildHostedSource(settings: HostingConfig, hosting: Hostin
     let publishing = false
     while (performance.now() < until) {
       signal.throwIfAborted()
-      const result = await run(`cd ${root} && (cat status.json 2>/dev/null || echo '{}') && (tail -c 16384 build.log 2>/dev/null || true)`)
+      const result = await run(`cd ${root} && (cat status.json 2>/dev/null || echo '{}') && (tail -c 65536 build.log 2>/dev/null || true)`)
         .catch(error => {
           signal.throwIfAborted()
           if (!guestTransportInterrupted(error)) throw error

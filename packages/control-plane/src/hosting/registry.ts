@@ -1,6 +1,10 @@
 import type { Db } from '../db/pool.js'
 import { AppError, conflict, notFound } from '../errors.js'
 import { VelosCipher, type SealedSecret } from '../velos/crypto.js'
+import {
+  GoogleAccessTokenSource, GoogleTokenError, isGoogleRegistryHost, parseGoogleServiceAccount,
+  type GoogleAccessTokenOptions,
+} from './googleToken.js'
 
 function registryOf(image: string) {
   const [first, ...name] = image.split('/')
@@ -17,10 +21,34 @@ export interface PlatformRegistryAuth {
 export class HostedRegistryCredentials {
   private readonly cipher: VelosCipher | undefined
   private readonly platformAuth: PlatformRegistryAuth | undefined
+  private googleTokens: GoogleAccessTokenSource | undefined
 
-  constructor(private readonly db: Db, masterKey: string | undefined, platformAuth?: PlatformRegistryAuth) {
+  constructor(private readonly db: Db, masterKey: string | undefined, platformAuth?: PlatformRegistryAuth,
+    private readonly tokenOptions: GoogleAccessTokenOptions = {}) {
     this.cipher = masterKey ? new VelosCipher(masterKey) : undefined
     this.platformAuth = platformAuth
+  }
+
+  /**
+   * Platform credentials as handed to guests. A Google service-account key is
+   * exchanged for a short-lived OAuth2 access token so the long-lived key never
+   * reaches a builder or runner that executed untrusted code.
+   */
+  private async platformAuthHeader(platform: PlatformRegistryAuth, registry: string) {
+    if (!isGoogleRegistryHost(registry) || (platform.username !== '_json_key' && platform.username !== '_json_key_base64')) {
+      return Buffer.from(`${platform.username}:${platform.password}`).toString('base64')
+    }
+    try {
+      if (!this.googleTokens) {
+        const key = parseGoogleServiceAccount(platform.username, platform.password)!
+        this.googleTokens = new GoogleAccessTokenSource(key, this.tokenOptions)
+      }
+      const token = await this.googleTokens.token()
+      return Buffer.from(`oauth2accesstoken:${token}`).toString('base64')
+    } catch (error) {
+      if (error instanceof GoogleTokenError) throw new AppError(503, 'upstream_unavailable', error.message)
+      throw error
+    }
   }
 
   get platformRegistry(): string | undefined {
@@ -79,10 +107,7 @@ export class HostedRegistryCredentials {
       SELECT iv,auth_tag,ciphertext FROM hosted_registry_credentials WHERE service_id=$1 AND registry=$2`, [serviceId, registry])
     if (!record) {
       const platform = this.platformCredentials(serviceId, image)
-      if (platform) {
-        const auth = Buffer.from(`${platform.username}:${platform.password}`).toString('base64')
-        return { auths: { [key]: { auth } } }
-      }
+      if (platform) return { auths: { [key]: { auth: await this.platformAuthHeader(platform, registry) } } }
       return { auths: {} }
     }
     if (!this.cipher) throw new AppError(503, 'upstream_unavailable', 'Stored registry credentials are unavailable.')

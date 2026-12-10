@@ -139,6 +139,7 @@ export function ApplicationWorkspace({ id, search }: { id: string; search: Fleet
         imageAvailable={Boolean(capabilities.imageReleasesAvailable)}
         githubAvailable={Boolean(capabilities.githubReleasesAvailable)}
         githubAppAvailable={Boolean(capabilities.githubAppAvailable)}
+        environmentAvailable={Boolean(capabilities.environmentAvailable)}
         releaseTargetPortsAvailable={capabilities.releaseTargetPortsAvailable}
         buildRegistry={capabilities.buildRegistry}
         buildRegistryManaged={Boolean(capabilities.buildRegistryManaged)}

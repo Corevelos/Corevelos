@@ -150,6 +150,70 @@ export async function readGitHubSourceFile(repository: string, path: string, ref
   }
 }
 
+export interface SourceDirectoryEntry {
+  name: string
+  type: 'file' | 'dir' | 'symlink' | 'submodule'
+}
+
+const sourceDirectorySchema = z.array(z.object({
+  name: z.string().min(1).max(255),
+  type: z.enum(['file', 'dir', 'symlink', 'submodule']),
+})).max(1000)
+const sourceDirectoryLimit = 512 * 1024
+
+/**
+ * Lists one directory of a repository (names and types only) so detection can
+ * learn about lockfiles and layout without downloading large files. Returns
+ * `undefined` when the directory does not exist at that ref.
+ */
+export async function listGitHubSourceDirectory(repository: string, path: string, ref: string, options: {
+  signal: AbortSignal
+  token?: string
+  apiBase?: string
+  fetchImpl?: typeof fetch
+}): Promise<SourceDirectoryEntry[] | undefined> {
+  const segments = (repository + '/contents' + (path ? '/' + path : '')).split('/').map(encodeURIComponent).join('/')
+  const url = (options.apiBase ?? 'https://api.github.com') + '/repos/' + segments + '?ref=' + encodeURIComponent(ref)
+  const unavailable = () => new AppError(502, 'upstream_error', 'Could not inspect the source files on GitHub.')
+  const response = await (options.fetchImpl ?? fetch)(url, {
+    headers: {
+      accept: 'application/vnd.github+json',
+      'x-github-api-version': '2022-11-28',
+      'user-agent': 'corevelos',
+      ...(options.token ? { authorization: 'Bearer ' + options.token } : {}),
+    },
+    redirect: 'error',
+    signal: options.signal,
+  }).catch(() => { throw unavailable() })
+  if (!response.ok || !response.body) {
+    await response.body?.cancel().catch(() => {})
+    if (response.status === 404) return undefined
+    throw unavailable()
+  }
+  const reader = response.body.getReader()
+  const chunks: Buffer[] = []
+  let bytes = 0
+  try {
+    for (;;) {
+      const { value, done } = await reader.read()
+      if (done) break
+      bytes += value.byteLength
+      if (bytes > sourceDirectoryLimit) throw unavailable()
+      chunks.push(Buffer.from(value))
+    }
+    const raw: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+    // A file path answers with an object, not a listing.
+    if (!Array.isArray(raw)) return undefined
+    const data = sourceDirectorySchema.safeParse(raw)
+    if (!data.success) throw unavailable()
+    return data.data.map(({ name, type }) => ({ name, type }))
+  } catch {
+    throw unavailable()
+  } finally {
+    await reader.cancel().catch(() => {})
+  }
+}
+
 export class GitHubAppClient {
   private readonly apiBase: string
   private readonly oauthBase: string
@@ -167,6 +231,10 @@ export class GitHubAppClient {
 
   readSourceFile(repository: string, path: string, ref: string, token: string, signal: AbortSignal) {
     return readGitHubSourceFile(repository, path, ref, { apiBase: this.apiBase, fetchImpl: this.fetchImpl, token, signal })
+  }
+
+  listSourceDirectory(repository: string, path: string, ref: string, token: string, signal: AbortSignal) {
+    return listGitHubSourceDirectory(repository, path, ref, { apiBase: this.apiBase, fetchImpl: this.fetchImpl, token, signal })
   }
 
   createAppJwt(nowSeconds = Math.floor(Date.now() / 1000)): string {
