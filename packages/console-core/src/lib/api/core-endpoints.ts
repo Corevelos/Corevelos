@@ -33,6 +33,7 @@ import {
   ListWebhooksResponseSchema,
   MakeDirResponseSchema,
   MoveFileResponseSchema,
+  OnboardingStateSchema,
   PauseResponseSchema,
   PreviewUrlsResponseSchema,
   ProcessOutputResponseSchema,
@@ -780,6 +781,12 @@ export const coreApi = {
       path: `${VELOS}/credentials/${encodeURIComponent(credentialId)}`,
       signal,
     }),
+
+  // ── Onboarding ────────────────────────────────────────────────────────────
+  getOnboarding: (signal?: AbortSignal) =>
+    apiRequest(OnboardingStateSchema, { path: '/onboarding', signal }),
+  dismissQuickstart: (signal?: AbortSignal) =>
+    apiRequest(OnboardingStateSchema, { method: 'POST', path: '/onboarding/quickstart/dismiss', signal }),
 } as const
 
 export const api = coreApi

@@ -47,6 +47,7 @@ import { DEFAULT_LIMITS, DEFAULT_LOG_LIMIT } from '@corevelos/contract'
 import { HARD_MAX_LIFETIME_METADATA_KEY, OWNER_METADATA_KEY, SUBJECT_METADATA_KEY, PROJECT_METADATA_KEY, noopResourcePolicyHooks, type ResourcePolicyHooks } from '../ports/policy.js'
 import { AppError, badRequest, conflict, notFound, quotaExceeded, sandboxNotFound, upstreamUnavailable } from '../errors.js'
 import { noopProjectResolver, type ProjectResolver } from '../projects/service.js'
+import { noopOnboardingTracker, type OnboardingTracker } from '../onboarding/service.js'
 
 import { MemorySandboxTokenStore, type SandboxTokenStore, type SandboxExposureRecord, type SandboxConfiguration } from '../sandboxTokens/store.js'
 import { noopAudit, type AuditRecorder } from '../audit/service.js'
@@ -522,6 +523,12 @@ export interface CubeSandboxServiceOptions {
    */
   audit?: AuditRecorder
   /**
+   * Per-user Quickstart onboarding activation latch. Fire-and-forget and
+   * never-throwing, like `audit`: creating or forking a non-builder VM
+   * permanently graduates the user out of automatic Quickstart.
+   */
+  onboarding?: OnboardingTracker
+  /**
    * Host-side Cubelet resource-metrics scraper for `source: 'host'`. Omitted means one
    * built from `cubeletMetricsPort` / `cubeletMetricsTimeoutMs` (`:9998`); tests pass a scraper pointed at a double.
    */
@@ -606,6 +613,7 @@ export class CubeSandboxService {
    * the trail and never the operation it was recording.
    */
   private readonly audit: AuditRecorder
+  private readonly onboarding: OnboardingTracker
 
   /**
    * Ownership registry. It is deliberately in-memory: a restart therefore
@@ -727,6 +735,7 @@ export class CubeSandboxService {
     this.tokenStore = options.tokenStore ?? new MemorySandboxTokenStore()
     this.events = options.events ?? noopLifecycleEvents
     this.audit = options.audit ?? noopAudit
+    this.onboarding = options.onboarding ?? noopOnboardingTracker
     this.orphanGraceMs = (options.orphanGraceSeconds ?? 300) * 1_000
     this.e2bDomain = options.e2bDomain ?? 'localhost:3000'
     this.apiKeyPepper = options.apiKeyPepper ?? 'dev-insecure-pepper-change-in-production'
@@ -1645,6 +1654,7 @@ export class CubeSandboxService {
       action: 'sandbox.create', resourceType: 'sandbox', resourceId: info.sandboxId,
       details: { template: record.template, exposure },
     })
+    if (!isBuilder) this.onboarding.markVmCreated(user.sub)
     this.log.info(
       { sandboxId: info.sandboxId, template, ownerSub: user.sub, timeoutSeconds },
       'sandbox created',
@@ -1929,6 +1939,7 @@ export class CubeSandboxService {
       resourceId: info.sandboxId,
       details: { parentSandboxId: sandboxId, snapshotId: snapshot.snapshotID },
     })
+    this.onboarding.markVmCreated(user.sub)
 
     return {
       ...this.toDto(info, record),

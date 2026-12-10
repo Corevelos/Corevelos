@@ -457,6 +457,7 @@ export type RevokeApiKeyResponse = z.infer<typeof RevokeApiKeyResponseSchema>
 
 export * from './docker-templates.js'
 export * from './hosting.js'
+export * from './onboarding.js'
 export * from './tenants.js'
 
 export type BulkKillSandboxesBody = z.infer<typeof BulkKillSandboxesBodySchema>

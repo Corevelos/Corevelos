@@ -100,6 +100,12 @@ export const coreQueryKeys = {
     members: (projectId: string) => ['projects', 'members', projectId] as const,
   },
 
+  onboarding: {
+    root: ['onboarding'] as const,
+    state: (viewer: { userId: string | null; organizationId: string | null }) =>
+      ['onboarding', 'state', viewer] as const,
+  },
+
   velos: {
     root: ['velos'] as const,
     conversationsAll: ['velos', 'conversations'] as const,

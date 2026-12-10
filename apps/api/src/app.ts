@@ -44,11 +44,13 @@ import {
   KeyService,
   LocalNodeCapacityProbe,
   LogStreamHub,
+  OnboardingService,
   OpencodeClient,
   OtelService,
   PgAuditStore,
   PgIdempotencyStore,
   PgKeyStore,
+  PgOnboardingStore,
   PgProjectStore,
   PgSandboxTokenStore,
   PgScheduleStore,
@@ -83,6 +85,7 @@ import {
   limitsRoutes,
   mcpRoutes,
   noopResourcePolicyHooks,
+  onboardingRoutes,
   openapiPlugin,
   previewProxyRoutes,
   projectRoutes,
@@ -393,6 +396,7 @@ export async function createOssApp(opts: CreateOssAppOptions = {}) {
     logger: app.log,
   })
   const audit = new AuditService({ store: new PgAuditStore({ db }), logger: app.log })
+  const onboarding = new OnboardingService({ store: new PgOnboardingStore({ db }), logger: app.log })
   const webhooks = new WebhookService({
     store: new PgWebhookStore({ db }),
     logger: app.log,
@@ -474,6 +478,7 @@ export async function createOssApp(opts: CreateOssAppOptions = {}) {
       ...(startAdmission ? { startAdmission } : {}),
       billing: noopResourcePolicyHooks,
       audit,
+      onboarding,
       tokenStore,
       storageStore: new PgStorageResourceStore(db),
       catalogVolumeService: async (volumeId) =>
@@ -576,6 +581,7 @@ export async function createOssApp(opts: CreateOssAppOptions = {}) {
   app.decorate('keys', keys)
   app.decorate('idempotency', idempotency)
   app.decorate('audit', audit)
+  app.decorate('onboarding', onboarding)
   app.decorate('logStream', logStream)
   app.decorate('otel', otel)
   app.decorate('webhooks', webhooks)
@@ -594,6 +600,7 @@ export async function createOssApp(opts: CreateOssAppOptions = {}) {
     await velosReaper.close()
     await velos.close()
     await sandboxes.shutdown()
+    await onboarding.close()
     await webhooks.close()
     await otel.close()
     if (rateLimits) await rateLimits.close()
@@ -654,6 +661,7 @@ export async function createOssApp(opts: CreateOssAppOptions = {}) {
   )
   await app.register(volumeRoutes, { prefix: `${API_PREFIX}/volumes` })
   await app.register(keyRoutes, { prefix: `${API_PREFIX}/keys` })
+  await app.register(onboardingRoutes, { prefix: `${API_PREFIX}/onboarding` })
   await app.register(projectRoutes, {
     prefix: `${API_PREFIX}/projects`,
     memberships: singleWorkspaceMembershipProvider,
@@ -675,6 +683,7 @@ export async function createOssApp(opts: CreateOssAppOptions = {}) {
   const hostingService = hosting
     ? new HostingService(db, projects, hosting, {
         policy: noopResourcePolicyHooks,
+        onboarding,
         edgeDns: new WildcardEdgeDnsAdapter({
           hostingDomain: hosting.HOSTING_DOMAIN,
           customDomainsEnabled: hosting.HOSTING_CUSTOM_DOMAINS !== 'false',

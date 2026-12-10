@@ -69,6 +69,11 @@ export function buildMachineInventory({
 /**
  * Decides whether `/machines` renders the Quickstart onboarding view or the fleet
  * inventory, and whether installation capability notices apply to the current view.
+ *
+ * Auto-Quickstart is gated on monotonic user graduation (`onboardingGraduated`),
+ * confirmed readiness (`onboardingReady` — fail-closed against auto-Quickstart
+ * while loading or on error), and active-workspace maturity (`workspaceHasResources`).
+ * Explicit `?quickstart=true` navigation always remains available on demand.
  */
 export function resolveMachinePagePresentation({
   choosingProject,
@@ -78,6 +83,9 @@ export function resolveMachinePagePresentation({
   narrowed,
   quickstartRequested,
   onboardingSkipped,
+  onboardingGraduated = false,
+  onboardingReady = true,
+  workspaceHasResources = false,
   managedReleasesAvailable,
   hostingError,
 }: {
@@ -88,6 +96,9 @@ export function resolveMachinePagePresentation({
   narrowed: boolean
   quickstartRequested: boolean
   onboardingSkipped: boolean
+  onboardingGraduated?: boolean
+  onboardingReady?: boolean
+  workspaceHasResources?: boolean
   managedReleasesAvailable: boolean | undefined
   hostingError: boolean
 }): {
@@ -96,7 +107,13 @@ export function resolveMachinePagePresentation({
   showManagedDeploymentsDisabled: boolean
 } {
   const isEmptyFleet = !choosingProject && !loading && hasPageData && entryCount === 0 && !narrowed
-  const showOnboarding = (quickstartRequested && !narrowed) || (isEmptyFleet && !onboardingSkipped)
+  const canAutoShowOnboarding =
+    isEmptyFleet &&
+    onboardingReady &&
+    !onboardingSkipped &&
+    !onboardingGraduated &&
+    !workspaceHasResources
+  const showOnboarding = (quickstartRequested && !narrowed) || canAutoShowOnboarding
   const showManagedDeploymentsDisabled =
     !showOnboarding &&
     !loading &&

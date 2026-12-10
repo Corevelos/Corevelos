@@ -8,6 +8,7 @@ import {
 import type { Db, Queryable } from '../db/pool.js'
 import { noopResourcePolicyHooks, type ResourcePolicyHooks } from '../ports/policy.js'
 import type { ProjectActor, ProjectService } from '../projects/service.js'
+import { noopOnboardingTracker, type OnboardingTracker } from '../onboarding/service.js'
 import type { AuthActor } from '../ports/auth.js'
 import { WildcardEdgeDnsAdapter, type HostingDnsConnectAdapter, type HostingEdgeDnsAdapter } from '../ports/hosting.js'
 import { AppError, badRequest, conflict, forbidden, notFound } from '../errors.js'
@@ -140,6 +141,7 @@ export class HostingService {
   private readonly dnsConnect: HostingDnsConnectAdapter | undefined
   private readonly releaseSyncQueue = new Map<string, Promise<void>>()
   private readonly policy: ResourcePolicyHooks
+  private readonly onboarding: OnboardingTracker
   constructor(private readonly db: Db, private readonly projects: ProjectService, private readonly settings: HostingConfig,
     overrides?: {
       github?: GitHubAppClient
@@ -148,8 +150,10 @@ export class HostingService {
       edgeDns?: HostingEdgeDnsAdapter
       dnsConnect?: HostingDnsConnectAdapter
       protectedDomains?: readonly string[]
+      onboarding?: OnboardingTracker
     }) {
     this.policy = overrides?.policy ?? overrides?.billing ?? noopResourcePolicyHooks
+    this.onboarding = overrides?.onboarding ?? noopOnboardingTracker
     this.releases = new HostedReleaseStore(
       db,
       settings.HOSTING_TRIAL_BUILD_OVERRIDE,
@@ -331,7 +335,9 @@ export class HostingService {
         INSERT INTO hosted_services (id,project_id,name,mode,port,hostname,public_port)
         VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`, [`svc_${id}`, body.projectId, body.name, body.mode, port, hostname, publicPort])).rows[0]!
     })
-    return this.ensureServiceDns(row)
+    const created = await this.ensureServiceDns(row)
+    this.onboarding.markAppCreated(actor.sub)
+    return created
   }
 
   private catalogAppEnabled(app: CatalogApp) {
@@ -420,7 +426,9 @@ export class HostingService {
     const result = volumeId
       ? await sandboxes.withCatalogVolume(actor, volumeId, input.projectId, create)
       : await create()
-    return { service: await this.ensureServiceDns(result.row), release: result.release }
+    const service = await this.ensureServiceDns(result.row)
+    this.onboarding.markAppCreated(actor.sub)
+    return { service, release: result.release }
   }
 
   private async ensureServiceDns(row: ServiceRow) {

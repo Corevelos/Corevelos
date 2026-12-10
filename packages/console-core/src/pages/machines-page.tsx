@@ -1,6 +1,7 @@
 import { ConsoleLink as Link, useConsoleNavigate } from '../runtime/console-link'
-import { ArrowLeft, ChevronLeft, ChevronRight, Layers, RefreshCw, SearchX, Server } from 'lucide-react'
-import { lazy, Suspense, useMemo, useState } from 'react'
+import { useConsoleSessionStore } from '../runtime/session-bridge'
+import { ArrowLeft, ArrowRight, ChevronLeft, ChevronRight, Layers, RefreshCw, SearchX, Server, Terminal } from 'lucide-react'
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
 import type { HostedService } from '@corevelos/contract'
 
 import { PageBody, PageHeader, PageShell } from '../components/layout/page'
@@ -11,16 +12,18 @@ import { Skeleton } from '../components/ui/skeleton'
 import { useHosting } from '../features/networking/api'
 import { ApplicationWorkspace } from '../features/networking/applications'
 import { CreateResourceMenu, resolveCreateMenuAvailability } from '../features/machines/create-resource-menu'
+import { CreateVmMethodsDialog, CreateVmMethodsPanel } from '../features/machines/create-vm-methods'
 import { DeployApplicationView, type DeployApplicationInitialPreset } from '../features/networking/deploy-application-dialog'
 import { MachinesOnboarding } from '../features/onboarding/machines-onboarding'
 import { ONBOARDING_HEADER } from '../features/onboarding/onboarding-config'
+import { useIsUserGraduatedLocal, useOnboardingStore } from '../features/onboarding/onboarding-state'
 import { CreateSandboxView, type CreateSandboxInitialPreset } from '../features/sandboxes/create-sandbox-dialog'
 import { FleetFilters } from '../features/sandboxes/fleet-filters'
 import { FleetTable } from '../features/sandboxes/fleet-table'
 import { RunsGroupTable } from '../features/sandboxes/runs-group-table'
 import { useActiveProject } from '../features/workspace/workspace-state'
 import { describeError, isNotFound } from '../lib/api/errors'
-import { useApiKeys, useSandboxPage, useTemplates } from '../lib/api/core-hooks'
+import { useApiKeys, useDismissQuickstart, useOnboarding, useSandboxPage, useTemplates } from '../lib/api/core-hooks'
 import { buildFleetQuery, describeLabelFilter, parseLabelFilters } from '../lib/fleet-filter'
 import {
   DEFAULT_MACHINE_PAGE_SIZE,
@@ -57,10 +60,17 @@ function ProjectResources({ search }: { search: MachinesPageSearch }) {
     search.deploy === 'github' || search.deployGitHub ? GITHUB_DEPLOY_PRESET : undefined,
   )
   const [skippedScopeKey, setSkippedScopeKey] = useState<string | null>(null)
+  const [vmMethodsOpen, setVmMethodsOpen] = useState(false)
   const [inventoryTab, setInventoryTab] = useState<'machines' | 'runs'>('machines')
   const [pageSize, setPageSize] = useState<number>(DEFAULT_MACHINE_PAGE_SIZE)
   const [cursorHistory, setCursorHistory] = useState<(string | undefined)[]>([])
   const active = useActiveProject()
+  const userId = useConsoleSessionStore((state) => state.userId)
+  const organizationId = useConsoleSessionStore((state) => state.organizationId)
+  const locallyGraduated = useIsUserGraduatedLocal(userId)
+  const markGraduated = useOnboardingStore((state) => state.markGraduated)
+  const onboarding = useOnboarding()
+  const dismissQuickstart = useDismissQuickstart()
   const projectId = search.project ?? active.activeProjectId
   const project = active.projects.find(item => item.id === projectId)
   const workspace = search.scope === 'workspace'
@@ -98,8 +108,35 @@ function ProjectResources({ search }: { search: MachinesPageSearch }) {
   const nextToken = page.data?.nextToken
   const paged = search.cursor !== undefined
   const choosingProject = !workspace && !search.project && active.isLoading
-  const loading = choosingProject || page.isPending || (!workspace && Boolean(projectId) && hosting.isPending)
+  const mineTotal = page.data?.activity
+    ? page.data.activity.mine.running +
+      page.data.activity.mine.paused +
+      page.data.activity.mine.pausing
+    : 0
+  const workspaceTotal = page.data?.activity
+    ? (page.data.activity.organization ?? page.data.activity.mine).running +
+      (page.data.activity.organization ?? page.data.activity.mine).paused +
+      (page.data.activity.organization ?? page.data.activity.mine).pausing
+    : undefined
+  const personalHasApps = organizationId === null && (caps?.services.length ?? 0) > 0
+  const onboardingGraduated =
+    locallyGraduated || Boolean(onboarding.data?.graduated) || mineTotal > 0 || personalHasApps
+  const workspaceHasResources =
+    (workspaceTotal ?? 0) > 0 || Boolean(onboarding.data?.workspaceHasApps)
+  const onboardingReady = onboardingGraduated || onboarding.isSuccess
   const narrowed = paged || filterMachines || Boolean(inventoryQuery?.trim())
+  const waitingForOnboarding =
+    !onboardingGraduated &&
+    !workspaceHasResources &&
+    !narrowed &&
+    !search.quickstart &&
+    entries.length === 0 &&
+    onboarding.isPending
+  const loading =
+    choosingProject ||
+    page.isPending ||
+    (!workspace && Boolean(projectId) && hosting.isPending) ||
+    waitingForOnboarding
   const refreshing = page.isFetching || hosting.isFetching
   const hostingFailure = hosting.error ? describeError(hosting.error) : undefined
   const machineFailure = page.error ? describeError(page.error) : undefined
@@ -111,9 +148,35 @@ function ProjectResources({ search }: { search: MachinesPageSearch }) {
     narrowed,
     quickstartRequested: Boolean(search.quickstart),
     onboardingSkipped,
+    onboardingGraduated,
+    onboardingReady,
+    workspaceHasResources,
     managedReleasesAvailable: caps?.managedReleasesAvailable,
     hostingError: Boolean(hosting.error),
   })
+
+  useEffect(() => {
+    if (!userId || locallyGraduated) return
+    if (onboarding.data?.graduated || mineTotal > 0 || personalHasApps) {
+      markGraduated(userId)
+    }
+  }, [userId, locallyGraduated, onboarding.data?.graduated, mineTotal, personalHasApps, markGraduated])
+
+  const quickstartOpenedManually =
+    Boolean(search.quickstart) && (onboardingGraduated || workspaceHasResources || entries.length > 0)
+
+  const handleExitQuickstart = () => {
+    setSkippedScopeKey(scopeKey)
+    if (!onboardingGraduated) {
+      dismissQuickstart.mutate()
+    }
+    if (search.quickstart) {
+      void navigate({
+        search: previous => ({ ...previous, quickstart: undefined }),
+        replace: true,
+      })
+    }
+  }
 
   const templates = useTemplates({ kind: 'template' }, { enabled: showOnboarding })
   const apiKeys = useApiKeys({ enabled: showOnboarding })
@@ -151,11 +214,6 @@ function ProjectResources({ search }: { search: MachinesPageSearch }) {
       replace: true,
     })
   }
-  const workspaceTotal = page.data?.activity
-    ? (page.data.activity.organization ?? page.data.activity.mine).running +
-      (page.data.activity.organization ?? page.data.activity.mine).paused +
-      (page.data.activity.organization ?? page.data.activity.mine).pausing
-    : undefined
   const visiblePageSizes = useMemo(
     () =>
       resolveVisiblePageSizes({
@@ -390,17 +448,9 @@ function ProjectResources({ search }: { search: MachinesPageSearch }) {
               type="button"
               variant="ghost"
               size="sm"
-              onClick={() => {
-                setSkippedScopeKey(scopeKey)
-                if (search.quickstart) {
-                  void navigate({
-                    search: previous => ({ ...previous, quickstart: undefined }),
-                    replace: true,
-                  })
-                }
-              }}
+              onClick={handleExitQuickstart}
             >
-              {ONBOARDING_HEADER.skipLabel}
+              {quickstartOpenedManually ? 'Back to Machines' : ONBOARDING_HEADER.skipLabel}
             </Button>
           </>
         ) : (
@@ -462,15 +512,7 @@ function ProjectResources({ search }: { search: MachinesPageSearch }) {
               apiKeys={apiKeys.data}
               apiKeysLoading={apiKeys.isPending}
               apiKeysError={apiKeys.isError}
-              onSkipOnboarding={() => {
-                setSkippedScopeKey(scopeKey)
-                if (search.quickstart) {
-                  void navigate({
-                    search: previous => ({ ...previous, quickstart: undefined }),
-                    replace: true,
-                  })
-                }
-              }}
+              onSkipOnboarding={handleExitQuickstart}
               onDeployPreset={(preset) => {
                 setDeployPreset(preset)
                 void navigate({ search: previous => ({ ...previous, deploy: 'app' }) })
@@ -587,49 +629,61 @@ function ProjectResources({ search }: { search: MachinesPageSearch }) {
               </Alert>
             ) : null}
             {!choosingProject && entries.length ? (
-              <FleetTable key={workspace ? 'workspace' : projectId} entries={entries} search={search} workspace={workspace} projectNames={projectNames} />
+              <>
+                <FleetTable key={workspace ? 'workspace' : projectId} entries={entries} search={search} workspace={workspace} projectNames={projectNames} />
+                <div className="flex items-center justify-center border-t border-border-subtle px-4 py-2 text-xs text-text-muted">
+                  <button
+                    type="button"
+                    onClick={() => setVmMethodsOpen(true)}
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium text-text-muted transition-colors hover:bg-secondary-bg-hover hover:text-text-primary focus-visible:outline-none"
+                  >
+                    <Terminal className="size-3.5" aria-hidden />
+                    <span>Other ways to create VMs</span>
+                    <ArrowRight className="size-3 text-text-faint" aria-hidden />
+                  </button>
+                </div>
+              </>
             ) : loading ? (
               <div className="space-y-2 px-4 py-3" aria-label="Loading inventory">
                 {[0, 1, 2, 3].map(row => <Skeleton key={row} className="h-10 w-full" />)}
               </div>
             ) : page.data ? (
-              <EmptyState
-                icon={SearchX}
-                title={narrowed ? 'No matching resources on this page' : 'No machines or applications yet'}
-                description={narrowed
-                  ? 'Try a different search or clear the filters.'
-                  : 'Use Create new above to launch a VM or deploy an app, or revisit Quickstart.'}
-                action={!narrowed ? (
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    size="sm"
-                    onClick={() => void navigate({ search: previous => ({ ...previous, quickstart: true }) })}
-                  >
-                    Quickstart
-                  </Button>
-                ) : (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => void navigate({
-                      search: previous => ({
-                        ...previous,
-                        q: undefined,
-                        appQuery: undefined,
-                        state: undefined,
-                        label: undefined,
-                        cursor: undefined,
-                        quickstart: undefined,
-                      }),
-                      replace: true,
-                    })}
-                  >
-                    Clear filters
-                  </Button>
-                )}
-              />
+              narrowed ? (
+                <EmptyState
+                  icon={SearchX}
+                  title="No matching resources on this page"
+                  description="Try a different search or clear the filters."
+                  action={(
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => void navigate({
+                        search: previous => ({
+                          ...previous,
+                          q: undefined,
+                          appQuery: undefined,
+                          state: undefined,
+                          label: undefined,
+                          cursor: undefined,
+                          quickstart: undefined,
+                        }),
+                        replace: true,
+                      })}
+                    >
+                      Clear filters
+                    </Button>
+                  )}
+                />
+              ) : (
+                <div className="px-5 py-7">
+                  <CreateVmMethodsPanel
+                    variant="inline"
+                    projectId={projectId ?? undefined}
+                    projectName={project?.name}
+                  />
+                </div>
+              )
             ) : null}
 
             {showPaginationBar ? (
@@ -714,6 +768,12 @@ function ProjectResources({ search }: { search: MachinesPageSearch }) {
         </>
         )}
       </PageBody>
+      <CreateVmMethodsDialog
+        open={vmMethodsOpen}
+        onOpenChange={setVmMethodsOpen}
+        projectId={projectId ?? undefined}
+        projectName={project?.name}
+      />
     </PageShell>
   )
 }

@@ -50,7 +50,11 @@ export const hostingRoutes: FastifyPluginAsyncZod<{
   maxSandboxTimeoutSeconds?: number
 }> = async (app, { db, hosting, services: providedServices, policy: providedPolicy, edgeDns, imageReclaims, maxSandboxTimeoutSeconds }) => {
   const policy: ResourcePolicyHooks = providedPolicy ?? app.policy ?? noopResourcePolicyHooks
-  const services = providedServices ?? new HostingService(db, app.projects, hosting, { policy, ...(edgeDns ? { edgeDns } : {}) })
+  const services = providedServices ?? new HostingService(db, app.projects, hosting, {
+    policy,
+    ...(edgeDns ? { edgeDns } : {}),
+    ...(app.onboarding ? { onboarding: app.onboarding } : {}),
+  })
   const canManageEnvironment = (actor: AuthActor, projectId: string) =>
     actor.viaApiKey ? Promise.resolve(false) : app.projects.canManageProject(actor, projectId)
   const requireEnvironmentManager = async (actor: AuthActor, id: string) => {
@@ -292,6 +296,7 @@ export const hostingRoutes: FastifyPluginAsyncZod<{
       }
       app.audit.record(actor, { action: 'hosting.release.create', resourceType: 'hosted_service', resourceId: service.id,
         details: { releaseId: release.id } })
+      app.onboarding?.markAppCreated(actor.sub)
       return reply.code(202).send(release)
     })
     routes.post('/services/:id/releases/:releaseId/retry', {

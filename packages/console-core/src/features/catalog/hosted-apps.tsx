@@ -16,6 +16,7 @@ import { Button } from '../../components/ui/button'
 import { Field } from '../../components/ui/field'
 import { Input } from '../../components/ui/input'
 import { hostingKeys } from '../networking/api'
+import { markCurrentUserGraduated } from '../onboarding/onboarding-state'
 import { networkSelectClass } from '../networking/service-dialogs'
 import { apiRequest } from '../../lib/api/client'
 import { coreApi as api } from '../../lib/api/core-endpoints'
@@ -84,6 +85,8 @@ export function DeployCatalogView({
       })
     },
     onSuccess: ({ service }) => {
+      markCurrentUserGraduated()
+      void client.invalidateQueries({ queryKey: queryKeys.onboarding.root })
       void navigate({
         to: '/machines',
         search: { project: service.projectId, service: service.id, section: 'deployments' },

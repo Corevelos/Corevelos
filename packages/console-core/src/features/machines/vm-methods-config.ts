@@ -1,0 +1,340 @@
+/**
+ * Compact, verified command snippets and coding-agent prompts for
+ * "Other ways to create VMs" (CLI, Python, JS, and Hosted + Local MCP).
+ */
+
+export type CreateVmMethodId = 'cli' | 'python' | 'javascript' | 'mcp'
+
+export interface CreateVmMethodMeta {
+  readonly id: CreateVmMethodId
+  readonly label: string
+}
+
+export const CREATE_VM_METHODS: readonly CreateVmMethodMeta[] = [
+  { id: 'cli', label: 'CLI' },
+  { id: 'python', label: 'Python' },
+  { id: 'javascript', label: 'JS' },
+  { id: 'mcp', label: 'MCP' },
+] as const
+
+export const DEFAULT_SDK_API_URL = 'https://api.corevelos.com'
+
+export interface VmMethodSnippets {
+  readonly usesDefaultApiUrl: boolean
+  readonly cli: {
+    readonly install: string
+    readonly authLabel: 'Sign in' | 'Configure'
+    readonly auth: string
+    readonly supportsBrowserAuth: boolean
+    readonly create: string
+  }
+  readonly python: {
+    readonly install: string
+    readonly create: string
+  }
+  readonly javascript: {
+    readonly install: string
+    readonly create: string
+  }
+  readonly mcp: {
+    readonly hostedUrl: string
+    readonly hostedConfig: string
+    readonly localInstall: string
+  }
+}
+
+export function resolveMcpEndpointUrl(apiUrl: string): string {
+  return `${apiUrl.replace(/\/+$/, '')}/mcp`
+}
+
+export function buildVmMethodSnippets({
+  apiUrl,
+  edition = 'cloud',
+}: {
+  apiUrl: string
+  edition?: 'oss' | 'cloud'
+  projectId?: string | null
+}): VmMethodSnippets {
+  const normalizedApi = apiUrl.replace(/\/+$/, '')
+  const usesDefaultApiUrl = normalizedApi === DEFAULT_SDK_API_URL
+  const supportsBrowserAuth = edition !== 'oss'
+  const mcpUrl = resolveMcpEndpointUrl(normalizedApi)
+
+  const cliAuth = supportsBrowserAuth
+    ? usesDefaultApiUrl
+      ? 'corevelos auth login'
+      : [`corevelos auth configure --api-url ${normalizedApi}`, 'corevelos auth login'].join('\n')
+    : [`corevelos auth configure --api-url ${normalizedApi}`, 'export COREVELOS_API_KEY="cv_..."'].join('\n')
+
+  return {
+    usesDefaultApiUrl,
+    cli: {
+      install: 'npm install -g @corevelos/cli',
+      authLabel: supportsBrowserAuth ? 'Sign in' : 'Configure',
+      auth: cliAuth,
+      supportsBrowserAuth,
+      create: 'corevelos sandbox create',
+    },
+    python: {
+      install: 'pip install corevelos',
+      create: [
+        'from corevelos import Sandbox',
+        '',
+        'sandbox = Sandbox.create()',
+        'result = sandbox.commands.run("echo \'Hello from Corevelos\'")',
+        'print(result["stdout"])',
+      ].join('\n'),
+    },
+    javascript: {
+      install: 'npm install corevelos',
+      create: [
+        "import { Sandbox } from 'corevelos'",
+        '',
+        'const sandbox = await Sandbox.create()',
+        'const result = await sandbox.commands.run("echo \'Hello from Corevelos\'")',
+        'console.log(result.stdout)',
+      ].join('\n'),
+    },
+    mcp: {
+      hostedUrl: mcpUrl,
+      hostedConfig: [
+        '{',
+        '  "mcpServers": {',
+        `    "corevelos": { "type": "http", "url": "${mcpUrl}", "headers": { "Authorization": "Bearer cv_..." } }`,
+        '  }',
+        '}',
+      ].join('\n'),
+      localInstall: [
+        'npx -y @corevelos/mcp-server',
+        'corevelos mcp config --client cursor',
+      ].join('\n'),
+    },
+  }
+}
+
+export type CodeLanguage = 'bash' | 'python' | 'typescript' | 'json' | 'url'
+
+export type SyntaxTokenKind =
+  | 'plain'
+  | 'keyword'
+  | 'command'
+  | 'string'
+  | 'property'
+  | 'number'
+  | 'punctuation'
+
+export interface SyntaxToken {
+  readonly kind: SyntaxTokenKind
+  readonly text: string
+}
+
+const BASH_KEYWORDS = new Set(['export', 'if', 'then', 'fi', 'for', 'do', 'done'])
+const BASH_COMMANDS = new Set(['npm', 'npx', 'pnpm', 'pip', 'corevelos', 'curl', 'node', 'python3'])
+const PY_KEYWORDS = new Set(['from', 'import', 'try', 'finally', 'except', 'as', 'with', 'async', 'await', 'def', 'return'])
+const TS_KEYWORDS = new Set(['import', 'from', 'const', 'let', 'var', 'await', 'async', 'try', 'finally', 'catch', 'return', 'new'])
+const BUILTIN_FUNCS = new Set(['Sandbox', 'AsyncSandbox', 'CorevelosClient', 'print', 'console'])
+
+function tokenizeBashLine(line: string): SyntaxToken[] {
+  const tokens: SyntaxToken[] = []
+  const pattern =
+    /"(?:\\.|[^"])*"|'(?:\\.|[^'])*'|(?:\$\(|\$\{?[A-Za-z_][A-Za-z0-9_]*\}?)|--?[A-Za-z][A-Za-z0-9-]*|\b[A-Z][A-Z0-9_]{2,}(?==)|\b[a-z_][a-z0-9_]*(?==)|\b\d+(?:_\d+)*\b|[A-Za-z0-9@._/:+-]+|[=();|&]+|\s+/g
+
+  let isCommandPosition = true
+  for (const match of line.matchAll(pattern)) {
+    const text = match[0]
+    if (/^\s+$/.test(text)) {
+      tokens.push({ kind: 'plain', text })
+      continue
+    }
+    if (text.startsWith('"') || text.startsWith("'")) {
+      tokens.push({ kind: 'string', text })
+      isCommandPosition = false
+    } else if (text === '$(' || text === ')' || text === '=' || text === '--') {
+      tokens.push({ kind: 'punctuation', text })
+      if (text === '$(') isCommandPosition = true
+    } else if (text.startsWith('$')) {
+      tokens.push({ kind: 'number', text })
+      isCommandPosition = false
+    } else if (/^--?[A-Za-z]/.test(text)) {
+      tokens.push({ kind: 'property', text })
+      isCommandPosition = false
+    } else if (BASH_KEYWORDS.has(text)) {
+      tokens.push({ kind: 'keyword', text })
+      isCommandPosition = false
+    } else if (BASH_COMMANDS.has(text) && isCommandPosition) {
+      tokens.push({ kind: 'command', text })
+      isCommandPosition = false
+    } else if (/^[A-Z][A-Z0-9_]{2,}$/.test(text)) {
+      tokens.push({ kind: 'property', text })
+      isCommandPosition = false
+    } else if (/^[a-z_][a-z0-9_]*$/.test(text) && line.slice((match.index ?? 0) + text.length).startsWith('=')) {
+      tokens.push({ kind: 'number', text })
+      isCommandPosition = false
+    } else if (/^\d+(?:_\d+)*$/.test(text)) {
+      tokens.push({ kind: 'number', text })
+      isCommandPosition = false
+    } else if (/^https?:\/\//.test(text) || (text.startsWith('@') && text.includes('/'))) {
+      tokens.push({ kind: 'string', text })
+      isCommandPosition = false
+    } else {
+      tokens.push({ kind: 'plain', text })
+      isCommandPosition = false
+    }
+  }
+  return tokens
+}
+
+function tokenizeCodeLine(line: string, keywords: ReadonlySet<string>): SyntaxToken[] {
+  const tokens: SyntaxToken[] = []
+  const pattern =
+    /"(?:\\.|[^"])*"|'(?:\\.|[^'])*'|\b\d+(?:_\d+)*\b|[A-Za-z_][A-Za-z0-9_]*|[{}()[\].,:=;]+|\s+/g
+
+  for (const match of line.matchAll(pattern)) {
+    const text = match[0]
+    const index = match.index ?? 0
+    const rest = line.slice(index + text.length)
+    if (/^\s+$/.test(text)) {
+      tokens.push({ kind: 'plain', text })
+    } else if (text.startsWith('"') || text.startsWith("'")) {
+      tokens.push({ kind: 'string', text })
+    } else if (/^\d+(?:_\d+)*$/.test(text)) {
+      tokens.push({ kind: 'number', text })
+    } else if (/^[{}()[\].,:=;]+$/.test(text)) {
+      tokens.push({ kind: 'punctuation', text })
+    } else if (keywords.has(text)) {
+      tokens.push({ kind: 'keyword', text })
+    } else if (BUILTIN_FUNCS.has(text) || /^\s*\(/.test(rest)) {
+      tokens.push({ kind: 'command', text })
+    } else if (/^\s*(?::|=[^=])/.test(rest)) {
+      tokens.push({ kind: 'property', text })
+    } else {
+      tokens.push({ kind: 'plain', text })
+    }
+  }
+  return tokens
+}
+
+function tokenizeJsonLine(line: string): SyntaxToken[] {
+  const tokens: SyntaxToken[] = []
+  const pattern = /"(?:\\.|[^"])*"(?=\s*:)|"(?:\\.|[^"])*"|\b(?:true|false|null)\b|\b\d+\b|[{}[\]:,]+|\s+/g
+  for (const match of line.matchAll(pattern)) {
+    const text = match[0]
+    const rest = line.slice((match.index ?? 0) + text.length)
+    if (/^\s+$/.test(text)) {
+      tokens.push({ kind: 'plain', text })
+    } else if (text.startsWith('"')) {
+      tokens.push({ kind: /^\s*:/.test(rest) ? 'property' : 'string', text })
+    } else if (/^(?:true|false|null)$/.test(text)) {
+      tokens.push({ kind: 'keyword', text })
+    } else if (/^\d+$/.test(text)) {
+      tokens.push({ kind: 'number', text })
+    } else {
+      tokens.push({ kind: 'punctuation', text })
+    }
+  }
+  return tokens
+}
+
+function tokenizeUrlLine(line: string): SyntaxToken[] {
+  const match = /^(https?:\/\/)([^/]+)(.*)$/.exec(line)
+  if (!match) return [{ kind: 'string', text: line }]
+  const out: SyntaxToken[] = [
+    { kind: 'punctuation', text: match[1]! },
+    { kind: 'command', text: match[2]! },
+  ]
+  if (match[3]) out.push({ kind: 'string', text: match[3] })
+  return out
+}
+
+/**
+ * Lightweight, React-safe tokenizer for the 4 VM creation tabs so commands
+ * render with crisp IDE-style syntax colors and zero external highlight deps.
+ */
+export function tokenizeCodeSnippet(code: string, language: CodeLanguage): SyntaxToken[][] {
+  return code.split('\n').map((line) => {
+    if (language === 'bash') return tokenizeBashLine(line)
+    if (language === 'python') return tokenizeCodeLine(line, PY_KEYWORDS)
+    if (language === 'typescript') return tokenizeCodeLine(line, TS_KEYWORDS)
+    if (language === 'json') return tokenizeJsonLine(line)
+    return tokenizeUrlLine(line)
+  })
+}
+
+/**
+ * Generates a secret-safe, method-aware prompt to paste into a coding agent
+ * (Claude Code, Codex, Cursor, etc.).
+ */
+export function buildVmMethodAgentPrompt({
+  method,
+  apiUrl,
+  consoleKeysUrl,
+  edition = 'cloud',
+  projectId,
+  projectName,
+}: {
+  method: CreateVmMethodId
+  apiUrl: string
+  consoleKeysUrl: string
+  edition?: 'oss' | 'cloud'
+  projectId?: string | null
+  projectName?: string
+}): string {
+  const normalizedApi = apiUrl.replace(/\/+$/, '')
+  const usesDefaultApiUrl = normalizedApi === DEFAULT_SDK_API_URL
+  const supportsBrowserAuth = edition !== 'oss'
+  const mcpUrl = resolveMcpEndpointUrl(normalizedApi)
+  const projectHint = projectId
+    ? projectName
+      ? `project "${projectName}" (${projectId})`
+      : `project ${projectId}`
+    : 'my active Corevelos project'
+  const envStep = `Use ${normalizedApi} as COREVELOS_API_URL and read COREVELOS_API_KEY from my private environment. If COREVELOS_API_KEY is missing, pause and ask me to mint a project API key at ${consoleKeysUrl} and export it privately. Never ask for the key in chat or write secrets into versioned files.`
+
+  if (method === 'cli') {
+    const projectFlag = projectId ? ` --project ${projectId}` : ''
+    const authStep = supportsBrowserAuth
+      ? usesDefaultApiUrl
+        ? `2. Sign in via browser (\`corevelos auth login\`), or for headless automation ${envStep}`
+        : `2. Configure the endpoint (\`corevelos auth configure --api-url ${normalizedApi}\`) and sign in via browser (\`corevelos auth login\`), or for headless automation ${envStep}`
+      : `2. Configure the endpoint (\`corevelos auth configure --api-url ${normalizedApi}\`). ${envStep}`
+    return [
+      `Set up the Corevelos CLI and help me launch a MicroVM in ${projectHint}.`,
+      '',
+      '1. Check `corevelos --version`; if missing, install `@corevelos/cli` (`npm install -g @corevelos/cli`).',
+      authStep,
+      '3. Verify access with `corevelos auth status` and `corevelos sandbox list`.',
+      `4. Propose a \`corevelos sandbox create${projectFlag}\` command and wait for my approval before creating a VM.`,
+    ].join('\n')
+  }
+
+  if (method === 'python') {
+    return [
+      `Integrate the Corevelos Python SDK (\`corevelos\`) to create and manage MicroVMs in ${projectHint}.`,
+      '',
+      '1. Install `corevelos` (`pip install corevelos`, Python >= 3.10).',
+      `2. ${envStep}`,
+      '3. Wire `Sandbox.create()` with `sandbox.commands.run(...)` (platform defaults handle template and timeouts automatically; omit `project_id` with project-bound API keys).',
+      '4. Show me the diff and wait for my approval before running a live VM.',
+    ].join('\n')
+  }
+
+  if (method === 'javascript') {
+    return [
+      `Integrate the Corevelos TypeScript/JS SDK (\`corevelos\`) to create and manage MicroVMs in ${projectHint}.`,
+      '',
+      '1. Install `corevelos` (`npm install corevelos`, Node >= 20.19).',
+      `2. ${envStep}`,
+      '3. Wire `await Sandbox.create()` with `await sandbox.commands.run(...)` (platform defaults handle template and timeouts automatically; omit `projectId` with project-bound API keys).',
+      '4. Show me the diff and wait for my approval before running a live VM.',
+    ].join('\n')
+  }
+
+  return [
+    `Connect my coding agent to Corevelos MCP for ${projectHint}.`,
+    '',
+    `1. Prefer Hosted Streamable HTTP MCP at ${mcpUrl} (\`Authorization: Bearer $COREVELOS_API_KEY\`). For local stdio MCP, run \`npx -y @corevelos/mcp-server\` or \`corevelos mcp config --client <claude|cursor|windsurf|vscode>\`.`,
+    `2. ${envStep}`,
+    '3. Preserve existing MCP servers in my client config and never inline raw keys in committed files.',
+    '4. Verify with `list_sandboxes` and wait for my approval before creating a VM.',
+  ].join('\n')
+}

@@ -44,7 +44,9 @@ import { Skeleton } from '../../components/ui/skeleton'
 import { Switch } from '../../components/ui/switch'
 import { ConsoleLink } from '../../runtime/console-link'
 import { apiRequest, apiRequestVoid } from '../../lib/api/client'
+import { coreQueryKeys as queryKeys } from '../../lib/api/core-keys'
 import { describeError } from '../../lib/api/errors'
+import { markCurrentUserGraduated } from '../onboarding/onboarding-state'
 import { SERVICE_ACCESS } from '../../lib/hosting'
 import { cn } from '../../lib/utils'
 import { ChoiceCard, FormSection, SegmentedControl, SettingRow } from '../sandboxes/create-vm/form-primitives'
@@ -411,6 +413,7 @@ function ConfigureDeployment({
     }) => {
       const target = created.current ?? (await createHostedService(app!))
       created.current = target
+      markCurrentUserGraduated()
       if (environment.length > 0 && !envSaved.current) {
         await apiRequest(HostedEnvironmentSchema, {
           method: 'PATCH',
@@ -428,7 +431,11 @@ function ConfigureDeployment({
       await apiRequest(HostedReleaseSchema, { method: 'POST', path: `${hostingPath}/${target.id}/releases`, body: release })
       return target
     },
-    onSuccess: onDeployed,
+    onSuccess: (target) => {
+      markCurrentUserGraduated()
+      void client.invalidateQueries({ queryKey: queryKeys.onboarding.root })
+      onDeployed(target)
+    },
     onSettled: () => void client.invalidateQueries({ queryKey: hostingKeys.all }),
   })
   const busy = deploy.isPending

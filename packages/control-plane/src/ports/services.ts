@@ -11,6 +11,7 @@ import '@fastify/websocket'
 import type { AuditService } from '../audit/service.js'
 import type { IdempotencyService } from '../idempotency/service.js'
 import type { KeyService } from '../keys/service.js'
+import type { OnboardingService } from '../onboarding/service.js'
 import type { OtelService } from '../otel/service.js'
 import type { ProjectService } from '../projects/service.js'
 import type { SchedulesService } from '../schedules/service.js'
@@ -41,5 +42,6 @@ declare module 'fastify' {
     cubeOps: CubeOpsClient
     nodeCapacity: NodeCapacitySource
     policy?: ResourcePolicyHooks
+    onboarding?: OnboardingService
   }
 }

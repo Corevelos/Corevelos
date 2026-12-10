@@ -32,6 +32,7 @@ import {
 import type { TransferProgress } from '../api/client'
 import { coreApi as api } from '../api/core-endpoints'
 import { coreQueryKeys as queryKeys } from '../api/core-keys'
+import { markCurrentUserGraduated } from '../../features/onboarding/onboarding-state'
 import { basename, truncateId } from '../format'
 
 export interface IntentContext {
@@ -155,8 +156,12 @@ export const coreIntents = {
     name: 'sandbox.create',
     input: CreateSandboxBodySchema,
     label: (input) => `Create a machine from ${input.template ?? 'the default template'}`,
-    run: (input, context) => api.createSandbox(input, context.signal),
-    invalidates: () => [queryKeys.sandboxes.listAll],
+    run: async (input, context) => {
+      const created = await api.createSandbox(input, context.signal)
+      markCurrentUserGraduated()
+      return created
+    },
+    invalidates: () => [queryKeys.sandboxes.listAll, queryKeys.onboarding.root],
     backgroundRefresh: true,
   }),
 
@@ -225,8 +230,12 @@ export const coreIntents = {
     name: 'sandbox.fork',
     input: ForkInputSchema,
     label: (input) => `Fork ${short(input.sandboxId)}`,
-    run: ({ sandboxId, ...body }, context) => api.forkSandbox(sandboxId, body, context.signal),
-    invalidates: () => [queryKeys.sandboxes.listAll, queryKeys.snapshots.listAll],
+    run: async ({ sandboxId, ...body }, context) => {
+      const forked = await api.forkSandbox(sandboxId, body, context.signal)
+      markCurrentUserGraduated()
+      return forked
+    },
+    invalidates: () => [queryKeys.sandboxes.listAll, queryKeys.snapshots.listAll, queryKeys.onboarding.root],
   }),
 
   /**

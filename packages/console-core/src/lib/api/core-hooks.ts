@@ -31,6 +31,7 @@ import {
   type ListSnapshotsResponse,
   type ListTemplatesQuery,
   type LogsQuery,
+  type OnboardingState,
   type PreviewUrlsResponse,
   type ProcessInfoDto,
   type ProcessOutputResponse,
@@ -55,6 +56,7 @@ import {
 
 import { consoleEnv } from '../../runtime/env'
 import { useConsoleSessionStore } from '../../runtime/session-bridge'
+import { useOnboardingStore } from '../../features/onboarding/onboarding-state'
 import {
   fileSystemTransport,
   type DirectoryListing,
@@ -901,6 +903,50 @@ export function useDeleteVelosCredential() {
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.velos.credentials })
       void queryClient.invalidateQueries({ queryKey: queryKeys.velos.providers })
+    },
+  })
+}
+
+// ── Quickstart onboarding graduation ────────────────────────────────────────
+
+export function useOnboarding(
+  options: { enabled?: boolean } = {},
+): UseQueryResult<OnboardingState> {
+  const authenticated = useConsoleSessionStore((state) => state.authenticated)
+  const userId = useConsoleSessionStore((state) => state.userId)
+  const organizationId = useConsoleSessionStore((state) => state.organizationId)
+  const enabled = authenticated && userId !== null && (options.enabled ?? true)
+
+  return useQuery({
+    queryKey: queryKeys.onboarding.state({ userId, organizationId }),
+    queryFn: ({ signal }) => api.getOnboarding(signal),
+    enabled,
+    staleTime: (query) => (query.state.data?.graduated ? Infinity : 60_000),
+    retry: false,
+  })
+}
+
+export function useDismissQuickstart() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: () => api.dismissQuickstart(),
+    onMutate: () => {
+      const { userId, organizationId } = useConsoleSessionStore.getState()
+      if (userId) useOnboardingStore.getState().markGraduated(userId)
+      const key = queryKeys.onboarding.state({ userId, organizationId })
+      const now = new Date().toISOString()
+      queryClient.setQueryData<OnboardingState>(key, (previous) => ({
+        graduated: true,
+        workspaceHasApps: previous?.workspaceHasApps ?? false,
+        firstVmAt: previous?.firstVmAt ?? null,
+        firstAppAt: previous?.firstAppAt ?? null,
+        quickstartDismissedAt: previous?.quickstartDismissedAt ?? now,
+      }))
+    },
+    onSuccess: (updated) => {
+      const { userId, organizationId } = useConsoleSessionStore.getState()
+      if (userId && updated.graduated) useOnboardingStore.getState().markGraduated(userId)
+      queryClient.setQueryData(queryKeys.onboarding.state({ userId, organizationId }), updated)
     },
   })
 }

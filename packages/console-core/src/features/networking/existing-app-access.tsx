@@ -6,7 +6,9 @@ import { Alert } from '../../components/ui/alert'
 import { Button } from '../../components/ui/button'
 import { Field } from '../../components/ui/field'
 import { Input } from '../../components/ui/input'
+import { coreQueryKeys as queryKeys } from '../../lib/api/core-keys'
 import { describeError } from '../../lib/api/errors'
+import { markCurrentUserGraduated } from '../onboarding/onboarding-state'
 import { SERVICE_ACCESS, suggestedServiceName } from '../../lib/hosting'
 import { bindHostedService, createHostedService, hostingKeys } from './api'
 import { networkSelectClass } from './service-dialogs'
@@ -32,10 +34,15 @@ export function ExistingAppAccess({ machine, projectId, publicTcpAvailable, onDo
     mutationFn: async ({ body, manualSetup }: { body: CreateHostedService; manualSetup: boolean }) => {
       const app = reserved ?? await createHostedService(body, true)
       setReserved(app)
+      markCurrentUserGraduated()
       if (!manualSetup) await bindHostedService(app.id, machine.sandboxId, true, true)
       return app
     },
-    onSuccess: onDone,
+    onSuccess: (app) => {
+      markCurrentUserGraduated()
+      void client.invalidateQueries({ queryKey: queryKeys.onboarding.root })
+      onDone(app)
+    },
     onSettled: () => void client.invalidateQueries({ queryKey: hostingKeys.all }),
   })
 

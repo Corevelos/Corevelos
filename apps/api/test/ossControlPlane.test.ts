@@ -83,6 +83,7 @@ test('OSS migrations create ONLY core + OSS tables and ZERO Cloud billing/WorkOS
       'velos_credentials',
       'oss_local_users',
       'oss_local_sessions',
+      'user_onboarding_state',
       'webhook_endpoints',
       'schedules',
     ]) {
