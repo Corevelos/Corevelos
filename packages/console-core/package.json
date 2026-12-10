@@ -90,7 +90,6 @@
     "./features/sandboxes/sandbox-state": "./src/features/sandboxes/sandbox-state.tsx",
     "./features/sandboxes/snapshot-status": "./src/features/sandboxes/snapshot-status.tsx",
     "./features/sandboxes/snapshots-panel": "./src/features/sandboxes/snapshots-panel.tsx",
-    "./features/sandboxes/template-picker": "./src/features/sandboxes/template-picker.tsx",
     "./features/sandboxes/terminal-panel": "./src/features/sandboxes/terminal-panel.tsx",
     "./features/sandboxes/use-log-stream": "./src/features/sandboxes/use-log-stream.ts",
     "./features/sandboxes/volume-mounts-field": "./src/features/sandboxes/volume-mounts-field.tsx",

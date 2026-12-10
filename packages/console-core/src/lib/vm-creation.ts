@@ -43,6 +43,8 @@ export interface TemplateSizingEvaluation {
 export interface VmSizeSpec {
   readonly id: VmSizeId
   readonly label: VmSizeId
+  /** Plain-English size name for people who do not think in vCPUs. */
+  readonly name: string
   readonly vcpu: number
   readonly ramGb: number
   /** Exact human-readable spec string displayed inside the size box and summary. */
@@ -63,6 +65,7 @@ export const VM_SIZES: readonly VmSizeSpec[] = [
   {
     id: 'S',
     label: 'S',
+    name: 'Small',
     vcpu: 1,
     ramGb: 2,
     spec: '1 vCPU / 2 GB RAM',
@@ -75,6 +78,7 @@ export const VM_SIZES: readonly VmSizeSpec[] = [
   {
     id: 'M',
     label: 'M',
+    name: 'Medium',
     vcpu: 2,
     ramGb: 4,
     spec: '2 vCPU / 4 GB RAM',
@@ -87,6 +91,7 @@ export const VM_SIZES: readonly VmSizeSpec[] = [
   {
     id: 'L',
     label: 'L',
+    name: 'Large',
     vcpu: 4,
     ramGb: 8,
     spec: '4 vCPU / 8 GB RAM',
@@ -99,6 +104,7 @@ export const VM_SIZES: readonly VmSizeSpec[] = [
   {
     id: 'XL',
     label: 'XL',
+    name: 'X-Large',
     vcpu: 8,
     ramGb: 16,
     spec: '8 vCPU / 16 GB RAM',
@@ -111,6 +117,7 @@ export const VM_SIZES: readonly VmSizeSpec[] = [
   {
     id: 'XXL',
     label: 'XXL',
+    name: '2X-Large',
     vcpu: 16,
     ramGb: 32,
     spec: '16 vCPU / 32 GB RAM',
@@ -503,4 +510,145 @@ export function redactSandboxPayloadForPreview(
     }
   }
   return out
+}
+
+/** Compact spec used in cards and summaries, e.g. `1 vCPU · 2 GB`. */
+export function formatSizeSpec(size: Pick<VmSizeSpec, 'vcpu' | 'ramGb'>): string {
+  return `${size.vcpu} vCPU · ${size.ramGb} GB`
+}
+
+export interface LifetimeDescriptionInput {
+  readonly unlimited: boolean
+  readonly seconds: number | undefined
+  readonly autoPause: boolean
+  readonly autoResume: boolean
+}
+
+/**
+ * One plain-English sentence describing what happens to the machine over time,
+ * shared by the lifetime section and the launch summary so both always agree.
+ */
+export function describeLifetime(input: LifetimeDescriptionInput): string {
+  if (input.unlimited) return 'Runs until you stop or delete it'
+  const after = input.seconds === undefined ? 'a set time' : formatCompactDuration(input.seconds)
+  if (!input.autoPause) return `Deleted after ${after}`
+  return input.autoResume
+    ? `Pauses after ${after}, wakes on preview traffic`
+    : `Pauses after ${after}, resume any time`
+}
+
+/** First sentence of a template guide, so gallery cards stay scannable. */
+export function summarizeTemplateDescription(description: string | undefined): string | undefined {
+  const text = description?.replace(/\s+/g, ' ').trim()
+  if (!text) return undefined
+  const end = text.search(/[.!?](\s|$)/)
+  return end === -1 ? text : text.slice(0, end + 1)
+}
+
+export type LaunchSnippetLanguage = 'curl' | 'javascript' | 'python'
+
+export const LAUNCH_SNIPPET_LANGUAGES: readonly { id: LaunchSnippetLanguage; label: string }[] = [
+  { id: 'curl', label: 'cURL' },
+  { id: 'javascript', label: 'JavaScript' },
+  { id: 'python', label: 'Python' },
+]
+
+/** Placeholder written instead of environment variable values in shareable code. */
+export const REDACTED_ENV_VALUE = '<redacted>'
+
+function redactSandboxPayloadForCode(payload: CreateSandboxBodyInput): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(payload)) {
+    if (value === undefined) continue
+    out[key] = key === 'envs' && value && typeof value === 'object'
+      ? Object.fromEntries(Object.keys(value).map((envKey) => [envKey, REDACTED_ENV_VALUE]))
+      : value
+  }
+  return out
+}
+
+function indentLines(text: string, prefix: string): string {
+  return text.split('\n').map((line, index) => (index === 0 ? line : `${prefix}${line}`)).join('\n')
+}
+
+/** Serialises JSON-compatible data as a Python literal (`True`/`False`/`None`). */
+export function toPythonLiteral(value: unknown, depth = 0): string {
+  const pad = '    '.repeat(depth + 1)
+  const closePad = '    '.repeat(depth)
+  if (value === null || value === undefined) return 'None'
+  if (value === true) return 'True'
+  if (value === false) return 'False'
+  if (typeof value === 'number') return Number.isFinite(value) ? String(value) : 'None'
+  if (typeof value === 'string') return JSON.stringify(value)
+  if (Array.isArray(value)) {
+    if (value.length === 0) return '[]'
+    return `[\n${value.map((item) => `${pad}${toPythonLiteral(item, depth + 1)},`).join('\n')}\n${closePad}]`
+  }
+  if (typeof value === 'object') {
+    const entries = Object.entries(value as Record<string, unknown>).filter(([, item]) => item !== undefined)
+    if (entries.length === 0) return '{}'
+    return `{\n${entries
+      .map(([key, item]) => `${pad}${JSON.stringify(key)}: ${toPythonLiteral(item, depth + 1)},`)
+      .join('\n')}\n${closePad}}`
+  }
+  return 'None'
+}
+
+/**
+ * Runnable, secret-safe equivalents of the console launch. Every snippet calls the
+ * same documented `POST /api/v1/sandboxes` endpoint with the exact body the
+ * console sends, reads the API key from `COREVELOS_API_KEY`, and never embeds
+ * environment variable values.
+ */
+export function buildLaunchSnippets(
+  apiUrl: string,
+  payload: CreateSandboxBodyInput,
+): Record<LaunchSnippetLanguage, string> {
+  const endpoint = `${apiUrl.replace(/\/+$/, '')}/api/v1/sandboxes`
+  const body = redactSandboxPayloadForCode(payload)
+  const hasSecrets = body.envs !== undefined
+  const json = JSON.stringify(body, null, 2)
+  const shellJson = json.replace(/'/g, `'\\''`)
+
+  const curl = [
+    ...(hasSecrets ? ['# Replace <redacted> with your environment variable values.'] : []),
+    `curl -X POST '${endpoint}' \\`,
+    `  -H "Authorization: Bearer $COREVELOS_API_KEY" \\`,
+    `  -H 'Content-Type: application/json' \\`,
+    `  -d '${shellJson}'`,
+  ].join('\n')
+
+  const javascript = [
+    ...(hasSecrets ? ['// Replace <redacted> with your environment variable values.'] : []),
+    `const response = await fetch(${JSON.stringify(endpoint)}, {`,
+    `  method: 'POST',`,
+    `  headers: {`,
+    '    Authorization: `Bearer ${process.env.COREVELOS_API_KEY}`,',
+    `    'Content-Type': 'application/json',`,
+    `  },`,
+    `  body: JSON.stringify(${indentLines(json, '  ')}),`,
+    `})`,
+    `if (!response.ok) throw new Error(\`Create failed: \${response.status}\`)`,
+    `const sandbox = await response.json()`,
+    `console.log(sandbox.sandboxId)`,
+  ].join('\n')
+
+  const python = [
+    'import os',
+    '',
+    'import requests',
+    '',
+    ...(hasSecrets ? ['# Replace <redacted> with your environment variable values.'] : []),
+    'response = requests.post(',
+    `    ${JSON.stringify(endpoint)},`,
+    `    headers={"Authorization": f"Bearer {os.environ['COREVELOS_API_KEY']}"},`,
+    `    json=${toPythonLiteral(body, 1)},`,
+    '    timeout=60,',
+    ')',
+    'response.raise_for_status()',
+    'sandbox = response.json()',
+    'print(sandbox["sandboxId"])',
+  ].join('\n')
+
+  return { curl, javascript, python }
 }

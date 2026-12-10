@@ -17,20 +17,32 @@ import { queryKeys } from '@corevelos/console-core/lib/api/core-keys'
 import {
   DEFAULT_VM_SIZE_ID,
   VM_SIZES,
+  REDACTED_ENV_VALUE,
   buildCreateSandboxPayload,
   buildDurationPresets,
+  buildLaunchSnippets,
   convertDurationUnit,
+  describeLifetime,
   evaluateTemplateSizing,
   formatCompactDuration,
+  formatSizeSpec,
   formatTemplateBaseSpec,
   generateMachineName,
   initialDurationState,
   parseDurationToSeconds,
   redactSandboxPayloadForPreview,
   resolveSizeChoiceForTemplate,
+  summarizeTemplateDescription,
+  toPythonLiteral,
 } from '@corevelos/console-core/lib/vm-creation'
 
 const { CreateSandboxBodySchema } = defaultRequestSchemas
+
+/** Whether the server-rendered radio with this value is checked (attribute order agnostic). */
+function radioChecked(html: string, value: string): boolean {
+  return [...html.matchAll(/<input[^>]*type="radio"[^>]*>/g)]
+    .some(([tag]) => tag.includes(`value="${value}"`) && tag.includes('checked=""'))
+}
 
 async function renderWithRouter(node: () => ReactNode): Promise<string> {
   const root = createRootRoute({ component: () => node() })
@@ -158,10 +170,10 @@ test('duration helpers handle presets, formatting, unit conversions, and name ge
   assert.ok(slug.length <= 128)
 })
 
-test('CreateSandboxView renders 5 VM size boxes, space-optimized duration controls, and summary without dialog role', async () => {
+test('CreateSandboxView renders a ready-to-launch, decision-ordered form with a summary rail and no dialog role', async () => {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  try {
-    const html = await renderWithRouter(() =>
+  const render = (props: Partial<Parameters<typeof CreateSandboxView>[0]> = {}) =>
+    renderWithRouter(() =>
       createElement(
         QueryClientProvider,
         { client: queryClient },
@@ -170,60 +182,84 @@ test('CreateSandboxView renders 5 VM size boxes, space-optimized duration contro
           projectName: 'Core API',
           backLabel: 'Machines',
           onClose: () => {},
+          ...props,
         }),
       ),
     )
+  try {
+    const html = await render()
 
     assert.doesNotMatch(html, /role="dialog"/)
     assert.match(html, />Create a VM</)
-    assert.match(html, />Identity &amp; Image</)
-    assert.match(html, />Runtime &amp; Lifecycle</)
-    assert.match(html, />Environment &amp; Persistent Storage</)
-    assert.match(html, />VM summary</)
     assert.match(html, />Core API</)
 
-    // 5 semantic radio VM size boxes directly below name & base template
+    // Ready on arrival: the name is pre-filled with a generated, DNS-friendly slug.
+    assert.match(html, /name="machine-name"[^>]*value="[a-z]+-[a-z]+-\d{2}"/)
+
+    // Sections follow the user's decisions in plain language.
+    const order = [
+      '>What should it run?<',
+      '>How much power does it need?<',
+      '>How long should it run?<',
+      '>Who can reach it?<',
+      '>Advanced settings<',
+      '>Summary<',
+    ].map((marker) => html.indexOf(marker))
+    assert.ok(order.every((index) => index >= 0), `missing section: ${JSON.stringify(order)}`)
+    assert.deepEqual([...order].sort((a, b) => a - b), order)
+
+    // Five named sizes with exact specs, as native radios.
     for (const tier of VM_SIZES) {
-      assert.match(html, new RegExp(`type="radio"[^>]*name="vm-size"[^>]*value="${tier.id}"`))
-      assert.match(html, new RegExp(`>${tier.vcpu} vCPU<`))
-      assert.match(html, new RegExp(`>${tier.ramGb} GB RAM<`))
+      assert.match(html, new RegExp(`type="radio"[^>]*value="${tier.id}"`))
+      assert.match(html, new RegExp(`>${tier.name}<`))
+      assert.match(html, new RegExp(`>${tier.vcpu} vCPU · ${tier.ramGb} GB<`))
     }
-    assert.match(html, /S \(1 vCPU \/ 2 GB RAM\)/)
-    assert.match(html, /1,000 mCPU/)
-    assert.match(html, /2,048 MiB/)
+    assert.match(html, /Small · 1 vCPU · 2 GB/)
 
-    // Compact duration mode switcher and SSR-safe Radix select labels
+    // Lifetime and access defaults are explicit and private by default.
     assert.match(html, /aria-label="VM duration mode"/)
-    assert.match(html, />Always on</)
-    assert.match(html, />Timed</)
-    assert.match(html, />Always restart</)
-    assert.match(html, />No health check</)
+    assert.match(html, />Keep running</)
+    assert.match(html, />Stop automatically</)
+    assert.match(html, />Runs until you stop or delete it</)
+    assert.equal(radioChecked(html, 'restricted'), true)
+    assert.equal(radioChecked(html, 'public'), false)
+    assert.equal(radioChecked(html, 'always-on'), true)
+    assert.equal(radioChecked(html, 'S'), true)
+    assert.match(html, />Recommended</)
+    assert.match(html, />Private, token required</)
 
-    // Timed preset renders compact inline quick-select duration chips and custom unit input
-    const timedHtml = await renderWithRouter(() =>
-      createElement(
-        QueryClientProvider,
-        { client: queryClient },
-        createElement(CreateSandboxView, {
-          projectId: `proj_${'a'.repeat(32)}`,
-          projectName: 'Core API',
-          initialPreset: {
-            id: 'timed-agent',
-            runMode: 'timed',
-            timeoutSeconds: '1800',
-            size: 'L',
-          },
-          onClose: () => {},
-        }),
-      ),
-    )
+    // Advanced settings stay collapsed but summarise what is configured.
+    assert.match(html, /aria-expanded="false"[^>]*>.*Advanced settings/s)
+    assert.match(html, />Always restart</)
+    assert.doesNotMatch(html, /name="envs"/)
+
+    // Engineers get the same launch as code; the summary owns the one primary action.
+    assert.match(html, />Create with the API</)
+    assert.match(html, />Ready to create</)
+    assert.match(html, />Create VM</)
+
+    // Timed preset: quick-select chips, custom duration, and the expiry choice.
+    const timedHtml = await render({
+      initialPreset: { id: 'timed-agent', runMode: 'timed', timeoutSeconds: '1800', size: 'L' },
+    })
     assert.match(timedHtml, /aria-label="Quick duration presets"/)
-    assert.match(timedHtml, />5m</)
-    assert.match(timedHtml, />15m</)
-    assert.match(timedHtml, />30m</)
-    assert.match(timedHtml, />1h</)
+    for (const label of ['5m', '15m', '30m', '1h']) assert.match(timedHtml, new RegExp(`>${label}<`))
     assert.match(timedHtml, /aria-label="Custom runtime duration"/)
-    assert.match(timedHtml, /L \(4 vCPU \/ 8 GB RAM\)/)
+    assert.match(timedHtml, />When time is up</)
+    assert.match(timedHtml, />Pause it</)
+    assert.match(timedHtml, />Delete it</)
+    assert.match(timedHtml, />Pauses after 30 min, resume any time</)
+    assert.match(timedHtml, /Large · 4 vCPU · 8 GB/)
+    assert.match(timedHtml, />Never restart</)
+
+    // Template gallery: cards with plain descriptions, default first, private tagged.
+    const templateList = [
+      { templateId: 'tpl-private', status: 'READY', public: false, aliases: ['team-image'], kind: 'template', source: 'user', name: 'Team image' },
+      { templateId: 'tpl-docker', status: 'READY', public: true, aliases: ['corevelos-docker'], kind: 'template', source: 'platform', name: 'Docker' },
+      { templateId: 'tpl-hotplug-v09', status: 'READY', public: true, aliases: ['corevelos-base'], kind: 'template', source: 'platform', isDefault: true, name: 'Base' },
+      { templateId: 'tpl-broken', status: 'FAILED', public: true, aliases: [], kind: 'template', source: 'platform', name: 'Broken' },
+    ]
+    queryClient.setQueryData(queryKeys.templates.list({ kind: 'template' }), { templates: templateList })
 
     // Template-aware SSR: v0.9 hotplug-ready template (1000m/2048Mi -> 16000m/32768Mi)
     const hotplugTemplate: TemplateDetail = {
@@ -241,23 +277,18 @@ test('CreateSandboxView renders 5 VM size boxes, space-optimized duration contro
       maxMemory: 32768,
     }
     queryClient.setQueryData(queryKeys.templates.detail(hotplugTemplate.templateId), hotplugTemplate)
-    const hotplugHtml = await renderWithRouter(() =>
-      createElement(
-        QueryClientProvider,
-        { client: queryClient },
-        createElement(CreateSandboxView, {
-          projectId: `proj_${'a'.repeat(32)}`,
-          projectName: 'Core API',
-          initialPreset: { id: 'hp', template: hotplugTemplate.templateId, size: 'XL' },
-          onClose: () => {},
-        }),
-      ),
-    )
-    assert.match(hotplugHtml, />Base</)
-    assert.match(hotplugHtml, /XL \(8 vCPU \/ 16 GB RAM\)/)
+    const hotplugHtml = await render({ initialPreset: { id: 'hp', size: 'XL' } })
+    const cards = [...hotplugHtml.matchAll(/data-template-card[^>]*>.*?value="([^"]+)"/gs)].map((match) => match[1])
+    assert.deepEqual(cards, ['tpl-hotplug-v09', 'tpl-private', 'tpl-docker'])
+    assert.equal(radioChecked(hotplugHtml, 'tpl-hotplug-v09'), true)
+    assert.equal(radioChecked(hotplugHtml, 'XL'), true)
+    assert.match(hotplugHtml, />Default</)
+    assert.match(hotplugHtml, />Private</)
+    assert.match(hotplugHtml, /Run nested containers and container-based build tools inside an isolated workspace\./)
+    assert.match(hotplugHtml, /X-Large · 8 vCPU · 16 GB/)
     assert.doesNotMatch(hotplugHtml, /data-unavailable="true"/)
 
-    // Template-aware SSR: legacy fixed v0.8 template (2000m/2000Mi, no ceilings) auto-falls back to Template default
+    // Template-aware SSR: legacy fixed v0.8 template (2000m/2000Mi, no ceilings) falls back to its fixed size
     const fixedTemplate: TemplateDetail = {
       templateId: 'tpl-legacy-v08',
       status: 'READY',
@@ -270,24 +301,64 @@ test('CreateSandboxView renders 5 VM size boxes, space-optimized duration contro
       memory: 2000,
     }
     queryClient.setQueryData(queryKeys.templates.detail(fixedTemplate.templateId), fixedTemplate)
-    const fixedHtml = await renderWithRouter(() =>
-      createElement(
-        QueryClientProvider,
-        { client: queryClient },
-        createElement(CreateSandboxView, {
-          projectId: `proj_${'a'.repeat(32)}`,
-          projectName: 'Core API',
-          initialPreset: { id: 'fx', template: fixedTemplate.templateId, size: 'L' },
-          onClose: () => {},
-        }),
-      ),
-    )
-    assert.match(fixedHtml, /Fixed · 2 vCPU \/ 2,000 MiB RAM/)
+    const fixedHtml = await render({ initialPreset: { id: 'fx', template: fixedTemplate.templateId, size: 'L' } })
+    assert.match(fixedHtml, />Fixed by template</)
+    assert.match(fixedHtml, /Fixed size · 2 vCPU \/ 2,000 MiB RAM/)
     assert.match(fixedHtml, /data-unavailable="true"/)
-    assert.match(fixedHtml, /2 vCPU \/ 2,000 MiB RAM/)
+    assert.match(fixedHtml, />maxCpu</)
   } finally {
     queryClient.clear()
   }
+})
+
+test('launch helpers describe lifetimes plainly and emit runnable, secret-safe API snippets', () => {
+  assert.equal(describeLifetime({ unlimited: true, seconds: 600, autoPause: true, autoResume: false }), 'Runs until you stop or delete it')
+  assert.equal(describeLifetime({ unlimited: false, seconds: 600, autoPause: false, autoResume: false }), 'Deleted after 10 min')
+  assert.equal(describeLifetime({ unlimited: false, seconds: 3_600, autoPause: true, autoResume: true }), 'Pauses after 1 hr, wakes on preview traffic')
+  assert.equal(describeLifetime({ unlimited: false, seconds: undefined, autoPause: true, autoResume: false }), 'Pauses after a set time, resume any time')
+
+  assert.equal(summarizeTemplateDescription('Headless Chromium for automation. Connect on 9222.'), 'Headless Chromium for automation.')
+  assert.equal(summarizeTemplateDescription('  No trailing period  '), 'No trailing period')
+  assert.equal(summarizeTemplateDescription(undefined), undefined)
+  assert.equal(formatSizeSpec(VM_SIZES[0]!), '1 vCPU · 2 GB')
+
+  assert.equal(
+    toPythonLiteral({ a: true, b: false, c: null, d: [1, 'x'], e: {} }),
+    '{\n    "a": True,\n    "b": False,\n    "c": None,\n    "d": [\n        1,\n        "x",\n    ],\n    "e": {},\n}',
+  )
+
+  const payload = buildCreateSandboxPayload({
+    name: "o'brien-vm",
+    template: 'tpl-custom',
+    sizeChoice: 'M',
+    unlimited: false,
+    timeoutSeconds: 900,
+    autoPause: true,
+    autoResume: false,
+    restartPolicy: 'OnFailure',
+    probeKind: 'http',
+    probePort: '8080',
+    probePath: '/healthz',
+    publicExposure: false,
+    envs: { API_TOKEN: 'super-secret-value' },
+    volumeMounts: [],
+  })
+  const snippets = buildLaunchSnippets('https://cv.example.com/', payload)
+  for (const snippet of Object.values(snippets)) {
+    assert.equal(snippet.includes('super-secret-value'), false)
+    assert.ok(snippet.includes('https://cv.example.com/api/v1/sandboxes'))
+    assert.ok(snippet.includes('COREVELOS_API_KEY'))
+    assert.ok(snippet.includes(REDACTED_ENV_VALUE))
+  }
+  assert.match(snippets.curl, /^# Replace <redacted>/)
+  assert.ok(snippets.curl.includes(`"name": "o'\\''brien-vm"`), 'single quotes are shell-escaped')
+  assert.match(snippets.javascript, /method: 'POST'/)
+  assert.match(snippets.python, /"autoPause": True/)
+  assert.match(snippets.python, /timeout=60/)
+
+  // The JSON body inside the cURL snippet round-trips to the console payload (minus secrets).
+  const curlBody = snippets.curl.slice(snippets.curl.indexOf("-d '") + 4, -1).replace(/'\\''/g, "'")
+  assert.deepEqual(JSON.parse(curlBody), { ...payload, envs: { API_TOKEN: REDACTED_ENV_VALUE } })
 })
 
 test('evaluateTemplateSizing and resolveSizeChoiceForTemplate handle v0.9 hotplug, partial bounds, fixed v0.8, and 128 MiB step rules', () => {
