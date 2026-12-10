@@ -23,7 +23,9 @@ import {
 } from '../../components/ui/dialog'
 import { EmptyState } from '../../components/ui/empty-state'
 import { Field } from '../../components/ui/field'
-import { Input } from '../../components/ui/input'
+import { Input, Textarea } from '../../components/ui/input'
+import { Skeleton } from '../../components/ui/skeleton'
+import { Switch } from '../../components/ui/switch'
 import { apiRequest, apiRequestVoid } from '../../lib/api/client'
 import { describeError } from '../../lib/api/errors'
 import { useConsoleSessionStore } from '../../runtime/session-bridge'
@@ -148,7 +150,7 @@ export function EnvironmentPanel({ service }: { service: HostedService }) {
         </Alert>
       ) : null}
 
-      <section className="overflow-hidden rounded-lg border border-border-default bg-transparent">
+      <section className="overflow-hidden rounded-lg border border-border-default bg-secondary-bg">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border-subtle px-4 py-2.5">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -191,7 +193,12 @@ export function EnvironmentPanel({ service }: { service: HostedService }) {
             </div>
           ) : null}
 
-          {data?.entries.length === 0 ? (
+          {environment.isPending ? (
+            <div className="space-y-2 p-4" aria-label="Loading environment variables">
+              <Skeleton className="h-9 w-full" />
+              <Skeleton className="h-9 w-full" />
+            </div>
+          ) : data?.entries.length === 0 ? (
             <div className="p-4">
               <EmptyState
                 icon={KeyRound}
@@ -247,7 +254,7 @@ export function EnvironmentPanel({ service }: { service: HostedService }) {
       </section>
 
       {history ? (
-        <section className="overflow-hidden rounded-lg border border-border-default bg-transparent">
+        <section className="overflow-hidden rounded-lg border border-border-default bg-secondary-bg">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border-subtle px-4 py-2.5">
             <div>
               <h3 className="text-sm font-medium text-text-primary">Revision history</h3>
@@ -279,7 +286,12 @@ export function EnvironmentPanel({ service }: { service: HostedService }) {
                 <Alert variant="danger">{describeError(revisions.error).title}</Alert>
               </div>
             ) : null}
-            {revisions.data?.revisions.length === 0 ? (
+            {revisions.isPending ? (
+              <div className="space-y-2 p-4" aria-label="Loading revision history">
+                <Skeleton className="h-8 w-full" />
+                <Skeleton className="h-8 w-full" />
+              </div>
+            ) : revisions.data?.revisions.length === 0 ? (
               <p className="px-4 py-3 text-xs text-text-muted">No revisions recorded yet.</p>
             ) : revisions.data?.revisions.length ? (
               <ul className="divide-y divide-border-subtle">
@@ -358,8 +370,19 @@ export function EnvironmentPanel({ service }: { service: HostedService }) {
             ) : null}
             <DialogFooter>
               <Button
-                variant="danger"
+                type="button"
+                variant="ghost"
                 disabled={revokeMutation.isPending || unset.isPending}
+                onClick={() => {
+                  setRevoke(undefined)
+                  setRemove(undefined)
+                }}
+              >
+                Cancel
+              </Button>
+              <Button
+                variant="danger"
+                loading={revokeMutation.isPending || unset.isPending}
                 onClick={() => (revoke ? revokeMutation.mutate(revoke) : unset.mutate(remove!))}
               >
                 {revoke ? (revoke.older ? 'Revoke older revisions' : 'Revoke revision') : 'Remove from draft'}
@@ -465,25 +488,25 @@ function EnvironmentEditor({
             )}
           </Field>
           {editor.mode === 'entry' ? (
-            <label className="flex items-center gap-2 text-xs text-text-muted">
-              <input
-                type="checkbox"
+            <label className="flex cursor-pointer items-center gap-2 text-xs text-text-secondary">
+              <Switch
                 checked={multiline}
-                onChange={(event) => setMultiline(event.target.checked)}
-              />{' '}
-              Multiline value
+                onCheckedChange={setMultiline}
+                aria-label="Multiline value"
+              />
+              <span>Multiline value</span>
             </label>
           ) : null}
           {editor.mode === 'import' || multiline ? (
             <Field label={editor.mode === 'import' ? '.env contents' : 'Multiline value'}>
               {(control) => (
-                <textarea
+                <Textarea
                   {...control}
                   rows={6}
                   autoComplete="off"
                   spellCheck={false}
                   maxLength={editor.mode === 'import' ? 65_536 : 16_384}
-                  className="w-full rounded-md border border-border-subtle bg-surface-control p-2 font-mono text-sm text-text-primary"
+                  className="font-mono text-xs leading-relaxed"
                   value={value}
                   onChange={(event) => setValue(event.target.value)}
                 />
@@ -508,7 +531,10 @@ function EnvironmentEditor({
             <Alert variant="danger">{invalid || describeError(save.error).title}</Alert>
           ) : null}
           <DialogFooter>
-            <Button type="submit" variant="primary" disabled={save.isPending}>
+            <Button type="button" variant="ghost" disabled={save.isPending} onClick={onClose}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary" loading={save.isPending}>
               Save to draft
             </Button>
           </DialogFooter>

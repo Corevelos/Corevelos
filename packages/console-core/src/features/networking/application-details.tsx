@@ -158,7 +158,7 @@ export function ApplicationDetails({
             {service.endpoint ? (
               <section
                 aria-label={service.mode === 'https' ? 'Public web URL' : 'Public TCP address'}
-                className="overflow-hidden rounded-lg border border-border-default bg-transparent"
+                className="overflow-hidden rounded-lg border border-border-default bg-secondary-bg"
               >
                 <div className="border-b border-border-subtle px-4 py-2.5">
                   <h3 className="text-sm font-medium text-text-primary">
@@ -206,7 +206,7 @@ export function ApplicationDetails({
 
             <section
               aria-label={`${service.name} machine connection`}
-              className="overflow-hidden rounded-lg border border-border-default bg-transparent"
+              className="overflow-hidden rounded-lg border border-border-default bg-secondary-bg"
             >
               <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border-subtle px-4 py-2.5">
                 <div className="min-w-0">
@@ -236,7 +236,7 @@ export function ApplicationDetails({
 
               <div className="space-y-3 p-4">
                 {service.sandboxId ? (
-                  <div className="flex flex-wrap items-center gap-2.5 rounded-md border border-border-subtle bg-transparent px-3 py-2 text-xs">
+                  <div className="flex flex-wrap items-center gap-2.5 rounded-md border border-border-subtle bg-surface-base px-3 py-2 text-xs">
                     <Server className="size-3.5 shrink-0 text-text-muted" aria-hidden />
                     <ConsoleLink
                       to="/machines/$sandboxId"
@@ -274,7 +274,7 @@ export function ApplicationDetails({
                 ) : null}
 
                 {service.pendingSandboxId ? (
-                  <div className="space-y-2 rounded-md border border-border-subtle bg-transparent px-3 py-2">
+                  <div className="space-y-2 rounded-md border border-border-subtle bg-surface-sunken/60 px-3 py-2">
                     <p role="status" className="flex items-start gap-2 text-xs text-text-secondary">
                       <RefreshCw
                         className="mt-0.5 size-3.5 shrink-0 text-tone-brand motion-safe:animate-spin"
@@ -308,7 +308,7 @@ export function ApplicationDetails({
           {service.mode === 'private' ? (
             <section
               aria-label="Private connections"
-              className="overflow-hidden rounded-lg border border-border-default bg-transparent"
+              className="overflow-hidden rounded-lg border border-border-default bg-secondary-bg"
             >
               <div className="border-b border-border-subtle px-4 py-2.5">
                 <h3 className="flex items-center gap-2 text-sm font-medium text-text-primary">
@@ -367,7 +367,7 @@ export function ApplicationDetails({
 
       {section === 'settings' ? (
         <div className="space-y-4">
-          <section className="overflow-hidden rounded-lg border border-border-default bg-transparent">
+          <section className="overflow-hidden rounded-lg border border-border-default bg-secondary-bg">
             <div className="border-b border-border-subtle px-4 py-2.5">
               <h3 className="text-sm font-medium text-text-primary">Service identity &amp; network</h3>
               <p className="mt-0.5 text-xs text-text-muted">Access mode, ports, and outbound network details.</p>
@@ -414,7 +414,7 @@ export function ApplicationDetails({
           </section>
 
           {service.sourceConfig ? (
-            <section className="overflow-hidden rounded-lg border border-border-default bg-transparent">
+            <section className="overflow-hidden rounded-lg border border-border-default bg-secondary-bg">
               <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
                 <div className="min-w-0">
                   <h3 className="flex items-center gap-2 text-sm font-medium text-text-primary">
@@ -462,7 +462,7 @@ export function ApplicationDetails({
           ) : null}
 
           {service.catalog ? (
-            <section className="overflow-hidden rounded-lg border border-border-default bg-transparent">
+            <section className="overflow-hidden rounded-lg border border-border-default bg-secondary-bg">
               <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
                 <div className="min-w-0">
                   <h3 className="flex items-center gap-2 text-sm font-medium text-text-primary">
@@ -503,7 +503,7 @@ export function ApplicationDetails({
             />
           ) : null}
 
-          <section className="overflow-hidden rounded-lg border border-danger-500/35 bg-transparent">
+          <section className="overflow-hidden rounded-lg border border-danger-500/35 bg-secondary-bg">
             <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
               <div className="min-w-0">
                 <h3 className="flex items-center gap-2 text-sm font-medium text-tone-danger">

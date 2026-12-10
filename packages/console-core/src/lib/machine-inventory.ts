@@ -105,3 +105,53 @@ export function resolveMachinePagePresentation({
 
   return { isEmptyFleet, showOnboarding, showManagedDeploymentsDisabled }
 }
+
+export const MACHINE_PAGE_SIZES = [25, 50, 100, 200] as const
+export const DEFAULT_MACHINE_PAGE_SIZE = 50
+
+/**
+ * Returns only the page-size choices that make sense for the current inventory.
+ * When everything already fits on a single default page, returns an empty list so
+ * small fleets aren't cluttered with irrelevant 50 / 100 / 200 row pickers.
+ */
+export function resolveVisiblePageSizes({
+  entryCount,
+  pageSize,
+  hasNextPage,
+  isPaged,
+  totalHint,
+}: {
+  entryCount: number
+  pageSize: number
+  hasNextPage: boolean
+  isPaged: boolean
+  totalHint?: number
+}): number[] {
+  const needsPagination =
+    isPaged ||
+    hasNextPage ||
+    pageSize !== DEFAULT_MACHINE_PAGE_SIZE ||
+    entryCount > DEFAULT_MACHINE_PAGE_SIZE
+
+  if (!needsPagination) return []
+
+  const minKnown = Math.max(
+    entryCount,
+    hasNextPage ? pageSize + 1 : entryCount,
+    isPaged ? pageSize + 1 : 0,
+    totalHint ?? 0,
+  )
+
+  const options: number[] = []
+  let includedCoveringStep = false
+  for (const size of MACHINE_PAGE_SIZES) {
+    if (size <= pageSize || size < minKnown) {
+      options.push(size)
+      if (size >= minKnown) includedCoveringStep = true
+    } else if (!includedCoveringStep) {
+      options.push(size)
+      includedCoveringStep = true
+    }
+  }
+  return options.length > 1 ? options : []
+}

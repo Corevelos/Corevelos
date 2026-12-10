@@ -113,7 +113,7 @@ export function SchedulesPage({ selected }: { selected?: string }) {
           <Skeleton className="h-32 w-full" />
         ) : schedules.length === 0 ? (
           <EmptyState
-                className="rounded-lg border border-border-subtle bg-surface-raised"
+            className="rounded-lg border border-border-subtle bg-secondary-bg"
             icon={CalendarClock}
             title="No schedules"
             description="A schedule is a stored create body plus a cron expression: when the expression comes due, Corevelos performs that create and POSTs the outcome to your webhook endpoints. Where you would run your own cron or CI trigger to call the create, a schedule moves that trigger into the platform."

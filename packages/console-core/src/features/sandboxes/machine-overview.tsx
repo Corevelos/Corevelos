@@ -89,7 +89,7 @@ export function MachineOverview({ sandbox }: { sandbox: SandboxDetailDto }) {
         ].map(({ label, value, Icon }) => (
           <div
             key={label}
-            className="rounded-xl border border-border-subtle bg-surface-raised/40 p-4"
+            className="rounded-xl border border-border-subtle bg-secondary-bg p-4"
           >
             <p className="flex items-center gap-2 text-xs text-text-muted">
               <Icon className="size-4" aria-hidden />

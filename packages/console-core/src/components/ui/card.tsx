@@ -12,7 +12,7 @@ export function Card({ className, ...props }: ComponentPropsWithRef<'div'>) {
   return (
     <div
       className={cn(
-        'flex min-w-0 flex-col rounded-lg bg-surface-raised ring-1 ring-border-subtle',
+        'flex min-w-0 flex-col rounded-lg bg-secondary-bg ring-1 ring-border-subtle',
         className,
       )}
       {...props}

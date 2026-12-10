@@ -428,13 +428,11 @@ export function CreateSandboxView({
 
   const fixedTemplate = sizing.known && !sizing.supportsHotplug
   const sizeContext = selectedSize ? (
-    <>
-      <span className="font-medium text-text-primary">{selectedSize.name}</span>
-      <span className="text-text-muted"> — {selectedSize.description}</span>
-      {sizing.known && sizing.supportedCount < 5 && !fixedTemplate ? (
-        <span className="text-text-muted"> Some sizes aren’t available for this template; hover one to see why.</span>
-      ) : null}
-    </>
+    sizing.known && sizing.supportedCount < 5 && !fixedTemplate ? (
+      <span className="text-text-muted">
+        Some sizes aren’t available for this template; hover one to see why.
+      </span>
+    ) : null
   ) : fixedTemplate && sizing.supportedCount === 0 ? (
     <>
       <span className="font-medium text-text-primary">
@@ -597,12 +595,14 @@ export function CreateSandboxView({
                     clearFieldError('cpu', 'memory')
                   }}
                 />
-                <p
-                  key={`${effectiveSizeChoice}:${activeTemplateId ?? 'default'}`}
-                  className="mt-3 text-xs leading-relaxed motion-safe:animate-[velos-status-in_150ms_ease-out]"
-                >
-                  {sizeContext}
-                </p>
+                {sizeContext ? (
+                  <p
+                    key={`${effectiveSizeChoice}:${activeTemplateId ?? 'default'}`}
+                    className="mt-3 text-xs leading-relaxed motion-safe:animate-[velos-status-in_150ms_ease-out]"
+                  >
+                    {sizeContext}
+                  </p>
+                ) : null}
                 {errors.cpu || errors.memory ? (
                   <p role="alert" className="mt-2 text-xs text-state-error">
                     {errors.cpu ?? errors.memory}

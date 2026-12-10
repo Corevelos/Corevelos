@@ -94,7 +94,7 @@ export function VolumesPage({ inspected }: { inspected?: string }) {
           <Skeleton className="h-32 w-full" />
         ) : volumes.length === 0 ? (
           <EmptyState
-                className="rounded-lg border border-border-subtle bg-surface-raised"
+            className="rounded-lg border border-border-subtle bg-secondary-bg"
             icon={HardDrive}
             title="No volumes"
             description="A volume is a virtiofs export the platform keeps after the MicroVM is gone. Create one for a build cache, a dataset, or anything a machine should find already there."

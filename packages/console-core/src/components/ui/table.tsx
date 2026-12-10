@@ -10,10 +10,10 @@ import { cn } from '../../lib/utils'
  * `<table>` and not a grid of divs: the header/cell relationship is what lets a
  * screen reader read "State, running" instead of just "running".
  */
-/** Raised registry surface; horizontal overflow never clips table rows. */
+/** Secondary-surface table container; horizontal overflow never clips table rows. */
 export function TableContainer({ className, ...props }: ComponentPropsWithRef<'div'>) {
   return <div role="region" aria-label="Scrollable table" tabIndex={0}
-    className={cn('max-w-full min-w-0 overflow-x-auto rounded-lg border border-border-subtle bg-surface-raised', className)} {...props} />
+    className={cn('max-w-full min-w-0 overflow-x-auto rounded-lg border border-border-subtle bg-secondary-bg', className)} {...props} />
 }
 
 export function Table({ className, ...props }: ComponentPropsWithRef<'table'>) {
@@ -26,7 +26,7 @@ export function Table({ className, ...props }: ComponentPropsWithRef<'table'>) {
 }
 
 export function TableHeader({ className, ...props }: ComponentPropsWithRef<'thead'>) {
-  return <thead className={cn('bg-surface-hover [&_tr]:border-b [&_tr]:border-border-subtle', className)} {...props} />
+  return <thead className={cn('bg-surface-base/50 [&_tr]:border-b [&_tr]:border-border-subtle', className)} {...props} />
 }
 
 export function TableBody({ className, ...props }: ComponentPropsWithRef<'tbody'>) {

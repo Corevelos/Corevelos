@@ -307,7 +307,7 @@ function WelcomeState({
               key={prompt}
               type="button"
               onClick={() => onPick(prompt)}
-              className="rounded-lg border border-border-subtle bg-surface-raised px-3 py-2 text-left text-xs text-text-secondary transition hover:border-brand-500/40 hover:bg-surface-hover hover:text-text-primary"
+              className="rounded-lg border border-border-subtle bg-secondary-bg px-3 py-2 text-left text-xs text-text-secondary transition hover:border-brand-500/40 hover:bg-secondary-bg-hover hover:text-text-primary"
             >
               {prompt}
             </button>

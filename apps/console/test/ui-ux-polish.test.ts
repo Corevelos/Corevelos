@@ -1,0 +1,229 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import {
+  RouterProvider,
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+} from '@tanstack/react-router'
+import { createElement, type ReactNode } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+
+import { HostedReleaseSchema, HostedServiceSchema } from '@corevelos/contract'
+import { LiveQuotaHeader } from '@corevelos/console-core/components/layout/live-quota-header'
+import { Card } from '@corevelos/console-core/components/ui/card'
+import { TableContainer } from '@corevelos/console-core/components/ui/table'
+import { ApplicationWorkspace } from '@corevelos/console-core/features/networking/applications'
+import { hostingKeys } from '@corevelos/console-core/features/networking/api'
+import { ReleasesPanel } from '@corevelos/console-core/features/networking/releases-panel'
+import { queryKeys } from '@corevelos/console-core/lib/api/core-keys'
+import { resolveVisiblePageSizes } from '@corevelos/console-core/lib/machine-inventory'
+import { WebhooksPage } from '@corevelos/console-core/pages/webhooks-page'
+import { KeysPage } from '@corevelos/console-core/pages/keys-page'
+import { SchedulesPage } from '@corevelos/console-core/pages/schedules-page'
+
+async function renderWithRouter(node: () => ReactNode): Promise<string> {
+  const root = createRootRoute({ component: () => node() })
+  const routes = ['/machines', '/machines/$sandboxId', '/templates', '/volumes', '/keys', '/webhooks', '/schedules'].map(
+    (path) => createRoute({ getParentRoute: () => root, path, component: () => null }),
+  )
+  const router = createRouter({
+    routeTree: root.addChildren(routes),
+    history: createMemoryHistory({ initialEntries: ['/machines'] }),
+    isServer: true,
+  })
+  await router.load()
+  return renderToStaticMarkup(createElement(RouterProvider, { router }))
+}
+
+test('resolveVisiblePageSizes hides rows-per-page when all machines fit and only shows relevant steps', () => {
+  // Small fleets on default page size -> completely hidden
+  assert.deepEqual(
+    resolveVisiblePageSizes({ entryCount: 0, pageSize: 50, hasNextPage: false, isPaged: false }),
+    [],
+  )
+  assert.deepEqual(
+    resolveVisiblePageSizes({ entryCount: 12, pageSize: 50, hasNextPage: false, isPaged: false }),
+    [],
+  )
+  assert.deepEqual(
+    resolveVisiblePageSizes({ entryCount: 50, pageSize: 50, hasNextPage: false, isPaged: false }),
+    [],
+  )
+
+  // >50 machines (next page exists) with ~65 total -> show up to 100, not 200
+  assert.deepEqual(
+    resolveVisiblePageSizes({ entryCount: 50, pageSize: 50, hasNextPage: true, isPaged: false, totalHint: 65 }),
+    [25, 50, 100],
+  )
+
+  // >100 machines -> include 200
+  assert.deepEqual(
+    resolveVisiblePageSizes({ entryCount: 50, pageSize: 50, hasNextPage: true, isPaged: false, totalHint: 140 }),
+    [25, 50, 100, 200],
+  )
+
+  // User narrowed pageSize to 25 with 40 total -> show 25 and 50 only
+  assert.deepEqual(
+    resolveVisiblePageSizes({ entryCount: 25, pageSize: 25, hasNextPage: true, isPaged: false, totalHint: 40 }),
+    [25, 50],
+  )
+})
+
+test('LiveQuotaHeader never uses yellow/amber highlight even when at capacity', async () => {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  try {
+    queryClient.setQueryData(queryKeys.sandboxes.summary, {
+      running: 10,
+      pausing: 0,
+      paused: 2,
+      maxActiveMachines: 10,
+      maxPausedMachines: 20,
+      allocatedCpuMilli: 10_000,
+      allocatedMemoryMib: 20_480,
+      burnRateMicrosPerHour: 0,
+    })
+    const html = await renderWithRouter(() =>
+      createElement(QueryClientProvider, { client: queryClient }, createElement(LiveQuotaHeader)),
+    )
+    assert.match(html, /10<\/strong>/)
+    assert.match(html, /\/ 10 running/)
+    assert.doesNotMatch(html, /amber|yellow/)
+  } finally {
+    queryClient.clear()
+  }
+})
+
+test('ApplicationWorkspace with an active deploying release shows the word Deploying strictly once', async () => {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const projectId = `proj_${'a'.repeat(32)}`
+  const serviceId = `svc_${'b'.repeat(32)}`
+  const deployingRelease = HostedReleaseSchema.parse({
+    id: '00000000-0000-4000-8000-000000000099',
+    serviceId,
+    status: 'deploying',
+    buildPhase: 'build',
+    spec: {
+      source: { kind: 'github', repository: 'acme/web', ref: 'main' },
+      readinessTimeoutSeconds: 60,
+    },
+    resolvedPort: 3000,
+    rollbackFrom: null,
+    recoveryFrom: null,
+    sandboxId: null,
+    failure: null,
+    activatedAt: null,
+    createdAt: '2026-12-10T10:00:00Z',
+    updatedAt: '2026-12-10T10:00:10Z',
+  })
+  const service = HostedServiceSchema.parse({
+    id: serviceId,
+    projectId,
+    name: 'acme-web',
+    mode: 'https',
+    port: 3000,
+    endpoint: 'https://acme-web.example.com',
+    sandboxId: null,
+    pendingSandboxId: null,
+    createdAt: '2026-12-10T10:00:00Z',
+    latestDeployment: {
+      id: deployingRelease.id,
+      status: 'deploying',
+      createdAt: deployingRelease.createdAt,
+    },
+    sourceConfig: {
+      installationId: 42,
+      repository: 'acme/web',
+      branch: 'main',
+      directory: null,
+      builder: 'railpack',
+      dockerfile: 'Dockerfile',
+      readinessPath: '/health',
+      command: null,
+      autoDeploy: true,
+      prPreviews: false,
+      updatedAt: '2026-12-10T10:00:00Z',
+    },
+  })
+
+  try {
+    queryClient.setQueryData([...hostingKeys.all, 'service', serviceId, undefined, null, undefined], service)
+    queryClient.setQueryData([...hostingKeys.all, projectId, null, null, null], {
+      services: [service],
+      customDomainsAvailable: false,
+      publicTcpAvailable: false,
+      managedReleasesAvailable: true,
+      environmentAvailable: true,
+      githubReleasesAvailable: true,
+      imageReleasesAvailable: true,
+      buildRegistryManaged: true,
+    })
+    queryClient.setQueryData(['hosting-releases', projectId, serviceId, undefined, undefined], {
+      pageParams: [null],
+      pages: [{ releases: [deployingRelease], nextCursor: null }],
+    })
+
+    const workspaceHtml = await renderWithRouter(() =>
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(ApplicationWorkspace, { id: serviceId, search: { project: projectId, service: serviceId, section: 'deployments' } }),
+      ),
+    )
+    const panelHtml = await renderWithRouter(() =>
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(ReleasesPanel, { service, onNewDeployment: () => {} }),
+      ),
+    )
+
+    const combined = `${workspaceHtml}\n${panelHtml}`
+    const deployingMatches = combined.match(/\bDeploying\b/gi) ?? []
+    assert.equal(deployingMatches.length, 1, `Expected "Deploying" strictly once, found ${deployingMatches.length}`)
+    assert.match(panelHtml, />Building</)
+    assert.doesNotMatch(panelHtml, /\bDeploying\b/i)
+    assert.doesNotMatch(workspaceHtml, />Open application</)
+  } finally {
+    queryClient.clear()
+  }
+})
+
+test('Shared containers and resource pages use brand dark secondary-bg instead of grey surface-raised', async () => {
+  const cardHtml = renderToStaticMarkup(createElement(Card, null, 'body'))
+  const tableHtml = renderToStaticMarkup(createElement(TableContainer, null, 'rows'))
+  assert.match(cardHtml, /bg-secondary-bg/)
+  assert.doesNotMatch(cardHtml, /bg-surface-raised/)
+  assert.match(tableHtml, /bg-secondary-bg/)
+  assert.doesNotMatch(tableHtml, /bg-surface-raised/)
+
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  try {
+    queryClient.setQueryData(queryKeys.webhooks.listAll, { webhooks: [] })
+    queryClient.setQueryData(queryKeys.keys.listAll, { keys: [] })
+    queryClient.setQueryData(queryKeys.schedules.listAll, { schedules: [] })
+
+    const webhooksHtml = await renderWithRouter(() =>
+      createElement(QueryClientProvider, { client: queryClient }, createElement(WebhooksPage, {})),
+    )
+    const keysHtml = await renderWithRouter(() =>
+      createElement(QueryClientProvider, { client: queryClient }, createElement(KeysPage, { search: { history: false } })),
+    )
+    const schedulesHtml = await renderWithRouter(() =>
+      createElement(QueryClientProvider, { client: queryClient }, createElement(SchedulesPage, {})),
+    )
+
+    for (const [name, html] of [
+      ['WebhooksPage', webhooksHtml],
+      ['KeysPage', keysHtml],
+      ['SchedulesPage', schedulesHtml],
+    ] as const) {
+      assert.match(html, /bg-secondary-bg/, `${name} should use bg-secondary-bg`)
+      assert.doesNotMatch(html, /bg-surface-raised/, `${name} must not use grey bg-surface-raised`)
+    }
+  } finally {
+    queryClient.clear()
+  }
+})

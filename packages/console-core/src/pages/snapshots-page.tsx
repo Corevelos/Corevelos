@@ -78,7 +78,7 @@ export function SnapshotsPage({ sandboxId }: { sandboxId?: string }) {
           </div>
         ) : snapshots.length === 0 ? (
           <EmptyState
-            className="rounded-lg border border-border-subtle bg-surface-raised"
+            className="rounded-lg border border-border-subtle bg-secondary-bg"
             icon={Camera}
             title={sandboxId === undefined ? 'No snapshots yet' : 'No snapshots for this machine'}
             description={

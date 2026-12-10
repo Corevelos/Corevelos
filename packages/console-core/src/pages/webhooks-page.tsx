@@ -140,7 +140,7 @@ export function WebhooksPage({ selected }: { selected?: string }) {
           <Skeleton className="h-32 w-full" />
         ) : webhooks.length === 0 ? (
           <EmptyState
-                className="rounded-lg border border-border-subtle bg-surface-raised"
+            className="rounded-lg border border-border-subtle bg-secondary-bg"
             icon={WebhookIcon}
             title="No webhooks"
             description="A webhook is how a program learns a machine changed state without polling: Corevelos POSTs a signed JSON body to your URL on each subscribed transition — including the ones no API call observes, like a machine timing out."

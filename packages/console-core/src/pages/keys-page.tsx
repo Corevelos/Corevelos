@@ -136,7 +136,7 @@ export function KeysPage({ search }: { search: KeysPageSearch }) {
           <Skeleton className="h-32 w-full" />
         ) : query.isError && query.data === undefined ? null : keys.length === 0 ? (
           <EmptyState
-            className="rounded-lg border border-border-subtle bg-surface-raised"
+            className="rounded-lg border border-border-subtle bg-secondary-bg"
             icon={KeyRound}
             title="No API keys"
             description="A key is a program's credential: it authenticates the REST surface exactly as your session does, minus key management. Mint one for a pipeline, an agent, or anything that cannot sign in with a browser."

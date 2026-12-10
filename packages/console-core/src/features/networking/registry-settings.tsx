@@ -5,6 +5,7 @@ import { Alert } from '../../components/ui/alert'
 import { Button } from '../../components/ui/button'
 import { Field } from '../../components/ui/field'
 import { Input } from '../../components/ui/input'
+import { Skeleton } from '../../components/ui/skeleton'
 import { apiRequest, apiRequestVoid } from '../../lib/api/client'
 import { describeError } from '../../lib/api/errors'
 import { useConsoleSessionStore } from '../../runtime/session-bridge'
@@ -56,7 +57,7 @@ export function RegistrySettings({
   const [removing, setRemoving] = useState<string>()
 
   return (
-    <section aria-label="Registry credentials" className="overflow-hidden rounded-lg border border-border-default bg-transparent">
+    <section aria-label="Registry credentials" className="overflow-hidden rounded-lg border border-border-default bg-secondary-bg">
       <div className="border-b border-border-subtle px-4 py-2.5">
         <h3 className="text-sm font-medium text-text-primary">Registry credentials</h3>
         <p className="mt-0.5 text-xs text-text-muted">
@@ -69,7 +70,7 @@ export function RegistrySettings({
       <div className="divide-y divide-border-subtle">
         {query.isPending || query.error || save.error || remove.error || save.isSuccess ? (
           <div className="space-y-2 px-4 py-3">
-            {query.isPending ? <p className="text-xs text-text-muted">Loading registries…</p> : null}
+            {query.isPending ? <Skeleton className="h-9 w-full" aria-label="Loading registries" /> : null}
             {query.error || save.error || remove.error ? (
               <Alert variant="danger">
                 {describeError(query.error ?? save.error ?? remove.error).title}
@@ -179,7 +180,13 @@ export function RegistrySettings({
               )}
             </Field>
           </fieldset>
-          <Button type="submit" variant="secondary" size="sm" loading={save.isPending}>
+          <Button
+            type="submit"
+            variant="secondary"
+            size="sm"
+            loading={save.isPending}
+            disabled={!registry.trim() || !username.trim() || !password}
+          >
             Save credentials
           </Button>
         </form>

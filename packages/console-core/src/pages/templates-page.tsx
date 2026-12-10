@@ -279,7 +279,7 @@ export function TemplatesPage({ search: routeSearch }: { search: TemplatesPageSe
           </PageHeader>
           <PageBody contentClassName="max-w-3xl">
             <EmptyState
-              className="rounded-lg border border-border-subtle bg-surface-raised"
+              className="rounded-lg border border-border-subtle bg-secondary-bg"
               icon={Layers}
               title={reasonTitle}
               description={reasonDescription}
@@ -606,7 +606,7 @@ export function TemplatesPage({ search: routeSearch }: { search: TemplatesPageSe
           </div>
         ) : totalLoadError ? null : unified.items.length === 0 ? (
           <EmptyState
-            className="rounded-lg border border-border-subtle bg-surface-raised"
+            className="rounded-lg border border-border-subtle bg-secondary-bg"
             icon={Layers}
             title={
               hasNarrowedFilters

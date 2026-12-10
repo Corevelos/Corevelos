@@ -14,7 +14,7 @@ export function SettingsSection({
   return (
     <section
       aria-labelledby={id}
-      className="overflow-hidden rounded-xl border border-border-subtle bg-surface-raised"
+      className="overflow-hidden rounded-xl border border-border-subtle bg-secondary-bg"
     >
       <div className="border-b border-border-subtle px-5 py-4 sm:px-6">
         <h3 id={id} className="text-sm font-semibold text-text-primary">

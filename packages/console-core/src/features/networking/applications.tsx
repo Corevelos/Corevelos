@@ -85,7 +85,7 @@ export function ApplicationWorkspaceNav({
                 search={{ ...search, project: service.projectId, service: service.id, section: item.value }}
                 aria-current={active ? 'page' : undefined}
                 className={cn(
-                  'inline-flex min-h-8 items-center gap-1.5 rounded-md border px-2.5 py-1 text-sm font-medium whitespace-nowrap transition-colors',
+                  'inline-flex min-h-9 items-center gap-1.5 rounded-lg border px-2.5 py-1 text-sm font-medium whitespace-nowrap transition-colors',
                   active
                     ? 'border-border-default bg-secondary-bg text-text-primary'
                     : 'border-transparent bg-transparent text-text-muted hover:bg-secondary-bg-hover hover:text-text-primary',
@@ -219,7 +219,7 @@ export function ApplicationWorkspace({ id, search }: { id: string; search: Fleet
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {service?.endpoint && service.mode === 'https' ? (
+          {service?.endpoint && service.mode === 'https' && service.sandboxId ? (
             <Button size="sm" variant="secondary" asChild>
               <a href={service.endpoint} target="_blank" rel="noreferrer">
                 <ExternalLink aria-hidden /> Open application

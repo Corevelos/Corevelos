@@ -138,7 +138,7 @@ export function ModelPicker({
           sideOffset={8}
           collisionPadding={16}
           aria-label="Available models"
-          className="z-50 max-h-(--radix-dropdown-menu-content-available-height) w-[min(17rem,calc(100vw-2rem))] overflow-y-auto rounded-lg bg-surface-raised p-1 shadow-[0_8px_24px_-8px_rgb(0_0_0_/_0.4)] outline-none duration-100 data-[state=open]:animate-in data-[state=open]:fade-in-0 motion-reduce:animate-none"
+          className="z-50 max-h-(--radix-dropdown-menu-content-available-height) w-[min(17rem,calc(100vw-2rem))] overflow-y-auto rounded-lg border border-border-default bg-secondary-bg p-1 shadow-overlay outline-none duration-100 data-[state=open]:animate-in data-[state=open]:fade-in-0 motion-reduce:animate-none"
         >
           {loading ? (
             <p role="status" className="px-2.5 py-2 text-xs text-text-muted">

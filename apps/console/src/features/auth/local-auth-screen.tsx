@@ -112,7 +112,7 @@ export function LocalAuthView({
 
   return (
     <main className="flex min-h-[100dvh] items-center justify-center bg-surface-base px-4 py-10">
-      <div className="w-full max-w-md rounded-xl border border-border-default bg-surface-raised p-6 shadow-sm sm:p-8">
+      <div className="w-full max-w-md rounded-xl border border-border-default bg-secondary-bg p-6 shadow-sm sm:p-8">
         <div className="mb-6 flex flex-col gap-3">
           <BrandLockup />
           <div>

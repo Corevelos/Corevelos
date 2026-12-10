@@ -18,12 +18,16 @@ import { CreateSandboxView, type CreateSandboxInitialPreset } from '../features/
 import { FleetFilters } from '../features/sandboxes/fleet-filters'
 import { FleetTable } from '../features/sandboxes/fleet-table'
 import { RunsGroupTable } from '../features/sandboxes/runs-group-table'
-import { SandboxConcurrency } from '../features/sandboxes/sandbox-concurrency'
 import { useActiveProject } from '../features/workspace/workspace-state'
 import { describeError, isNotFound } from '../lib/api/errors'
 import { useApiKeys, useSandboxPage, useTemplates } from '../lib/api/core-hooks'
 import { buildFleetQuery, describeLabelFilter, parseLabelFilters } from '../lib/fleet-filter'
-import { buildMachineInventory, resolveMachinePagePresentation } from '../lib/machine-inventory'
+import {
+  DEFAULT_MACHINE_PAGE_SIZE,
+  buildMachineInventory,
+  resolveMachinePagePresentation,
+  resolveVisiblePageSizes,
+} from '../lib/machine-inventory'
 import { parseFleetLocation } from '../lib/core-url-state'
 import { cn } from '../lib/utils'
 
@@ -54,7 +58,7 @@ function ProjectResources({ search }: { search: MachinesPageSearch }) {
   )
   const [skippedScopeKey, setSkippedScopeKey] = useState<string | null>(null)
   const [inventoryTab, setInventoryTab] = useState<'machines' | 'runs'>('machines')
-  const [pageSize, setPageSize] = useState<number>(50)
+  const [pageSize, setPageSize] = useState<number>(DEFAULT_MACHINE_PAGE_SIZE)
   const [cursorHistory, setCursorHistory] = useState<(string | undefined)[]>([])
   const active = useActiveProject()
   const projectId = search.project ?? active.activeProjectId
@@ -147,23 +151,38 @@ function ProjectResources({ search }: { search: MachinesPageSearch }) {
       replace: true,
     })
   }
+  const workspaceTotal = page.data?.activity
+    ? (page.data.activity.organization ?? page.data.activity.mine).running +
+      (page.data.activity.organization ?? page.data.activity.mine).paused +
+      (page.data.activity.organization ?? page.data.activity.mine).pausing
+    : undefined
+  const visiblePageSizes = useMemo(
+    () =>
+      resolveVisiblePageSizes({
+        entryCount: entries.length,
+        pageSize,
+        hasNextPage: Boolean(nextToken),
+        isPaged: paged,
+        totalHint: workspace ? workspaceTotal : undefined,
+      }),
+    [entries.length, pageSize, nextToken, paged, workspace, workspaceTotal],
+  )
+  const showPaginationBar = !choosingProject && (paged || Boolean(nextToken) || visiblePageSizes.length > 0)
+
   const activityControls = (
-    <>
-      <SandboxConcurrency activity={page.data?.activity} pending={page.isPending} stale={page.isError || page.isPaused} />
-      <Button
-        variant="ghost"
-        size="icon"
-        aria-label="Refresh inventory"
-        title="Refresh inventory"
-        disabled={refreshing}
-        onClick={() => {
-          void page.refetch()
-          if (projectId) void hosting.refetch()
-        }}
-      >
-        <RefreshCw className={cn(refreshing && 'motion-safe:animate-spin')} />
-      </Button>
-    </>
+    <Button
+      variant="ghost"
+      size="icon"
+      aria-label="Refresh inventory"
+      title="Refresh inventory"
+      disabled={refreshing}
+      onClick={() => {
+        void page.refetch()
+        if (projectId) void hosting.refetch()
+      }}
+    >
+      <RefreshCw className={cn(refreshing && 'motion-safe:animate-spin')} />
+    </Button>
   )
 
   if (search.create === 'vm') {
@@ -478,49 +497,45 @@ function ProjectResources({ search }: { search: MachinesPageSearch }) {
           </div>
         ) : (
           <>
-            <section id="applications" aria-label="Resource inventory" className="min-w-0 scroll-mt-4 rounded-xl border border-border-subtle bg-surface-base">
+            <section id="applications" aria-label="Resource inventory" className="min-w-0 scroll-mt-4 overflow-hidden rounded-xl border border-border-subtle bg-secondary-bg">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle px-4 py-2">
-              <div className="inline-flex items-center gap-1 rounded-lg bg-surface-sunken p-0.5 text-xs">
-                <Button
+              <div role="tablist" aria-label="Inventory views" className="inline-flex items-center gap-1 text-xs">
+                <button
                   type="button"
-                  size="xs"
-                  variant={inventoryTab === 'machines' ? 'secondary' : 'ghost'}
+                  role="tab"
+                  aria-selected={inventoryTab === 'machines'}
                   onClick={() => setInventoryTab('machines')}
+                  className={cn(
+                    'inline-flex min-h-8 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors',
+                    inventoryTab === 'machines'
+                      ? 'border-border-default bg-surface-base text-text-primary'
+                      : 'border-transparent text-text-muted hover:bg-secondary-bg-hover hover:text-text-primary',
+                  )}
                 >
-                  <Server className="size-3.5" />
+                  <Server className="size-3.5" aria-hidden />
                   Machines
-                </Button>
-                <Button
+                </button>
+                <button
                   type="button"
-                  size="xs"
-                  variant={inventoryTab === 'runs' ? 'secondary' : 'ghost'}
+                  role="tab"
+                  aria-selected={inventoryTab === 'runs'}
                   onClick={() => setInventoryTab('runs')}
+                  className={cn(
+                    'inline-flex min-h-8 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors',
+                    inventoryTab === 'runs'
+                      ? 'border-border-default bg-surface-base text-text-primary'
+                      : 'border-transparent text-text-muted hover:bg-secondary-bg-hover hover:text-text-primary',
+                  )}
                 >
-                  <Layers className="size-3.5" />
+                  <Layers className="size-3.5" aria-hidden />
                   Runs &amp; Metadata
-                </Button>
+                </button>
               </div>
-              {inventoryTab === 'machines' ? (
-                <div className="flex items-center gap-2 text-xs text-text-muted">
-                  <span>Rows per page</span>
-                  <div className="inline-flex items-center gap-1">
-                    {[25, 50, 100, 200].map(size => (
-                      <Button
-                        key={size}
-                        type="button"
-                        size="xs"
-                        variant={pageSize === size ? 'secondary' : 'ghost'}
-                        onClick={() => {
-                          setPageSize(size)
-                          setCursorHistory([])
-                          void navigate({ search: previous => ({ ...previous, cursor: undefined }), replace: true })
-                        }}
-                      >
-                        {size}
-                      </Button>
-                    ))}
-                  </div>
-                </div>
+              {inventoryTab === 'machines' && !loading && entries.length > 0 ? (
+                <span className="text-xs text-text-faint tabular-nums">
+                  {entries.length} {entries.length === 1 ? 'item' : 'items'}
+                  {paged || nextToken ? ' on this page' : ''}
+                </span>
               ) : null}
             </div>
 
@@ -617,54 +632,76 @@ function ProjectResources({ search }: { search: MachinesPageSearch }) {
               />
             ) : null}
 
-            {!choosingProject && (paged || nextToken || entries.length > 0) ? (
+            {showPaginationBar ? (
               <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border-subtle px-4 py-2 text-xs text-text-muted">
                 <span className="tabular-nums">
-                  Page {cursorHistory.length + 1} · Showing {entries.length} row{entries.length === 1 ? '' : 's'}
-                  {page.data?.activity
-                    ? ` · ${(page.data.activity.organization ?? page.data.activity.mine).running + (page.data.activity.organization ?? page.data.activity.mine).paused + (page.data.activity.organization ?? page.data.activity.mine).pausing} total in workspace`
-                    : ''}
+                  Page {cursorHistory.length + 1} · Showing {entries.length} {entries.length === 1 ? 'row' : 'rows'}
+                  {workspace && workspaceTotal !== undefined ? ` · ${workspaceTotal} total in workspace` : ''}
                 </span>
-                <div className="flex flex-wrap items-center gap-2">
-                  {paged ? (
-                    <Button
-                      variant="ghost"
-                      size="xs"
-                      onClick={() => {
-                        setCursorHistory([])
-                        void navigate({ search: previous => ({ ...previous, cursor: undefined }) })
-                      }}
-                    >
-                      First page
-                    </Button>
+                <div className="flex flex-wrap items-center gap-3">
+                  {visiblePageSizes.length > 0 ? (
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-text-faint">Rows</span>
+                      <div className="inline-flex items-center gap-0.5">
+                        {visiblePageSizes.map(size => (
+                          <Button
+                            key={size}
+                            type="button"
+                            size="xs"
+                            variant={pageSize === size ? 'secondary' : 'ghost'}
+                            onClick={() => {
+                              setPageSize(size)
+                              setCursorHistory([])
+                              void navigate({ search: previous => ({ ...previous, cursor: undefined }), replace: true })
+                            }}
+                          >
+                            {size}
+                          </Button>
+                        ))}
+                      </div>
+                    </div>
                   ) : null}
-                  {cursorHistory.length > 0 ? (
-                    <Button
-                      variant="ghost"
-                      size="xs"
-                      onClick={() => {
-                        const prev = cursorHistory[cursorHistory.length - 1]
-                        setCursorHistory(history => history.slice(0, -1))
-                        void navigate({ search: previous => ({ ...previous, cursor: prev }) })
-                      }}
-                    >
-                      <ChevronLeft />Previous
-                    </Button>
+                  {paged || nextToken ? (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {paged ? (
+                        <Button
+                          variant="ghost"
+                          size="xs"
+                          onClick={() => {
+                            setCursorHistory([])
+                            void navigate({ search: previous => ({ ...previous, cursor: undefined }) })
+                          }}
+                        >
+                          First
+                        </Button>
+                      ) : null}
+                      {cursorHistory.length > 0 ? (
+                        <Button
+                          variant="ghost"
+                          size="xs"
+                          onClick={() => {
+                            const prev = cursorHistory[cursorHistory.length - 1]
+                            setCursorHistory(history => history.slice(0, -1))
+                            void navigate({ search: previous => ({ ...previous, cursor: prev }) })
+                          }}
+                        >
+                          <ChevronLeft />Previous
+                        </Button>
+                      ) : null}
+                      {nextToken ? (
+                        <Button
+                          variant="ghost"
+                          size="xs"
+                          onClick={() => {
+                            setCursorHistory(history => [...history, search.cursor])
+                            void navigate({ search: previous => ({ ...previous, cursor: nextToken }) })
+                          }}
+                        >
+                          Next<ChevronRight />
+                        </Button>
+                      ) : null}
+                    </div>
                   ) : null}
-                  {nextToken ? (
-                    <Button
-                      variant="ghost"
-                      size="xs"
-                      onClick={() => {
-                        setCursorHistory(history => [...history, search.cursor])
-                        void navigate({ search: previous => ({ ...previous, cursor: nextToken }) })
-                      }}
-                    >
-                      Next page<ChevronRight />
-                    </Button>
-                  ) : (
-                    <span>Last page</span>
-                  )}
                 </div>
               </div>
             ) : null}

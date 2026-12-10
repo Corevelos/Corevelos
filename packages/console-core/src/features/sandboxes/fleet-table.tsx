@@ -19,7 +19,7 @@ const headerClass = 'px-3 py-2.5 text-left text-xs font-medium text-text-muted s
 const cellClass = 'px-3 py-2.5 align-middle sm:px-4'
 const desktopCell = cn(cellClass, 'hidden lg:table-cell')
 const rowClass = 'border-t border-border-subtle hover:bg-surface-hover focus-within:bg-surface-hover'
-const iconClass = 'flex size-8 shrink-0 items-center justify-center rounded-md border border-border-subtle bg-surface-raised text-text-secondary'
+const iconClass = 'flex size-8 shrink-0 items-center justify-center rounded-md border border-border-subtle bg-surface-base text-text-secondary'
 
 export function FleetTable({
   entries,
@@ -35,7 +35,7 @@ export function FleetTable({
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
   return (
     <table className="w-full table-fixed text-xs" aria-label={workspace ? 'Machines across projects' : 'Applications and machines'}>
-      <thead className="bg-surface-raised/50">
+      <thead className="bg-surface-base/60">
         <tr>
           <th scope="col" className={headerClass}>Name</th>
           <th scope="col" className={cn(headerClass, 'w-28 lg:w-36')}>Status</th>
@@ -117,7 +117,7 @@ function MachineRow({ id, machine, role, project }: {
   const shortId = truncateId(id, 14, 6)
   const label = role === 'current' ? 'Current machine' : role === 'pending' ? 'Pending machine' : 'Machine'
   return (
-    <tr className={cn(rowClass, role && 'bg-surface-raised/40')}>
+    <tr className={cn(rowClass, role && 'bg-surface-base/40')}>
       <td className={cellClass}>
         <div className={cn('flex min-w-0 items-center gap-2 pl-6', role && 'ml-3 border-l border-border-default pl-3 sm:ml-8')}>
           <span className={cn(iconClass, 'hidden sm:flex')}><Server className="size-4" aria-hidden /></span>

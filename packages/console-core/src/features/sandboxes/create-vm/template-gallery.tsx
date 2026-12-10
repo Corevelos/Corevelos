@@ -1,10 +1,11 @@
 import type { TemplateSummary } from '@corevelos/contract'
-import { ChevronDown, Search, X } from 'lucide-react'
-import { useId, useMemo, useRef, useState } from 'react'
+import { ChevronDown, Info, Search, X } from 'lucide-react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 
 import { Button } from '../../../components/ui/button'
 import { Field } from '../../../components/ui/field'
 import { Input } from '../../../components/ui/input'
+import { Popover, PopoverContent, PopoverTrigger } from '../../../components/ui/popover'
 import { Skeleton } from '../../../components/ui/skeleton'
 import { useTemplates } from '../../../lib/api/core-hooks'
 import { templateGuide } from '../../../lib/template-guides'
@@ -13,12 +14,15 @@ import { cn } from '../../../lib/utils'
 import { summarizeTemplateDescription } from '../../../lib/vm-creation'
 import { SelectionDot, choiceCardClassName } from './form-primitives'
 
-const COLLAPSED_COUNT = 6
+const COLLAPSED_COUNT = 9
 
 export interface TemplateCardModel {
   id: string
   title: string
   description: string
+  fullDescription: string
+  sourceLabel: string
+  alias?: string
   tag?: 'Default' | 'Private' | 'Snapshot'
   monogram: string
 }
@@ -26,6 +30,7 @@ export interface TemplateCardModel {
 export function templateCardModel(template: TemplateSummary, defaultId: string | undefined): TemplateCardModel {
   const guide = templateGuide(template)
   const title = guide?.title ?? templateName(template)
+  const sourceLabel = templateSourceLabel(template)
   const tag = template.templateId === defaultId
     ? 'Default'
     : template.kind === 'snapshot' || template.source === 'snapshot'
@@ -36,7 +41,10 @@ export function templateCardModel(template: TemplateSummary, defaultId: string |
   return {
     id: template.templateId,
     title,
-    description: summarizeTemplateDescription(guide?.description) ?? templateSourceLabel(template),
+    description: summarizeTemplateDescription(guide?.description) ?? sourceLabel,
+    fullDescription: guide?.description?.trim() || sourceLabel,
+    sourceLabel,
+    ...(template.aliases[0] ? { alias: template.aliases[0] } : {}),
     ...(tag ? { tag } : {}),
     monogram: (title.match(/[a-z0-9]/i)?.[0] ?? '#').toUpperCase(),
   }
@@ -56,9 +64,109 @@ export function orderTemplatesForGallery(
 }
 
 /**
- * "What should it run?" — the most consequential launch decision, shown as
- * scannable cards with a plain description instead of a bare dropdown. Power
- * users can still search the full catalogue or paste a template ID / alias.
+ * Compact hover-and-click info popover for a template tile.
+ * Hovering opens a preview (with a short leave grace period so pointer users
+ * can move onto the popover safely per WCAG 1.4.13); clicking pins it open for
+ * touch, keyboard, or careful reading until dismissed.
+ */
+function TemplateInfoButton({ card }: { card: TemplateCardModel }) {
+  const [hoverOpen, setHoverOpen] = useState(false)
+  const [pinned, setPinned] = useState(false)
+  const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const open = pinned || hoverOpen
+
+  const cancelClose = () => {
+    if (closeTimer.current !== null) {
+      clearTimeout(closeTimer.current)
+      closeTimer.current = null
+    }
+  }
+
+  const scheduleClose = () => {
+    if (pinned) return
+    cancelClose()
+    closeTimer.current = setTimeout(() => {
+      setHoverOpen(false)
+      closeTimer.current = null
+    }, 140)
+  }
+
+  useEffect(() => () => cancelClose(), [])
+
+  return (
+    <Popover
+      open={open}
+      onOpenChange={(next) => {
+        cancelClose()
+        if (!next) {
+          setPinned(false)
+          setHoverOpen(false)
+        }
+      }}
+    >
+      <PopoverTrigger asChild>
+        <button
+          type="button"
+          data-template-info={card.id}
+          aria-label={`Details for ${card.title}`}
+          aria-expanded={open}
+          onMouseEnter={() => {
+            cancelClose()
+            setHoverOpen(true)
+          }}
+          onMouseLeave={scheduleClose}
+          onClick={(event) => {
+            event.preventDefault()
+            event.stopPropagation()
+            cancelClose()
+            setPinned((prev) => {
+              const next = !prev
+              if (!next) setHoverOpen(false)
+              return next
+            })
+          }}
+          className={cn(
+            'inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-text-faint transition-colors',
+            'hover:bg-secondary-bg-hover hover:text-text-primary',
+            'focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring',
+            open && 'bg-secondary-bg-hover text-text-primary',
+          )}
+        >
+          <Info className="size-3.5" aria-hidden />
+        </button>
+      </PopoverTrigger>
+      <PopoverContent
+        side="top"
+        align="end"
+        sideOffset={8}
+        onMouseEnter={cancelClose}
+        onMouseLeave={scheduleClose}
+        onOpenAutoFocus={(event) => event.preventDefault()}
+        className="w-72 rounded-lg border border-border-default bg-secondary-bg p-3 text-xs shadow-overlay ring-0"
+      >
+        <div className="flex items-start justify-between gap-2">
+          <p className="font-semibold text-text-primary">{card.title}</p>
+          {card.tag ? (
+            <span className="shrink-0 rounded-xs bg-surface-hover px-1.5 py-px text-[0.6875rem] font-medium text-text-muted ring-1 ring-border-subtle ring-inset">
+              {card.tag}
+            </span>
+          ) : null}
+        </div>
+        <p className="mt-1.5 leading-relaxed text-text-secondary">{card.fullDescription}</p>
+        <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-border-subtle pt-2 text-[0.7rem] text-text-faint">
+          <span className="truncate font-mono" title={card.alias ?? card.id}>
+            {card.alias ?? card.id}
+          </span>
+          <span className="shrink-0">{card.sourceLabel}</span>
+        </div>
+      </PopoverContent>
+    </Popover>
+  )
+}
+
+/**
+ * "What should it run?" — compact scannable template chips showing the name and
+ * an info button that reveals full template details on hover or click.
  */
 export function TemplateGallery({
   value,
@@ -128,9 +236,9 @@ export function TemplateGallery({
       ) : null}
 
       {templates.isPending ? (
-        <div className="grid gap-2.5 sm:grid-cols-2 xl:grid-cols-3" role="status" aria-label="Loading templates">
-          {Array.from({ length: 3 }, (_, index) => (
-            <Skeleton key={index} className="h-[4.75rem] rounded-lg" />
+        <div className="grid gap-2 sm:grid-cols-2 md:grid-cols-3" role="status" aria-label="Loading templates">
+          {Array.from({ length: 6 }, (_, index) => (
+            <Skeleton key={index} className="h-9 rounded-lg" />
           ))}
         </div>
       ) : templates.isError ? (
@@ -149,56 +257,39 @@ export function TemplateGallery({
             : 'No ready templates yet. The deployment default image will be used.'}
         </p>
       ) : (
-        <div role="radiogroup" aria-label="Template" className="grid gap-2.5 sm:grid-cols-2 xl:grid-cols-3">
+        <div role="radiogroup" aria-label="Template" className="grid gap-2 sm:grid-cols-2 md:grid-cols-3">
           {visible.map((template) => {
             const card = templateCardModel(template, defaultTemplate?.templateId)
             const checked = !customActive && selected?.templateId === template.templateId
             return (
-              <label
+              <div
                 key={card.id}
                 data-template-card
-                className={cn(choiceCardClassName(checked, disabled), 'min-w-0 items-start gap-3 p-3')}
+                className={cn(
+                  choiceCardClassName(checked, disabled),
+                  'min-w-0 items-center gap-1.5 px-2.5 py-1.5',
+                )}
               >
-                <input
-                  type="radio"
-                  name={groupName}
-                  value={card.id}
-                  checked={checked}
-                  disabled={disabled}
-                  onChange={() => {
-                    setCustomRequested(false)
-                    onChange(card.id)
-                  }}
-                  className="sr-only"
-                />
-                <span
-                  aria-hidden
-                  className={cn(
-                    'flex size-9 shrink-0 items-center justify-center rounded-md text-sm font-semibold ring-1 ring-inset transition-colors',
-                    checked
-                      ? 'bg-brand-500/14 text-tone-brand ring-brand-500/30'
-                      : 'bg-surface-hover text-text-secondary ring-border-subtle',
-                  )}
-                >
-                  {card.monogram}
-                </span>
-                <span className="min-w-0 flex-1">
-                  <span className="flex min-w-0 items-center gap-2">
-                    <span className="truncate text-sm font-medium text-text-primary" title={card.title}>
-                      {card.title}
-                    </span>
-                    {card.tag ? (
-                      <span className="shrink-0 rounded-xs bg-surface-hover px-1.5 py-px text-[0.6875rem] font-medium text-text-muted ring-1 ring-border-subtle ring-inset">
-                        {card.tag}
-                      </span>
-                    ) : null}
+                <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 py-0.5">
+                  <input
+                    type="radio"
+                    name={groupName}
+                    value={card.id}
+                    checked={checked}
+                    disabled={disabled}
+                    onChange={() => {
+                      setCustomRequested(false)
+                      onChange(card.id)
+                    }}
+                    className="sr-only"
+                  />
+                  <SelectionDot selected={checked} disabled={disabled} />
+                  <span className="min-w-0 flex-1 truncate text-xs font-medium text-text-primary">
+                    {card.title}
                   </span>
-                  <span className="mt-0.5 line-clamp-2 block text-xs leading-relaxed text-text-muted" title={card.description}>
-                    {card.description}
-                  </span>
-                </span>
-                <SelectionDot selected={checked} disabled={disabled} />
-              </label>
+                </label>
+                <TemplateInfoButton card={card} />
+              </div>
             )
           })}
         </div>

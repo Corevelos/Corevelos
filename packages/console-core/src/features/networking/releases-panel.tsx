@@ -45,17 +45,34 @@ import { QuietStatus } from './status-dot'
 const pending = (release: HostedRelease) =>
   release.status === 'queued' || release.status === 'deploying'
 
-function releaseStatusMeta(status: HostedRelease['status']): {
+function formatBuildStage(phase?: string | null): string {
+  switch (phase) {
+    case 'checkout':
+      return 'Checking out'
+    case 'build':
+      return 'Building'
+    case 'publish':
+      return 'Publishing'
+    case 'complete':
+      return 'Starting runtime'
+    case 'failed':
+      return 'Failed'
+    default:
+      return phase ? phase.charAt(0).toUpperCase() + phase.slice(1) : 'In progress'
+  }
+}
+
+function releaseStatusMeta(release: Pick<HostedRelease, 'status' | 'buildPhase'>): {
   label: string
   tone: QuietStatusTone
 } {
-  switch (status) {
+  switch (release.status) {
     case 'active':
       return { label: 'Active', tone: 'running' }
     case 'queued':
-      return { label: 'Queued', tone: 'info' }
+      return { label: 'Waiting to start', tone: 'info' }
     case 'deploying':
-      return { label: 'Deploying', tone: 'info' }
+      return { label: formatBuildStage(release.buildPhase), tone: 'info' }
     case 'failed':
       return { label: 'Failed', tone: 'error' }
     case 'cancelled':
@@ -63,7 +80,7 @@ function releaseStatusMeta(status: HostedRelease['status']): {
     case 'retired':
       return { label: 'Previous', tone: 'neutral' }
     default:
-      return { label: status, tone: 'neutral' }
+      return { label: release.status, tone: 'neutral' }
   }
 }
 
@@ -204,7 +221,7 @@ export function ReleasesPanel({
   return (
     <section
       aria-label="Deployments"
-      className="overflow-hidden rounded-lg border border-border-default bg-transparent"
+      className="overflow-hidden rounded-lg border border-border-default bg-secondary-bg"
     >
       {/* Unified header bar: source/storage context + single coherent deploy control */}
       <div className="border-b border-border-subtle px-4 py-3">
@@ -212,9 +229,7 @@ export function ReleasesPanel({
           <div className="min-w-0 space-y-1">
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
               <h2 className="text-sm font-medium text-text-primary">Deployments</h2>
-              {rolling ? (
-                <QuietStatus tone="info">Deploying</QuietStatus>
-              ) : releases.length > 0 ? (
+              {releases.length > 0 ? (
                 <span className="text-xs text-text-faint tabular-nums">
                   {releases.length} {releases.length === 1 ? 'release' : 'releases'}
                 </span>
@@ -222,12 +237,10 @@ export function ReleasesPanel({
             </div>
 
             {sourceConfig ? (
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-text-muted">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-text-muted">
                 <span className="inline-flex min-w-0 items-center gap-1.5 text-text-secondary">
                   <GitBranch className="size-3.5 shrink-0 text-text-muted" aria-hidden />
-                  <span className="truncate font-medium">{sourceConfig.repository}</span>
-                  <span className="text-text-faint">·</span>
-                  <span>{sourceConfig.branch}</span>
+                  <span>Tracking branch <span className="font-mono text-text-primary">{sourceConfig.branch}</span></span>
                 </span>
               </div>
             ) : (
@@ -509,7 +522,7 @@ function ReleaseRow({
   onCancelRollback: () => void
   onCancelPending: () => void
 }) {
-  const status = releaseStatusMeta(release.status)
+  const status = releaseStatusMeta(release)
   const heading = formatReleaseHeading(release, { catalogApp, catalogAppId })
   const relativeTime = formatRelative(release.createdAt)
   const port = release.resolvedPort ?? release.targetPort
@@ -524,16 +537,11 @@ function ReleaseRow({
 
   return (
     <li>
-      <div className="flex flex-wrap items-start justify-between gap-3 px-4 py-3 transition-colors hover:bg-surface-hover/50">
+      <div className="flex flex-wrap items-start justify-between gap-3 px-4 py-3 transition-colors hover:bg-surface-hover">
         <div className="min-w-0 flex-1 space-y-1">
           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
             <QuietStatus tone={status.tone}>{status.label}</QuietStatus>
             <span className="truncate text-sm font-medium text-text-primary">{heading.title}</span>
-            {release.buildPhase && pending(release) ? (
-              <span className="text-xs capitalize text-text-muted">
-                · {release.buildPhase === 'complete' ? 'Starting runtime…' : `${release.buildPhase}…`}
-              </span>
-            ) : null}
           </div>
 
           <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-text-muted">
@@ -653,14 +661,14 @@ function ReleaseRow({
               <p className="text-xs font-medium text-text-primary">
                 Roll back to this version? Traffic switches once health checks pass.
               </p>
-              <label className="flex items-center gap-2 text-xs text-text-secondary">
-                <input
-                  type="checkbox"
+              <label className="flex cursor-pointer items-center gap-2 text-xs text-text-secondary">
+                <Switch
                   checked={rollingBackThis.useCurrentEnvironment}
                   disabled={actionPending}
-                  onChange={(event) => onToggleRollbackEnv(event.target.checked)}
+                  onCheckedChange={onToggleRollbackEnv}
+                  aria-label="Use current environment draft instead of the snapshot from this release"
                 />
-                Use current environment draft instead of the snapshot from this release
+                <span>Use current environment draft instead of the snapshot from this release</span>
               </label>
             </div>
             <div className="flex items-center gap-2">
@@ -847,10 +855,10 @@ function DrawerTabButton({
       aria-selected={active}
       onClick={onClick}
       className={cn(
-        'rounded-sm px-2.5 py-1 text-xs font-medium transition-colors',
+        'cursor-pointer rounded-sm border px-2.5 py-1 text-xs font-medium transition-colors',
         active
-          ? 'bg-surface-hover text-text-primary'
-          : 'text-text-muted hover:text-text-primary',
+          ? 'border-border-default bg-secondary-bg text-text-primary'
+          : 'border-transparent text-text-muted hover:bg-secondary-bg-hover hover:text-text-primary',
       )}
     >
       {children}

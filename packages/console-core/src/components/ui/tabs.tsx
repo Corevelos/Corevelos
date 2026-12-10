@@ -45,7 +45,7 @@ export function TabsTrigger({
         'inline-flex items-center font-medium whitespace-nowrap text-text-muted transition-colors hover:text-text-primary disabled:pointer-events-none disabled:opacity-50 data-[state=active]:text-text-primary [&_svg:not([class*=size-])]:size-3.5',
         variant === 'workspace'
           ? 'min-h-9 gap-2 rounded-lg border border-transparent px-3 py-1.5 text-sm hover:bg-secondary-bg-hover focus-visible:bg-secondary-bg-hover data-[state=active]:border-border-default data-[state=active]:bg-secondary-bg data-[state=active]:hover:bg-secondary-bg-hover'
-          : 'min-h-7 gap-1.5 rounded-sm px-2.5 py-1 text-xs data-[state=active]:bg-surface-raised data-[state=active]:shadow-sm',
+          : 'min-h-7 gap-1.5 rounded-sm px-2.5 py-1 text-xs data-[state=active]:bg-secondary-bg data-[state=active]:shadow-sm',
         className,
       )}
       {...props}

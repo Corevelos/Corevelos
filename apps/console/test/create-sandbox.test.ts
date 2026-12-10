@@ -208,11 +208,13 @@ test('CreateSandboxView renders a ready-to-launch, decision-ordered form with a 
     assert.ok(order.every((index) => index >= 0), `missing section: ${JSON.stringify(order)}`)
     assert.deepEqual([...order].sort((a, b) => a - b), order)
 
-    // Five named sizes with exact specs, as native radios.
+    // Five named sizes with exact specs, as native radios — without workload taglines or descriptions.
     for (const tier of VM_SIZES) {
       assert.match(html, new RegExp(`type="radio"[^>]*value="${tier.id}"`))
       assert.match(html, new RegExp(`>${tier.name}<`))
       assert.match(html, new RegExp(`>${tier.vcpu} vCPU · ${tier.ramGb} GB<`))
+      assert.doesNotMatch(html, new RegExp(tier.tagline.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
+      assert.doesNotMatch(html, new RegExp(tier.description.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
     }
     assert.match(html, /Small · 1 vCPU · 2 GB/)
 
@@ -282,9 +284,12 @@ test('CreateSandboxView renders a ready-to-launch, decision-ordered form with a 
     assert.deepEqual(cards, ['tpl-hotplug-v09', 'tpl-private', 'tpl-docker'])
     assert.equal(radioChecked(hotplugHtml, 'tpl-hotplug-v09'), true)
     assert.equal(radioChecked(hotplugHtml, 'XL'), true)
-    assert.match(hotplugHtml, />Default</)
-    assert.match(hotplugHtml, />Private</)
-    assert.match(hotplugHtml, /Run nested containers and container-based build tools inside an isolated workspace\./)
+    // Compact template cards show name + info trigger only; descriptions live inside the info popover.
+    assert.match(hotplugHtml, /data-template-info="tpl-hotplug-v09"/)
+    assert.match(hotplugHtml, /aria-label="Details for Base"/)
+    assert.match(hotplugHtml, /aria-label="Details for Team image"/)
+    assert.match(hotplugHtml, /aria-label="Details for Docker"/)
+    assert.doesNotMatch(hotplugHtml, /Run nested containers and container-based build tools inside an isolated workspace\./)
     assert.match(hotplugHtml, /X-Large · 8 vCPU · 16 GB/)
     assert.doesNotMatch(hotplugHtml, /data-unavailable="true"/)
 

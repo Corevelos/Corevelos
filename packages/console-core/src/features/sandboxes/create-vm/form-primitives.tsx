@@ -188,7 +188,7 @@ export function SegmentedControl<T extends string>({
             className={cn(
               'inline-flex min-h-7 cursor-pointer items-center rounded-sm px-3 text-xs font-medium whitespace-nowrap transition-colors disabled:cursor-not-allowed disabled:opacity-50',
               active
-                ? 'bg-surface-raised text-text-primary shadow-sm ring-1 ring-border-default ring-inset'
+                ? 'bg-secondary-bg text-text-primary shadow-sm ring-1 ring-border-default ring-inset'
                 : 'text-text-muted hover:text-text-primary',
             )}
           >

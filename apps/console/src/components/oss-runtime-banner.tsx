@@ -88,7 +88,7 @@ export function OssRuntimeBannerView({
   return (
     <div
       role="status"
-      className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border-default bg-surface-raised px-3 py-1.5 text-xs text-text-secondary"
+      className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border-default bg-secondary-bg px-3 py-1.5 text-xs text-text-secondary"
     >
       <div className="flex min-w-0 items-center gap-2">
         <Layers className="size-3.5 shrink-0 text-brand-500" aria-hidden />

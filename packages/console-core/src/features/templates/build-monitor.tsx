@@ -60,7 +60,7 @@ export function BuildMonitor({
   return (
     <section
       aria-label="Build progress"
-      className="flex flex-col gap-3 rounded-lg border border-border-subtle bg-surface-raised p-4"
+      className="flex flex-col gap-3 rounded-lg border border-border-subtle bg-secondary-bg p-4"
     >
       <div className="flex flex-wrap items-center gap-2">
         {state === 'ready' ? (

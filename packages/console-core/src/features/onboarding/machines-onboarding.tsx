@@ -61,7 +61,7 @@ export interface MachinesOnboardingProps extends MachineOnboardingHandlers {
 }
 
 const containerSurfaceClass =
-  'rounded-lg border border-border-subtle bg-surface-raised transition-colors duration-150'
+  'rounded-lg border border-border-subtle bg-secondary-bg transition-colors duration-150'
 
 const interactiveContainerClass = cn(
   containerSurfaceClass,

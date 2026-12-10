@@ -63,9 +63,9 @@ export function SizePicker({
             >
               {formatSizeSpec(tier)}
             </span>
-            <span className="mt-0.5 text-xs text-text-muted">
-              {unavailable ? 'Not available' : tier.tagline}
-            </span>
+            {unavailable ? (
+              <span className="mt-0.5 text-xs text-text-muted">Not available</span>
+            ) : null}
           </label>
         )
       })}

@@ -21,8 +21,6 @@ export function LiveQuotaHeader() {
   if (!data) return null
 
   const active = data.running + data.pausing
-  const ratio = data.maxActiveMachines > 0 ? active / data.maxActiveMachines : 0
-  const nearLimit = ratio >= 0.85
   const showBurn = features.billing && data.burnRateMicrosPerHour > 0
 
   const tooltip = [
@@ -39,13 +37,10 @@ export function LiveQuotaHeader() {
       to="/machines"
       title={tooltip}
       className={cn(
-        'ml-auto hidden items-center gap-2 rounded-md border px-2.5 py-1 text-xs tabular-nums transition-colors sm:inline-flex',
-        nearLimit
-          ? 'border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/15'
-          : 'border-border-subtle bg-surface-control text-text-secondary hover:border-border-default hover:text-text-primary',
+        'ml-auto hidden items-center gap-2 rounded-md border border-border-subtle bg-surface-control px-2.5 py-1 text-xs text-text-secondary tabular-nums transition-colors hover:border-border-default hover:bg-secondary-bg-hover hover:text-text-primary sm:inline-flex',
       )}
     >
-      <Activity className={cn('size-3.5 shrink-0', active > 0 ? 'text-emerald-400' : 'text-text-faint')} aria-hidden />
+      <Activity className={cn('size-3.5 shrink-0', active > 0 ? 'text-state-running' : 'text-text-faint')} aria-hidden />
       <span>
         <strong className="font-medium text-text-primary">{active}</strong>
         <span className="text-text-faint"> / {data.maxActiveMachines} running</span>

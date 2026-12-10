@@ -176,7 +176,7 @@ function AliasDialog({
 }
 
 const cardShellClass =
-  'group/template flex min-w-0 flex-col overflow-hidden rounded-md border border-border-subtle bg-surface-raised transition-colors hover:border-border-strong'
+  'group/template flex min-w-0 flex-col overflow-hidden rounded-md border border-border-subtle bg-secondary-bg transition-colors hover:border-border-strong'
 const cardBodyClass = 'flex-1 px-3 pt-2.5 pb-2'
 const cardFooterClass =
   'mt-auto flex min-h-8 min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 border-t border-border-subtle py-1 pr-1.5 pl-3'

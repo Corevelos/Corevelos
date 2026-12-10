@@ -53,7 +53,7 @@ export function VolumeDetailCard({
   const inUse = mountedBy.length > 0
 
   return (
-    <section className="rounded-lg border border-border-subtle bg-surface-raised">
+    <section className="rounded-lg border border-border-subtle bg-secondary-bg">
       <header className="flex items-center gap-2 border-b border-border-subtle px-3 py-2">
         <h2 className="font-mono text-sm text-text-primary">{volumeId}</h2>
         <CopyButton value={volumeId} />

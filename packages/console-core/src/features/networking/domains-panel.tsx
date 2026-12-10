@@ -113,7 +113,7 @@ export function DomainsPanel({
   const error = change.error ?? domains.error ?? connect.error ?? returned.error
 
   return (
-    <section aria-label="Custom domains" className="overflow-hidden rounded-lg border border-border-default bg-transparent">
+    <section aria-label="Custom domains" className="overflow-hidden rounded-lg border border-border-default bg-secondary-bg">
       <div className="flex items-center justify-between gap-3 border-b border-border-subtle px-4 py-2.5">
         <div>
           <h3 className="flex items-center gap-2 text-sm font-medium text-text-primary">
@@ -128,7 +128,7 @@ export function DomainsPanel({
 
       <div className="divide-y divide-border-subtle">
         <form
-          className="flex flex-wrap items-end gap-2.5 p-4"
+          className="p-4"
           onSubmit={(event) => {
             event.preventDefault()
             if (busy) return
@@ -141,22 +141,25 @@ export function DomainsPanel({
             }
           }}
         >
-          <Field label="Domain name" className="min-w-0 flex-1" error={validation} required>
+          <Field label="Domain name" error={validation} required>
             {(control) => (
-              <Input
-                {...control}
-                value={hostname}
-                onChange={(event) => setHostname(event.target.value)}
-                placeholder="api.example.com"
-                autoComplete="off"
-                spellCheck={false}
-                disabled={busy}
-              />
+              <div className="flex flex-wrap items-center gap-2.5">
+                <Input
+                  {...control}
+                  value={hostname}
+                  onChange={(event) => setHostname(event.target.value)}
+                  placeholder="api.example.com"
+                  autoComplete="off"
+                  spellCheck={false}
+                  disabled={busy}
+                  className="min-w-0 flex-1"
+                />
+                <Button type="submit" variant="primary" size="sm" disabled={busy}>
+                  Add domain
+                </Button>
+              </div>
             )}
           </Field>
-          <Button type="submit" variant="primary" size="sm" disabled={busy}>
-            Add domain
-          </Button>
         </form>
 
         {domains.isPending ? (
