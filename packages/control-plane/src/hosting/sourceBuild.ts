@@ -89,7 +89,7 @@ export async function buildHostedSource(settings: HostingConfig, hosting: Hostin
   const { sandboxId } = await sandboxes.createSandbox(builderActor, {
     template, projectId: release.project_id, exposure: 'restricted', autoPause: false,
     timeoutSeconds: lifetime, metadata: { corevelosHostedRelease: release.id },
-  }).catch(async error => {
+  }, true).catch(async error => {
     // A definite scheduler refusal never created a builder or ran user code.
     if (error instanceof SandboxPlacementRefused) await hosting.releases.waivePlacementRefusal(release)
     throw error
