@@ -1,11 +1,13 @@
 <div align="center">
 
-<img src="./apps/console/public/mark.svg" alt="Corevelos" width="56" height="56" />
-
 <h1>Corevelos</h1>
 
 <p>
-  <strong>Hardware-isolated Linux MicroVMs for AI agents, code execution, and app hosting — self-hosted on your own servers.</strong>
+  <strong>Open-Source MicroVM Sandbox &amp; Cloud PaaS Control Plane</strong>
+</p>
+
+<p>
+  Hardware-isolated MicroVM sandboxes, app hosting, persistent volumes, snapshots, MCP, and the Velos AI coding agent — powered by <a href="https://github.com/Corevelos/Corevelos-runtime"><strong>Corevelos Runtime</strong></a>.
 </p>
 
 <p>
@@ -39,9 +41,9 @@
 
 ## Why Corevelos?
 
-Containers share a host kernel — one escape exposes the machine. Traditional cloud VMs take minutes to boot.
+> **Traditional cloud VMs take minutes to boot, while fast-booting containers share the host kernel — so we built Corevelos to solve both and give AI agents and production apps a better place to live.**
 
-**Corevelos** gives AI agents, eval harnesses, and developers real hardware-isolated Linux MicroVMs with sub-second resume, a REST API, a Streamable HTTP MCP server, and a web console — powered by [**Corevelos Runtime**](https://github.com/Corevelos/Corevelos-runtime).
+Corevelos delivers hardware-isolated Linux MicroVMs with sub-second resume, a full REST API, a Streamable HTTP MCP server, and a web console — self-hosted on your own infrastructure.
 
 - **Real VM isolation, container speed** — Every sandbox boots its own Linux kernel via KVM/PVM with live CPU/RAM hotplug and instant pause/resume.
 - **Zero lock-in, zero telemetry** — Apache 2.0, local authentication built in, no forced third-party identity providers, and no phone-home.
