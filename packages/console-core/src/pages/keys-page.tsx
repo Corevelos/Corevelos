@@ -3,14 +3,14 @@ import { PageBody, PageHeader, PageShell } from '../components/layout/page'
 import { useConsoleNavigate } from '../runtime/console-link'
 import { ConfirmDialog } from '../components/confirm-dialog'
 import { useCoreAction as useAction } from '../lib/actions/core-use-action'
-import { KeyRound, Plus } from 'lucide-react'
+import { FolderKanban, KeyRound, Plus, ShieldCheck, Terminal } from 'lucide-react'
 import { useState } from 'react'
 
 import { Alert } from '../components/ui/alert'
 import { Badge } from '../components/ui/badge'
 import { Button } from '../components/ui/button'
 import { CopyButton } from '../components/ui/copy-button'
-import { EmptyState } from '../components/ui/empty-state'
+import { EmptyState, ResourceEmptyState } from '../components/ui/empty-state'
 import { Skeleton } from '../components/ui/skeleton'
 import {
   Table,
@@ -135,17 +135,48 @@ export function KeysPage({ search }: { search: KeysPageSearch }) {
         {query.isPending ? (
           <Skeleton className="h-32 w-full" />
         ) : query.isError && query.data === undefined ? null : keys.length === 0 ? (
-          <EmptyState
-            className="rounded-lg border border-border-subtle bg-secondary-bg"
-            icon={KeyRound}
-            title="No API keys"
-            description="A key is a program's credential: it authenticates the REST surface exactly as your session does, minus key management. Mint one for a pipeline, an agent, or anything that cannot sign in with a browser."
-            action={
-              <Button variant="primary" size="sm" onClick={() => setCreateOpen(true)}>
-                New key
-              </Button>
-            }
-          />
+          allKeys.length > 0 && category ? (
+            <EmptyState
+              className="rounded-lg border border-border-subtle bg-secondary-bg"
+              icon={KeyRound}
+              title="No matching API keys"
+              description="No keys match the selected category filter."
+              action={
+                <Button variant="ghost" size="sm" onClick={() => setFilter({ category: undefined })}>
+                  Clear filter
+                </Button>
+              }
+            />
+          ) : (
+            <ResourceEmptyState
+              icon={KeyRound}
+              title="No API keys yet"
+              description="Authenticate SDKs, CI pipelines, and agents without a browser session."
+              action={
+                <Button variant="primary" size="sm" onClick={() => setCreateOpen(true)}>
+                  <Plus className="size-3.5" aria-hidden />
+                  New key
+                </Button>
+              }
+              highlights={[
+                {
+                  icon: FolderKanban,
+                  title: 'Project-scoped access',
+                  description: 'Bind each credential to a specific project with optional expiration.',
+                },
+                {
+                  icon: Terminal,
+                  title: 'REST, SDK & MCP ready',
+                  description: 'Works with the CLI, TypeScript and Python SDKs, and MCP clients.',
+                },
+                {
+                  icon: ShieldCheck,
+                  title: 'Instant revocation',
+                  description: 'Revoke compromised keys immediately while preserving usage attribution.',
+                },
+              ]}
+            />
+          )
         ) : (
           <TableContainer aria-label="API keys list">
             <Table aria-label="API keys" className="min-w-[56rem] table-fixed">

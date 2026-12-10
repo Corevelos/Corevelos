@@ -15,18 +15,24 @@ import { HostedReleaseSchema, HostedServiceSchema } from '@corevelos/contract'
 import { LiveQuotaHeader } from '@corevelos/console-core/components/layout/live-quota-header'
 import { Card } from '@corevelos/console-core/components/ui/card'
 import { TableContainer } from '@corevelos/console-core/components/ui/table'
+import { TooltipProvider } from '@corevelos/console-core/components/ui/tooltip'
 import { ApplicationWorkspace } from '@corevelos/console-core/features/networking/applications'
 import { hostingKeys } from '@corevelos/console-core/features/networking/api'
 import { ReleasesPanel } from '@corevelos/console-core/features/networking/releases-panel'
+import { SettingsPage } from '@corevelos/console-core/features/settings/settings-page'
+import { WorkspaceHeader } from '@corevelos/console-core/features/velos/workspace-header'
 import { queryKeys } from '@corevelos/console-core/lib/api/core-keys'
 import { resolveVisiblePageSizes } from '@corevelos/console-core/lib/machine-inventory'
+import { DEFAULT_THEME, readStoredTheme, resolveTheme } from '@corevelos/console-core/lib/preferences'
 import { WebhooksPage } from '@corevelos/console-core/pages/webhooks-page'
 import { KeysPage } from '@corevelos/console-core/pages/keys-page'
 import { SchedulesPage } from '@corevelos/console-core/pages/schedules-page'
+import { VolumesPage } from '@corevelos/console-core/pages/volumes-page'
+import { SnapshotsPage } from '@corevelos/console-core/pages/snapshots-page'
 
 async function renderWithRouter(node: () => ReactNode): Promise<string> {
   const root = createRootRoute({ component: () => node() })
-  const routes = ['/machines', '/machines/$sandboxId', '/templates', '/volumes', '/keys', '/webhooks', '/schedules'].map(
+  const routes = ['/machines', '/machines/$sandboxId', '/templates', '/volumes', '/snapshots', '/keys', '/webhooks', '/schedules', '/settings'].map(
     (path) => createRoute({ getParentRoute: () => root, path, component: () => null }),
   )
   const router = createRouter({
@@ -204,6 +210,11 @@ test('Shared containers and resource pages use brand dark secondary-bg instead o
     queryClient.setQueryData(queryKeys.webhooks.listAll, { webhooks: [] })
     queryClient.setQueryData(queryKeys.keys.listAll, { keys: [] })
     queryClient.setQueryData(queryKeys.schedules.listAll, { schedules: [] })
+    queryClient.setQueryData(queryKeys.volumes.listAll, { volumes: [] })
+    queryClient.setQueryData(queryKeys.snapshots.list({}), {
+      pageParams: [undefined],
+      pages: [{ snapshots: [], nextToken: undefined }],
+    })
 
     const webhooksHtml = await renderWithRouter(() =>
       createElement(QueryClientProvider, { client: queryClient }, createElement(WebhooksPage, {})),
@@ -214,15 +225,92 @@ test('Shared containers and resource pages use brand dark secondary-bg instead o
     const schedulesHtml = await renderWithRouter(() =>
       createElement(QueryClientProvider, { client: queryClient }, createElement(SchedulesPage, {})),
     )
+    const volumesHtml = await renderWithRouter(() =>
+      createElement(QueryClientProvider, { client: queryClient }, createElement(VolumesPage, {})),
+    )
+    const snapshotsHtml = await renderWithRouter(() =>
+      createElement(QueryClientProvider, { client: queryClient }, createElement(SnapshotsPage, {})),
+    )
 
     for (const [name, html] of [
       ['WebhooksPage', webhooksHtml],
       ['KeysPage', keysHtml],
       ['SchedulesPage', schedulesHtml],
+      ['VolumesPage', volumesHtml],
+      ['SnapshotsPage', snapshotsHtml],
     ] as const) {
       assert.match(html, /bg-secondary-bg/, `${name} should use bg-secondary-bg`)
       assert.doesNotMatch(html, /bg-surface-raised/, `${name} must not use grey bg-surface-raised`)
+      assert.equal((html.match(/<dt\b/g) ?? []).length, 3, `${name} should render 3 structured capability highlights`)
     }
+  } finally {
+    queryClient.clear()
+  }
+})
+
+test('Theme defaults to dark on all systems regardless of OS light mode, and Beta labels have no background', async () => {
+  assert.equal(DEFAULT_THEME, 'dark')
+  assert.equal(readStoredTheme({ getItem: () => null }), 'dark')
+  assert.equal(readStoredTheme({ getItem: () => 'invalid' }), 'dark')
+  assert.equal(
+    readStoredTheme({
+      getItem: () => {
+        throw new Error('storage disabled')
+      },
+    }),
+    'dark',
+  )
+  assert.equal(readStoredTheme({ getItem: () => 'light' }), 'light')
+  assert.equal(readStoredTheme({ getItem: () => 'system' }), 'system')
+
+  // Simulate an OS configured in light mode: default theme must still resolve to dark.
+  const originalMatchMedia = globalThis.matchMedia
+  globalThis.matchMedia = ((query: string) =>
+    ({
+      matches: query === '(prefers-color-scheme: light)',
+      media: query,
+      onchange: null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => false,
+    }) as MediaQueryList)
+  try {
+    assert.equal(resolveTheme(readStoredTheme({ getItem: () => null })), 'dark')
+    assert.equal(resolveTheme('system'), 'light')
+    assert.equal(resolveTheme('light'), 'light')
+  } finally {
+    globalThis.matchMedia = originalMatchMedia
+  }
+
+  // Settings Light theme toggle includes plain "Beta" text without any bg-* utility.
+  const settingsHtml = await renderWithRouter(() =>
+    createElement(SettingsPage, { section: 'preferences' }),
+  )
+  const lightBetaMatch = settingsHtml.match(/<span>Light<\/span><span class="([^"]+)">Beta<\/span>/)
+  assert.ok(lightBetaMatch, 'Expected plain Beta text next to Light theme toggle')
+  assert.doesNotMatch(lightBetaMatch[1]!, /\bbg-/, 'Settings Light Beta label must not have a background')
+
+  // Velos Agent workspace header/navbar includes plain "Beta" text without any bg-* utility.
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  try {
+    const velosHeaderHtml = renderToStaticMarkup(
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(
+          TooltipProvider,
+          null,
+          createElement(WorkspaceHeader, { conversationId: null, onSelect: () => {} }),
+        ),
+      ),
+    )
+    const velosBetaMatch = velosHeaderHtml.match(
+      /Velos Agent<\/span><span class="([^"]+)">Beta<\/span>/,
+    )
+    assert.ok(velosBetaMatch, 'Expected plain Beta text beside Velos Agent in workspace header')
+    assert.doesNotMatch(velosBetaMatch[1]!, /\bbg-/, 'Velos Agent Beta label must not have a background')
   } finally {
     queryClient.clear()
   }

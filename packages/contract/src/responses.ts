@@ -530,10 +530,20 @@ export const ErrorResponseSchema = z.object({
   }),
 })
 
+/** Non-secret diagnostic category for a failing `/ready` dependency check. */
+export const CubeReadinessFailureReasonSchema = z.enum([
+  'unauthorized',
+  'unreachable',
+  'rate_limited',
+  'error',
+])
+export type CubeReadinessFailureReason = z.infer<typeof CubeReadinessFailureReasonSchema>
+
 /** Dependency readiness for load balancers; no tenant or secret information. */
 export const ReadinessResponseSchema = z.object({
   status: z.enum(['ready', 'not_ready']),
   checks: z.object({ rateLimit: z.boolean().optional(), database: z.boolean(), cube: z.boolean(), canary: z.boolean(), egress: z.boolean().optional() }),
+  reasons: z.object({ cube: CubeReadinessFailureReasonSchema.optional() }).optional(),
 })
 
 /** Direct TCP mappings require explicit public exposure and application authentication. */

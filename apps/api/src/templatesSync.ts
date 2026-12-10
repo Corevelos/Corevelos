@@ -11,6 +11,7 @@
  * real `READY` host template when `CUBE_TEMPLATE_ID` was left at its `'base'`
  * placeholder.
  */
+import { AppError } from '@corevelos/control-plane/errors.js'
 import type { CubeApiClient, CubeTemplateSummary } from '@corevelos/control-plane/services/cubeApiClient.js'
 import type { TemplateRecord, TemplateStore } from '@corevelos/control-plane/templates/store.js'
 
@@ -122,6 +123,7 @@ export interface OssTemplateSyncResult {
   defaultTemplateName?: string
   defaultResolvedFromHost: boolean
   reachable: boolean
+  authFailed: boolean
 }
 
 interface SyncLogger {
@@ -146,6 +148,20 @@ export async function syncOssHostTemplates(opts: {
   try {
     items = await cubeApi.listTemplates()
   } catch (err) {
+    if (err instanceof AppError && err.code === 'upstream_unauthorized') {
+      logger?.warn(
+        { err, configuredDefault },
+        'Cube runtime rejected E2B_API_KEY (HTTP 401/403) during template sync; update E2B_API_KEY in .env to match your runtime',
+      )
+      return {
+        syncedCount: 0,
+        totalReady: 0,
+        defaultTemplateId: configuredDefault,
+        defaultResolvedFromHost: false,
+        reachable: true,
+        authFailed: true,
+      }
+    }
     logger?.warn(
       { err, configuredDefault },
       'Could not reach Cube runtime during startup template sync; skipping host template import',
@@ -156,6 +172,7 @@ export async function syncOssHostTemplates(opts: {
       defaultTemplateId: configuredDefault,
       defaultResolvedFromHost: false,
       reachable: false,
+      authFailed: false,
     }
   }
 
@@ -306,5 +323,6 @@ export async function syncOssHostTemplates(opts: {
     ...(defaultTemplateName ? { defaultTemplateName } : {}),
     defaultResolvedFromHost,
     reachable: true,
+    authFailed: false,
   }
 }

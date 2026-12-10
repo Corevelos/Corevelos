@@ -4,13 +4,13 @@ import { useState } from 'react'
 import { z } from 'zod'
 
 import type { Schedule } from '@corevelos/contract'
-import { CalendarClock, Plus } from 'lucide-react'
+import { Activity, CalendarClock, Plus, SlidersHorizontal } from 'lucide-react'
 
 import { ConfirmDialog } from '../components/confirm-dialog'
 import { Alert } from '../components/ui/alert'
 import { Badge } from '../components/ui/badge'
 import { Button } from '../components/ui/button'
-import { EmptyState } from '../components/ui/empty-state'
+import { ResourceEmptyState } from '../components/ui/empty-state'
 import { Skeleton } from '../components/ui/skeleton'
 import {
   Table,
@@ -112,16 +112,33 @@ export function SchedulesPage({ selected }: { selected?: string }) {
         {query.isPending ? (
           <Skeleton className="h-32 w-full" />
         ) : schedules.length === 0 ? (
-          <EmptyState
-            className="rounded-lg border border-border-subtle bg-secondary-bg"
+          <ResourceEmptyState
             icon={CalendarClock}
-            title="No schedules"
-            description="A schedule is a stored create body plus a cron expression: when the expression comes due, Corevelos performs that create and POSTs the outcome to your webhook endpoints. Where you would run your own cron or CI trigger to call the create, a schedule moves that trigger into the platform."
+            title="No schedules yet"
+            description="Launch machines automatically on a recurring UTC cron schedule."
             action={
               <Button variant="primary" size="sm" onClick={() => setCreateOpen(true)}>
+                <Plus className="size-3.5" aria-hidden />
                 New schedule
               </Button>
             }
+            highlights={[
+              {
+                icon: CalendarClock,
+                title: 'Standard UTC cron',
+                description: 'Run nightly evals, periodic syncs, or batch jobs without external cron.',
+              },
+              {
+                icon: SlidersHorizontal,
+                title: 'Repeatable launch spec',
+                description: 'Stores the exact machine payload so every run starts identically.',
+              },
+              {
+                icon: Activity,
+                title: 'Auditable run status',
+                description: 'Track next fire time, last outcome, and emit webhook events on runs.',
+              },
+            ]}
           />
         ) : (
           <TableContainer aria-label="Schedules list">

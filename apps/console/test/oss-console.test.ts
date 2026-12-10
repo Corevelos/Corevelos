@@ -8,6 +8,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { API_PREFIX } from '@corevelos/contract'
 import { CORE_NAV } from '@corevelos/console-core/components/layout/nav'
 import { resolveCodingAgentEndpoints } from '@corevelos/console-core/features/onboarding/onboarding-config'
+import { ApiError, describeError, isRetryable } from '@corevelos/console-core/lib/api/errors'
 import { templateGuide } from '@corevelos/console-core/lib/template-guides'
 import {
   ConsoleProvider,
@@ -167,6 +168,53 @@ test('OssRuntimeBannerView stays invisible when healthy and guides operators whe
   )
   assert.ok(noTplHtml.includes('no <strong'))
   assert.ok(noTplHtml.includes('Sync from runtime'))
+
+  const unauthHtml = renderToStaticMarkup(
+    createElement(OssRuntimeBannerView, {
+      state: { kind: 'runtime-unauthorized', apiUrl: 'http://127.0.0.1:3000' },
+      onRetry: () => {},
+    }),
+  )
+  assert.ok(unauthHtml.includes('role="alert"'))
+  assert.ok(unauthHtml.includes('E2B_API_KEY'))
+  assert.ok(unauthHtml.includes('HTTP 401'))
+  assert.ok(unauthHtml.includes('./scripts/doctor.sh'))
+  assert.ok(unauthHtml.includes('Retry'))
+
+  const degradedHtml = renderToStaticMarkup(
+    createElement(OssRuntimeBannerView, {
+      state: { kind: 'runtime-degraded', apiUrl: 'http://127.0.0.1:3000', reason: 'rate_limited' },
+      onRetry: () => {},
+    }),
+  )
+  assert.ok(degradedHtml.includes('failed sandbox readiness'))
+  assert.ok(degradedHtml.includes('(throttled)'))
+})
+
+test('upstream_unauthorized (HTTP 502) is not retried automatically and guides operator to E2B_API_KEY', () => {
+  const unauth = new ApiError({
+    status: 502,
+    code: 'upstream_unauthorized',
+    message: 'CubeAPI rejected the gateway credentials on GET /v2/sandboxes — check E2B_API_KEY.',
+  })
+  assert.equal(isRetryable(unauth), false)
+  const copy = describeError(unauth)
+  assert.ok(copy.hint?.includes('E2B_API_KEY'))
+
+  const transient = new ApiError({
+    status: 502,
+    code: 'upstream_error',
+    message: 'Transient gateway failure',
+  })
+  assert.equal(isRetryable(transient), true)
+})
+
+test('useConsoleNavigate returns a memoized stable callback to prevent VelosAiPage effect loops', () => {
+  const consoleLinkPath = fileURLToPath(
+    new URL('../../../packages/console-core/src/runtime/console-link.tsx', import.meta.url),
+  )
+  const src = readFileSync(consoleLinkPath, 'utf8')
+  assert.match(src, /export function useConsoleNavigate\(\)[\s\S]*?useCallback\([\s\S]*?,\s*\[\]\)/)
 })
 
 test('resolveCodingAgentEndpoints preserves single-origin self-hosted URLs in OSS edition', () => {

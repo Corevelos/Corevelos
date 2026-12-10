@@ -32,6 +32,10 @@ export default defineConfig(({ mode }) => {
           target: apiTarget,
           changeOrigin: false,
         },
+        '/ready': {
+          target: apiTarget,
+          changeOrigin: false,
+        },
       },
     },
     build: {

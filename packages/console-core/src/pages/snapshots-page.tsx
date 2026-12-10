@@ -1,6 +1,6 @@
 import { PageBody, PageHeader, PageShell } from '../components/layout/page'
 import { ConsoleLink as Link } from '../runtime/console-link'
-import { Camera, RotateCcw, Trash2, X } from 'lucide-react'
+import { Camera, Copy, HardDrive, RotateCcw, Trash2, X } from 'lucide-react'
 import { useState } from 'react'
 import { z } from 'zod'
 
@@ -8,7 +8,7 @@ import { Alert } from '../components/ui/alert'
 import { Badge } from '../components/ui/badge'
 import { Button } from '../components/ui/button'
 import { CopyButton } from '../components/ui/copy-button'
-import { EmptyState } from '../components/ui/empty-state'
+import { EmptyState, ResourceEmptyState } from '../components/ui/empty-state'
 import { Skeleton } from '../components/ui/skeleton'
 import { TableContainer, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../components/ui/table'
 import { Tooltip } from '../components/ui/tooltip'
@@ -77,27 +77,47 @@ export function SnapshotsPage({ sandboxId }: { sandboxId?: string }) {
             ))}
           </div>
         ) : snapshots.length === 0 ? (
-          <EmptyState
-            className="rounded-lg border border-border-subtle bg-secondary-bg"
-            icon={Camera}
-            title={sandboxId === undefined ? 'No snapshots yet' : 'No snapshots for this machine'}
-            description={
-              sandboxId === undefined
-                ? 'Take one from a machine workspace to capture its memory and disk at that instant.'
-                : 'This machine has never been snapshotted, or its snapshots were taken under a different backend.'
-            }
-            action={
-              sandboxId === undefined ? (
-                <Button variant="secondary" size="sm" asChild>
+          sandboxId === undefined ? (
+            <ResourceEmptyState
+              icon={Camera}
+              title="No snapshots yet"
+              description="Capture a machine’s exact memory and disk state to restore or clone later."
+              action={
+                <Button variant="primary" size="sm" asChild>
                   <Link to="/machines">Go to machines</Link>
                 </Button>
-              ) : (
+              }
+              highlights={[
+                {
+                  icon: Camera,
+                  title: 'Point-in-time capture',
+                  description: 'Save running memory and filesystem state from any machine workspace.',
+                },
+                {
+                  icon: Copy,
+                  title: 'Boot ready-to-run clones',
+                  description: 'Launch new machines directly from a snapshot with environment intact.',
+                },
+                {
+                  icon: HardDrive,
+                  title: 'Explicit storage control',
+                  description: 'Inspect snapshot contents and reclaim unused artifacts anytime.',
+                },
+              ]}
+            />
+          ) : (
+            <EmptyState
+              className="rounded-lg border border-border-subtle bg-secondary-bg"
+              icon={Camera}
+              title="No snapshots for this machine"
+              description="No snapshots exist for this machine yet."
+              action={
                 <Button variant="ghost" size="sm" asChild>
                   <Link to="/snapshots">Show every snapshot</Link>
                 </Button>
-              )
-            }
-          />
+              }
+            />
+          )
         ) : (
           <TableContainer aria-label="Snapshots list">
             <Table className="min-w-[52rem]">

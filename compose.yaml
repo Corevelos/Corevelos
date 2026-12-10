@@ -9,6 +9,9 @@
 # Optional Redis rate limiting (for multi-replica deployments):
 #   docker compose --profile redis up -d
 #
+# Optional Linux single-host overlay (when CubeAPI binds 127.0.0.1 or firewall blocks Docker bridge):
+#   docker compose -f compose.yaml -f compose.host.yaml up -d
+#
 # Optional automatic HTTPS reverse proxy (split control-plane host):
 #   docker compose -f compose.yaml -f compose.caddy.yaml up -d
 # -----------------------------------------------------------------------------

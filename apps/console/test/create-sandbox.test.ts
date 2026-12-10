@@ -238,7 +238,8 @@ test('CreateSandboxView renders a ready-to-launch, decision-ordered form with a 
     // Engineers get the same launch as code; the summary owns the one primary action.
     assert.match(html, />Create with the API</)
     assert.match(html, />Ready to create</)
-    assert.match(html, />Create VM</)
+    assert.match(html, /type="submit"[^>]*>Create VM<\/button>/)
+    assert.doesNotMatch(html, /⌘↵|lucide-play/)
 
     // Timed preset: quick-select chips, custom duration, and the expiry choice.
     const timedHtml = await render({

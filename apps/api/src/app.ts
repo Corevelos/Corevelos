@@ -444,6 +444,7 @@ export async function createOssApp(opts: CreateOssAppOptions = {}) {
         defaultTemplateId: config.CUBE_TEMPLATE_ID,
         defaultResolvedFromHost: false,
         reachable: true,
+        authFailed: false,
       }
   const effectiveDefaultTemplate = templateSync.defaultTemplateId
 

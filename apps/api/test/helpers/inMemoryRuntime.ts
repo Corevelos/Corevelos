@@ -257,6 +257,7 @@ async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknow
 export async function startInMemoryCubeDouble(
   driver: InMemorySandboxDriver,
   initialTemplates: CubeTemplateSummary[] = [],
+  options: { requiredApiKey?: string; clientApiKey?: string } = {},
 ): Promise<InMemoryCubeDouble> {
   const templates: CubeTemplateSummary[] = [...initialTemplates]
   const templateDetails = new Map<string, CubeTemplateDetail>()
@@ -277,9 +278,33 @@ export async function startInMemoryCubeDouble(
     const path = url.pathname
     const method = (req.method ?? 'GET').toUpperCase()
 
-    // Health
+    // Health (unauthenticated process-only probe, matching real CubeAPI)
     if (method === 'GET' && path === '/health') {
       return sendJson(res, 200, { status: 'ok' })
+    }
+
+    if (options.requiredApiKey !== undefined) {
+      const provided =
+        (typeof req.headers['x-api-key'] === 'string' ? req.headers['x-api-key'] : undefined) ??
+        (typeof req.headers.authorization === 'string' && req.headers.authorization.startsWith('Bearer ')
+          ? req.headers.authorization.slice('Bearer '.length)
+          : undefined)
+      if (provided !== options.requiredApiKey) {
+        return sendJson(res, 401, { code: 401, message: 'Invalid API key or token' })
+      }
+    }
+
+    // Inventory list (authenticated readiness probe + sandbox listing)
+    if (method === 'GET' && (path === '/sandboxes' || path === '/v2/sandboxes')) {
+      const items = [...driver.sandboxes.values()].map(({ info }) => ({
+        sandboxID: info.sandboxId,
+        templateID: info.templateId,
+        state: info.state,
+        metadata: info.metadata,
+        startedAt: info.startedAt,
+        endAt: info.endAt,
+      }))
+      return sendJson(res, 200, items)
     }
 
     // Pause / Resume sandbox
@@ -418,7 +443,7 @@ export async function startInMemoryCubeDouble(
   const baseUrl = `http://127.0.0.1:${port}`
   const client = new CubeApiClient({
     baseUrl,
-    apiKey: 'oss-test-cube-key',
+    apiKey: options.clientApiKey ?? options.requiredApiKey ?? 'oss-test-cube-key',
     requestTimeoutMs: 5_000,
     lifecycleTimeoutMs: 5_000,
     snapshotTimeoutMs: 5_000,

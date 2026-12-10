@@ -88,7 +88,7 @@ export const WorkspaceHeader = memo(function WorkspaceHeader({ conversationId, o
 
   return <header className="z-10 flex min-h-16 shrink-0 items-center gap-2 border-b border-border-subtle bg-surface-base px-3 py-2.5 sm:gap-3 sm:px-5">
     <div className="min-w-0 flex-1">
-      <div className="flex min-w-0 items-center gap-2"><span className="truncate text-sm font-semibold tracking-tight text-text-primary">Velos Agent</span>{meta ? <span className={cn('size-1.5 shrink-0 rounded-full', meta.dot)} aria-hidden /> : null}</div>
+      <div className="flex min-w-0 items-center gap-2"><span className="truncate text-sm font-semibold tracking-tight text-text-primary">Velos Agent</span><span className="shrink-0 text-xs font-medium tracking-wide text-tone-brand">Beta</span>{meta ? <span className={cn('size-1.5 shrink-0 rounded-full', meta.dot)} aria-hidden /> : null}</div>
       <p className="mt-0.5 flex min-w-0 items-center gap-1 text-xs text-text-muted">{meta ? <><span className="shrink-0" aria-label={meta.label} title={meta.label}>{meta.compact}</span><span aria-hidden>·</span></> : null}<span className="truncate" title={conversation?.title}>{conversation?.title ?? (query.isError ? 'Conversation unavailable' : conversationId ? 'Opening conversation…' : 'Your coding workspace')}</span></p>
     </div>
     <nav aria-label="Agent workspace" className="flex shrink-0 items-center gap-0.5 sm:gap-1">

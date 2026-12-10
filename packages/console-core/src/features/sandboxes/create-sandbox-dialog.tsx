@@ -10,7 +10,6 @@ import {
   Globe,
   Infinity as InfinityIcon,
   Lock,
-  Play,
   Shuffle,
   SlidersHorizontal,
   Timer,
@@ -23,7 +22,6 @@ import { Badge } from '../../components/ui/badge'
 import { Button } from '../../components/ui/button'
 import { Field } from '../../components/ui/field'
 import { Input, Textarea } from '../../components/ui/input'
-import { Kbd } from '../../components/ui/kbd'
 import { Switch } from '../../components/ui/switch'
 import { VolumeMountsField, type MountDraft } from './volume-mounts-field'
 import { useActiveProject } from '../workspace/workspace-state'
@@ -1086,17 +1084,11 @@ export function CreateSandboxView({
                   className="w-full justify-center"
                   loading={pending}
                 >
-                  {pending ? (
-                    'Creating…'
-                  ) : (
-                    <>
-                      <Play className="size-3.5 fill-current" aria-hidden />
-                      <span>{capacityError && apiError?.retryAfterMs ? 'Retry' : 'Create VM'}</span>
-                      <Kbd className="ml-1 hidden bg-text-on-brand/12 text-text-on-brand ring-text-on-brand/20 sm:inline-flex">
-                        ⌘↵
-                      </Kbd>
-                    </>
-                  )}
+                  {pending
+                    ? 'Creating…'
+                    : capacityError && apiError?.retryAfterMs
+                      ? 'Retry'
+                      : 'Create VM'}
                 </Button>
                 <Button
                   type="button"

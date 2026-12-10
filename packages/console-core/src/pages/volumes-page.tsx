@@ -1,13 +1,13 @@
 import { PageBody, PageHeader, PageShell } from '../components/layout/page'
 import { useConsoleNavigate } from '../runtime/console-link'
-import { HardDrive, Plus } from 'lucide-react'
+import { FolderOpen, HardDrive, Layers, Plus, ShieldCheck } from 'lucide-react'
 import { useState } from 'react'
 import { z } from 'zod'
 
 import { Alert } from '../components/ui/alert'
 import { Button } from '../components/ui/button'
 import { CopyButton } from '../components/ui/copy-button'
-import { EmptyState } from '../components/ui/empty-state'
+import { ResourceEmptyState } from '../components/ui/empty-state'
 import { Skeleton } from '../components/ui/skeleton'
 import {
   Table,
@@ -93,16 +93,33 @@ export function VolumesPage({ inspected }: { inspected?: string }) {
         {query.isPending ? (
           <Skeleton className="h-32 w-full" />
         ) : volumes.length === 0 ? (
-          <EmptyState
-            className="rounded-lg border border-border-subtle bg-secondary-bg"
+          <ResourceEmptyState
             icon={HardDrive}
-            title="No volumes"
-            description="A volume is a virtiofs export the platform keeps after the MicroVM is gone. Create one for a build cache, a dataset, or anything a machine should find already there."
+            title="No volumes yet"
+            description="Attach persistent storage that outlives individual machines."
             action={
               <Button variant="primary" size="sm" onClick={() => setCreateOpen(true)}>
+                <Plus className="size-3.5" aria-hidden />
                 New volume
               </Button>
             }
+            highlights={[
+              {
+                icon: ShieldCheck,
+                title: 'Survives restarts & deletes',
+                description: 'Data stays intact after a machine stops or is terminated.',
+              },
+              {
+                icon: FolderOpen,
+                title: 'Mount at any path',
+                description: 'Attach read-write or read-only mounts when launching a VM.',
+              },
+              {
+                icon: Layers,
+                title: 'Fast caches & datasets',
+                description: 'Reuse dependencies, build artifacts, and model weights across runs.',
+              },
+            ]}
           />
         ) : (
           <TableContainer aria-label="Volumes list">

@@ -198,9 +198,9 @@ function SecuritySettings() {
   )
 }
 
-const THEMES: readonly { value: ThemePreference; label: string; Icon: LucideIcon }[] = [
+const THEMES: readonly { value: ThemePreference; label: string; beta?: boolean; Icon: LucideIcon }[] = [
   { value: 'dark', label: 'Dark', Icon: Moon },
-  { value: 'light', label: 'Light', Icon: Sun },
+  { value: 'light', label: 'Light', beta: true, Icon: Sun },
   { value: 'system', label: 'Device default', Icon: Laptop },
 ]
 
@@ -217,7 +217,7 @@ function PreferenceSettings() {
       >
         <fieldset className="grid grid-cols-1 gap-3 px-5 py-5 sm:grid-cols-3 sm:px-6">
           <legend className="sr-only">Theme</legend>
-          {THEMES.map(({ value, label, Icon }) => (
+          {THEMES.map(({ value, label, beta, Icon }) => (
             <label key={value} className="min-w-0 cursor-pointer">
               <input
                 type="radio"
@@ -265,7 +265,10 @@ function PreferenceSettings() {
                 </span>
                 <span className="flex items-center gap-2 text-sm font-medium text-text-primary">
                   <Icon className="size-4 shrink-0 text-text-muted" aria-hidden />
-                  {label}
+                  <span>{label}</span>
+                  {beta ? (
+                    <span className="text-xs font-medium tracking-wide text-tone-brand">Beta</span>
+                  ) : null}
                   {theme === value ? (
                     <Check className="ml-auto size-4 shrink-0 text-brand-500" aria-hidden />
                   ) : null}

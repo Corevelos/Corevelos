@@ -832,3 +832,119 @@ test('configureOssSandboxTransport arms SDK env, gateway pin, and restricted env
     }
   }
 })
+
+test('GET /ready reports reasons.cube=unauthorized and template sync sets authFailed when CubeAPI rejects E2B_API_KEY', async () => {
+  const schema = await createOssSchemaDb({ connectionString: TEST_DB_URL })
+  const driver = new InMemorySandboxDriver()
+  const cube = await startInMemoryCubeDouble(
+    driver,
+    [
+      {
+        templateID: 'tpl-auth-base',
+        status: 'READY',
+        public: false,
+        aliases: ['base'],
+        imageInfo: 'ghcr.io/corevelos/base:latest',
+      },
+    ],
+    { requiredApiKey: 'expected-runtime-secret', clientApiKey: 'wrong-runtime-key' },
+  )
+
+  const env: NodeJS.ProcessEnv = {
+    NODE_ENV: 'test',
+    COREVELOS_AUTH_MODE: 'none',
+    COREVELOS_AUTO_SYNC_TEMPLATES: 'true',
+    DATABASE_URL: TEST_DB_URL,
+    DATABASE_SCHEMA: schema.schema,
+    E2B_API_URL: cube.baseUrl,
+    E2B_API_KEY: 'wrong-runtime-key',
+    E2B_DOMAIN: 'cube.app',
+  }
+
+  const badApp = await createOssApp({
+    config: parseOssConfig(env),
+    db: schema.db,
+    ownsDb: false,
+    driver,
+    cubeApi: cube.client,
+    logger: false,
+  })
+  try {
+    // Startup template sync distinguishes auth failure (reachable=true, authFailed=true) from network unreachable
+    assert.equal(badApp.templateSync.reachable, true)
+    assert.equal(badApp.templateSync.authFailed, true)
+
+    // /health keeps liveness semantics (200 reachable=true) while /ready surfaces 503 unauthorized reason
+    const healthRes = await badApp.inject({ method: 'GET', url: '/health' })
+    assert.equal(healthRes.statusCode, 200)
+    assert.equal((healthRes.json() as { cube: { reachable: boolean } }).cube.reachable, true)
+
+    const readyRes = await badApp.inject({ method: 'GET', url: '/ready' })
+    assert.equal(readyRes.statusCode, 503)
+    const readyBody = readyRes.json() as {
+      status: string
+      checks: { database: boolean; cube: boolean }
+      reasons?: { cube?: string }
+    }
+    assert.equal(readyBody.status, 'not_ready')
+    assert.equal(readyBody.checks.database, true)
+    assert.equal(readyBody.checks.cube, false)
+    assert.equal(readyBody.reasons?.cube, 'unauthorized')
+
+    // Manual template sync also returns authFailed=true
+    const syncRes = await badApp.inject({
+      method: 'POST',
+      url: '/api/v1/templates/sync',
+      remoteAddress: '127.0.0.1',
+    })
+    assert.equal(syncRes.statusCode, 200)
+    assert.equal((syncRes.json() as { reachable: boolean; authFailed: boolean }).reachable, true)
+    assert.equal((syncRes.json() as { reachable: boolean; authFailed: boolean }).authFailed, true)
+  } finally {
+    await badApp.close()
+  }
+
+  // With the matching runtime key, /ready returns 200 with no failure reasons and template sync succeeds
+  const cubeOk = await startInMemoryCubeDouble(
+    driver,
+    [
+      {
+        templateID: 'tpl-auth-base',
+        status: 'READY',
+        public: false,
+        aliases: ['base'],
+        imageInfo: 'ghcr.io/corevelos/base:latest',
+      },
+    ],
+    { requiredApiKey: 'expected-runtime-secret', clientApiKey: 'expected-runtime-secret' },
+  )
+  const goodApp = await createOssApp({
+    config: parseOssConfig({ ...env, E2B_API_URL: cubeOk.baseUrl, E2B_API_KEY: 'expected-runtime-secret' }),
+    db: schema.db,
+    ownsDb: false,
+    driver,
+    cubeApi: cubeOk.client,
+    logger: false,
+  })
+  try {
+    assert.equal(goodApp.templateSync.reachable, true)
+    assert.equal(goodApp.templateSync.authFailed, false)
+    assert.equal(goodApp.templateSync.totalReady, 1)
+
+    const readyRes = await goodApp.inject({ method: 'GET', url: '/ready' })
+    assert.equal(readyRes.statusCode, 200)
+    const readyBody = readyRes.json() as {
+      status: string
+      checks: { database: boolean; cube: boolean }
+      reasons?: { cube?: string }
+    }
+    assert.equal(readyBody.status, 'ready')
+    assert.equal(readyBody.checks.cube, true)
+    assert.equal(readyBody.reasons, undefined)
+  } finally {
+    await goodApp.close()
+    await cubeOk.close()
+    await cube.close()
+    await schema.drop()
+  }
+})

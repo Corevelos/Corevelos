@@ -7,24 +7,28 @@ import { create } from 'zustand'
  * difference is intentional — a bearer token that outlives the tab is a liability,
  * whereas a theme that resets every tab is an irritation. Nothing here is secret.
  *
- * The default is `system`, and `system` keeps *tracking* the OS rather than resolving
- * once at load: an operator whose machine flips to light at sunset gets a console that
- * flips with it, which is the behaviour they already expect from every other app.
+ * The default is `dark` across every OS and browser, regardless of system light/dark
+ * appearance. Operators can still explicitly opt into `light` (Beta) or `system`
+ * tracking from Settings or the command palette.
  */
 
 export type ThemePreference = 'system' | 'dark' | 'light'
 export type ResolvedTheme = 'dark' | 'light'
 
+export const DEFAULT_THEME: ThemePreference = 'dark'
+
 const STORAGE_KEY = 'corevelos.theme'
 
-function readStored(): ThemePreference {
+export function readStoredTheme(
+  storage: Pick<Storage, 'getItem'> | null | undefined = globalThis.localStorage,
+): ThemePreference {
   try {
-    const raw = globalThis.localStorage?.getItem(STORAGE_KEY)
-    return raw === 'dark' || raw === 'light' || raw === 'system' ? raw : 'system'
+    const raw = storage?.getItem(STORAGE_KEY)
+    return raw === 'dark' || raw === 'light' || raw === 'system' ? raw : DEFAULT_THEME
   } catch {
-    // A browser with storage blocked still gets a working console, just not a
-    // remembered one.
-    return 'system'
+    // A browser with storage blocked still gets a working dark console, just not a
+    // remembered choice.
+    return DEFAULT_THEME
   }
 }
 
@@ -60,7 +64,7 @@ interface PreferencesState {
 }
 
 export const usePreferences = create<PreferencesState>((set) => {
-  const initial = readStored()
+  const initial = readStoredTheme()
   return {
     theme: initial,
     resolved: applyTheme(initial),

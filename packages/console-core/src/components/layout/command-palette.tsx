@@ -338,9 +338,9 @@ export function CommandPalette() {
       ...create,
       ...sandboxes,
       ...actions,
-      themeEntry('system', 'Theme: match the system', Monitor),
       themeEntry('dark', 'Theme: dark', Moon),
-      themeEntry('light', 'Theme: light', Sun),
+      themeEntry('light', 'Theme: light (Beta)', Sun),
+      themeEntry('system', 'Theme: match the system', Monitor),
       ...session,
     ]
   }, [

@@ -8,9 +8,24 @@
  * about a degraded upstream.
  */
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod'
-import { HealthResponseSchema, ReadinessResponseSchema, type HealthResponse } from '@corevelos/contract'
+import {
+  HealthResponseSchema,
+  ReadinessResponseSchema,
+  type CubeReadinessFailureReason,
+  type HealthResponse,
+} from '@corevelos/contract'
 
+import { AppError } from '../errors.js'
 import { SERVICE_NAME, SERVICE_VERSION } from '../version.js'
+
+function classifyCubeReadinessFailure(reason: unknown): CubeReadinessFailureReason {
+  if (reason instanceof AppError) {
+    if (reason.code === 'upstream_unauthorized') return 'unauthorized'
+    if (reason.code === 'upstream_unavailable' || reason.code === 'request_timeout') return 'unreachable'
+    if (reason.code === 'upstream_rate_limited') return 'rate_limited'
+  }
+  return 'error'
+}
 
 export interface HealthRoutesOptions {
   databaseReady: () => Promise<void>
@@ -57,8 +72,15 @@ const healthRoutes: FastifyPluginAsyncZod<HealthRoutesOptions> = async (fastify,
         : {}),
     }
     const ready = Object.values(checks).every(Boolean)
+    const reasons = cube.status === 'rejected'
+      ? { cube: classifyCubeReadinessFailure(cube.reason) }
+      : undefined
     reply.header('cache-control', 'no-store')
-    return reply.code(ready ? 200 : 503).send({ status: ready ? 'ready' as const : 'not_ready' as const, checks })
+    return reply.code(ready ? 200 : 503).send({
+      status: ready ? 'ready' as const : 'not_ready' as const,
+      checks,
+      ...(reasons === undefined ? {} : { reasons }),
+    })
   })
   fastify.get(
     '/health',

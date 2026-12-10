@@ -58,12 +58,21 @@ console.info(`  • Auth mode     : ${config.COREVELOS_AUTH_MODE}`)
 console.info(
   `  • Sandbox proxy : ${transport.sandboxGateway?.address ?? '(host DNS)'} (*.${config.E2B_DOMAIN})`,
 )
-if (app.templateSync.totalReady > 0) {
+if (app.templateSync.authFailed) {
+  console.warn('  ──────────────────────────────────────────────────────────')
+  console.warn(`  ! Runtime auth error: CubeAPI (${config.E2B_API_URL}) rejected E2B_API_KEY (HTTP 401/403).`)
+  console.warn('    Sandbox and template requests will return 502 (upstream_unauthorized) until')
+  console.warn('    E2B_API_KEY matches your Corevelos Runtime key (CUBE_API_KEY / AUTH_CALLBACK_URL).')
+  console.warn('    Update .env and restart, or run: ./scripts/doctor.sh')
+  console.warn('  ──────────────────────────────────────────────────────────')
+} else if (!app.templateSync.reachable) {
+  console.warn(`  ! Runtime warning : Could not reach CubeAPI at ${config.E2B_API_URL} — run ./scripts/doctor.sh`)
+} else if (app.templateSync.totalReady > 0) {
   const defaultLabel = app.templateSync.defaultTemplateName
     ? `${app.templateSync.defaultTemplateName} (${app.templateSync.defaultTemplateId})`
     : app.templateSync.defaultTemplateId
   console.info(`  • Templates     : ${app.templateSync.totalReady} ready · default: ${defaultLabel}`)
-} else if (app.templateSync.reachable) {
+} else {
   console.info('  • Templates     : 0 READY on Cube host — build one on /templates before creating VMs')
 }
 if (bootstrap.seededAdminEmail) {

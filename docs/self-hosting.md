@@ -51,14 +51,14 @@ cd Corevelos
 ```
 
 What `./scripts/setup.sh` does automatically:
-1. Checks Docker Engine & Docker Compose v2.
+1. Checks Docker Engine & Docker Compose v2 across Linux, macOS, and Windows (WSL2).
 2. Generates a strong, URL-safe `POSTGRES_PASSWORD` (preventing special-character `DATABASE_URL` parse issues).
-3. Auto-detects a local Corevelos Runtime on `:3000`/`:3010` and copies any readable `mkcert` root CA into `./certs/cube-ca.pem` (`0644`, mounted read-only at `/certs/cube-ca.pem` inside the container).
-4. Writes `.env` with `0600` permissions (keeping `PUBLIC_URL`, `PUBLIC_API_URL`, and `CORS_ORIGIN` aligned).
-5. Pulls the prebuilt multi-arch image (`ghcr.io/corevelos/corevelos:latest`), or falls back automatically to building `./Dockerfile` locally.
-6. Starts PostgreSQL 17 and Corevelos, runs database migrations, generates cryptographic secrets in `/data/secrets.json` (`0600`), creates a `Default` project, syncs all `READY` runtime templates, and mints a first-boot API key at `/data/bootstrap-api-key.txt`.
+3. Auto-detects a local Corevelos Runtime on `:3000`/`:3010`, **live-verifies `E2B_API_KEY` authentication** against CubeAPI (prompting cleanly if CubeAPI requires a key instead of letting every page fail with `502`), and inspects CubeProxy `:443` to detect the live wildcard sandbox domain (`E2B_DOMAIN`, e.g., `cube.app` or `sandbox.example.com`).
+4. Verifies CubeProxy TLS using standard system CAs first (skipping `NODE_EXTRA_CA_CERTS` for Let's Encrypt / public CAs), and when a private/mkcert CA is required, tests readable cross-OS CA candidates against CubeProxy and copies the verified CA into `./certs/cube-ca.pem` (`0644`).
+5. On native Linux Docker Engine, automatically enables `compose.host.yaml` (via `COMPOSE_FILE=compose.yaml,compose.host.yaml`) if local CubeAPI binds loopback (`127.0.0.1:3000`) or is unreachable from the Docker bridge, avoiding `ECONNREFUSED`.
+6. Writes `.env` with `0600` permissions (keeping `PUBLIC_URL`, `PUBLIC_API_URL`, and `CORS_ORIGIN` aligned), pulls the prebuilt multi-arch image (`ghcr.io/corevelos/corevelos:latest`) or builds `./Dockerfile` locally, runs migrations, syncs all `READY` runtime templates, and runs `./scripts/doctor.sh` (including `/ready` dependency checks).
 
-> **Automation / CI:** Run `./scripts/setup.sh --non-interactive --yes` with environment overrides (`E2B_API_URL`, `E2B_API_KEY`, `E2B_DOMAIN`, `PUBLIC_URL`).
+> **Automation / CI:** Run `./scripts/setup.sh --non-interactive --yes` with environment overrides (`E2B_API_URL`, `E2B_API_KEY`, `E2B_DOMAIN`, `PUBLIC_URL`). Pass `--skip-runtime-check` only when pre-generating `.env` before CubeAPI auth is configured.
 
 ### Step 3: Verify & Open the Console
 
@@ -208,27 +208,27 @@ For contributors running the API and Vite console directly on their workstation:
 # 1. Start local Postgres 17 (127.0.0.1:5432)
 docker compose -f compose.dev.yaml up -d
 
-# 2. Configure root .env (automatically loaded by pnpm run dev:api)
-cp .env.example .env
-# Set DATABASE_URL=postgres://corevelos:devpassword@127.0.0.1:5432/corevelos_dev
-# Set E2B_API_URL=http://127.0.0.1:3000 and CUBEOPS_URL=http://127.0.0.1:3010
+# 2. Generate a validated root .env (auto-detects local CubeAPI auth, E2B_DOMAIN, and CA)
+./scripts/setup.sh --dev
 
 # 3. Install & run
 pnpm install
 pnpm run dev:api      # http://127.0.0.1:8787
-pnpm run dev:console  # http://localhost:5174 (proxies /api and /health to :8787)
+pnpm run dev:console  # http://localhost:5174 (proxies /api, /health, and /ready to :8787)
 ```
 
 ---
 
 ## Troubleshooting
 
-Run `./scripts/doctor.sh` first — it pinpoints the failing layer in seconds. Common issues:
+Run `./scripts/doctor.sh` first — it checks Docker Compose, `/health`, authenticated `/ready`, CubeAPI, CubeOps, CubeProxy TLS/SAN, and template inventory in seconds. Common issues:
 
 | Symptom | Cause | Fix |
 | :--- | :--- | :--- |
-| `CubeAPI unreachable` from Docker while `curl 127.0.0.1:3000` works on host | CubeAPI is bound to `127.0.0.1:3000` only, or host firewall blocks Docker bridge (`172.17.0.0/16`) | Bind CubeAPI to `0.0.0.0:3000` (`CUBE_API_BIND=0.0.0.0:3000`) and allow traffic from the Docker bridge interface on ports `3000`, `3010`, `443`. |
-| VMs create (`201`), but commands/files return `502` / `unable to verify the first certificate` | Container does not trust the runtime's `mkcert` root CA for `*.cube.app` | Copy `/root/.local/share/mkcert/rootCA.pem` to `./certs/cube-ca.pem` (`chmod 644`), set `NODE_EXTRA_CA_CERTS=/certs/cube-ca.pem` in `.env`, and run `docker compose up -d`. |
+| `502 Bad Gateway` (`upstream_unauthorized`) on `/api/v1/sandboxes` or `/api/v1/templates`, or `/ready` returns `503` with `reasons.cube: "unauthorized"` | CubeAPI has `CUBE_API_KEY` or `AUTH_CALLBACK_URL` enabled and rejected `E2B_API_KEY` (`HTTP 401/403`) | Set `E2B_API_KEY` in `.env` to match your runtime's API key (for one-click installs, check `/usr/local/services/cubetoolbox/.one-click.env`) and restart, or re-run `./scripts/setup.sh --force`. |
+| `CubeAPI unreachable` from Docker while `curl 127.0.0.1:3000` works on host | On Linux, CubeAPI is bound to `127.0.0.1:3000` only, or host firewall blocks Docker bridge (`172.17.0.0/16`) | On Linux single-host installs, re-run `./scripts/setup.sh --host-network --force` (enables `compose.host.yaml`), or bind CubeAPI to `0.0.0.0:3000` (`CUBE_API_BIND=0.0.0.0:3000`) and allow Docker bridge traffic on ports `3000`, `3010`, `443`. |
+| `ERR_TLS_CERT_ALTNAME_INVALID` / `no alternative certificate subject name matches` | `E2B_DOMAIN` does not match the wildcard certificate served by CubeProxy `:443` | Run `./scripts/doctor.sh` to see the live certificate's wildcard SAN, update `E2B_DOMAIN` in `.env` to match, and restart. |
+| VMs create (`201`), but commands/files return `502` / `unable to verify the first certificate` | Container does not trust the runtime's private/`mkcert` root CA for `*.<E2B_DOMAIN>` | Copy your runtime root CA (e.g., `/root/.local/share/mkcert/rootCA.pem`) to `./certs/cube-ca.pem` (`chmod 644`), set `NODE_EXTRA_CA_CERTS=/certs/cube-ca.pem` in `.env`, and run `docker compose up -d`. |
 | `0 READY templates` banner or `404: template ... not found` | Fresh runtime install has no built templates yet | Build a starter template with `cubemastercli tpl create-from-image ...` (see Track 1, Step 1), then click **Sync from runtime** in the Console. |
 | `DATABASE_URL` parse error on container boot | `POSTGRES_PASSWORD` contains URL-reserved characters (`@`, `/`, `#`, `?`, `%`) | Use URL-safe alphanumeric characters (or run `./scripts/setup.sh`). |
 | Caddy fails to bind ports `80`/`443` | CubeProxy is already running on the same host | Use `compose.caddy.yaml` on a separate control-plane host, or put Corevelos behind your existing reverse proxy. |

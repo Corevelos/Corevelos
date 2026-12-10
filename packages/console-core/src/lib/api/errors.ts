@@ -115,6 +115,9 @@ export function isRetryable(error: unknown): boolean {
   if (error.status === 0) return error.code === 'network_unreachable'
 
   switch (error.code) {
+    case 'upstream_unauthorized':
+      // Bad gateway credentials (CubeAPI HTTP 401/403) will not heal on immediate retry.
+      return false
     case 'rate_limited':
     case 'request_timeout':
     case 'internal_error':
@@ -241,7 +244,7 @@ export function describeError(error: unknown): { title: string; hint?: string } 
     case 'upstream_unauthorized':
       return {
         title: 'The control plane was refused by the machine host.',
-        hint: 'Its API key is wrong or has been rotated.',
+        hint: 'Check E2B_API_KEY in the control plane configuration — the runtime rejected the current key.',
       }
     default:
       return { title: fallback }

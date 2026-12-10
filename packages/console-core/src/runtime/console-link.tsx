@@ -1,5 +1,5 @@
 import { Link, useNavigate, useSearch } from '@tanstack/react-router'
-import type { AnchorHTMLAttributes, ReactNode } from 'react'
+import { useCallback, useRef, type AnchorHTMLAttributes, type ReactNode } from 'react'
 
 import { useConsoleRuntime, type ConsoleNavigateOptions } from './console-context'
 
@@ -51,14 +51,18 @@ export function ConsoleLink({
 export function useConsoleNavigate() {
   const runtime = useConsoleRuntime()
   const routerNavigate = useNavigate()
+  const overrideRef = useRef(runtime.navigate)
+  overrideRef.current = runtime.navigate
+  const routerNavigateRef = useRef(routerNavigate)
+  routerNavigateRef.current = routerNavigate
 
-  return (options: ConsoleNavigateOptions): Promise<void> => {
-    if (runtime.navigate) {
-      runtime.navigate(options)
+  return useCallback((options: ConsoleNavigateOptions): Promise<void> => {
+    if (overrideRef.current) {
+      overrideRef.current(options)
       return Promise.resolve()
     }
     return Promise.resolve(
-      routerNavigate({
+      routerNavigateRef.current({
         ...(options.to === undefined ? {} : { to: options.to }),
         ...(options.params === undefined ? {} : { params: options.params }),
         ...(options.search === undefined ? {} : { search: options.search }),
@@ -66,7 +70,7 @@ export function useConsoleNavigate() {
         ...(options.replace === undefined ? {} : { replace: options.replace }),
       } as never),
     )
-  }
+  }, [])
 }
 
 /** Shell-agnostic search params reader for shared core components. */

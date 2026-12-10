@@ -4,7 +4,7 @@ import { useState } from 'react'
 import { z } from 'zod'
 
 import type { CreateWebhookResponse, RotateWebhookResponse, WebhookEndpoint } from '@corevelos/contract'
-import { Plus, Webhook as WebhookIcon } from 'lucide-react'
+import { Plus, RotateCcw, ShieldCheck, Webhook as WebhookIcon, Zap } from 'lucide-react'
 
 import { ConfirmDialog } from '../components/confirm-dialog'
 import { Alert } from '../components/ui/alert'
@@ -19,7 +19,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '../components/ui/dialog'
-import { EmptyState } from '../components/ui/empty-state'
+import { ResourceEmptyState } from '../components/ui/empty-state'
 import { Skeleton } from '../components/ui/skeleton'
 import {
   Table,
@@ -139,16 +139,33 @@ export function WebhooksPage({ selected }: { selected?: string }) {
         {query.isPending ? (
           <Skeleton className="h-32 w-full" />
         ) : webhooks.length === 0 ? (
-          <EmptyState
-            className="rounded-lg border border-border-subtle bg-secondary-bg"
+          <ResourceEmptyState
             icon={WebhookIcon}
-            title="No webhooks"
-            description="A webhook is how a program learns a machine changed state without polling: Corevelos POSTs a signed JSON body to your URL on each subscribed transition — including the ones no API call observes, like a machine timing out."
+            title="No webhooks yet"
+            description="Receive real-time HTTP notifications whenever machine lifecycle states change."
             action={
               <Button variant="primary" size="sm" onClick={() => setCreateOpen(true)}>
+                <Plus className="size-3.5" aria-hidden />
                 New webhook
               </Button>
             }
+            highlights={[
+              {
+                icon: Zap,
+                title: 'Zero polling required',
+                description: 'Get notified on starts, pauses, stops, and automatic timeouts instantly.',
+              },
+              {
+                icon: ShieldCheck,
+                title: 'HMAC-signed payloads',
+                description: 'Every request is signed with a rotatable secret for verification.',
+              },
+              {
+                icon: RotateCcw,
+                title: 'Retries & delivery logs',
+                description: 'Inspect HTTP status per attempt and redeliver failed events anytime.',
+              },
+            ]}
           />
         ) : (
           <TableContainer aria-label="Webhooks list">
