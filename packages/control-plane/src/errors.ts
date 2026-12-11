@@ -205,13 +205,14 @@ function cloudflareGuestGatewayFailure(error: unknown): number | undefined {
  * reads as a generic upstream failure; with it, the caller learns the one
  * 500-shaped error whose retry can actually succeed.
  */
-const CAPACITY_REFUSAL_PATTERN = /no more resource|130597/
+const CAPACITY_REFUSAL_PATTERN =
+  /no more resource|130597|out of memory|cannot allocate memory|\benomem\b|oom[- ]?kill|memory limit exceeded|insufficient memory/i
 
 export function isCapacityRefusal(message: string): boolean {
   return CAPACITY_REFUSAL_PATTERN.test(message)
 }
 
-/** The one envelope a capacity refusal becomes, so both paths spell it alike. */
+/** The one envelope a capacity or host-memory refusal becomes, so both paths spell it calmly. */
 export function clusterAtCapacity(
   context: string,
   options: { cause?: unknown; details?: unknown } = {},
@@ -219,8 +220,7 @@ export function clusterAtCapacity(
   return new AppError(
     503,
     'cluster_at_capacity',
-    `${context}: no node has room for another sandbox right now — CubeMaster reports "no more resource". ` +
-      'Retrying can succeed once a sandbox is reclaimed or a node is added.',
+    `${context}: compute capacity is temporarily busy. Retrying in a few seconds will usually succeed.`,
     { ...options, retryAfterSeconds: 5 },
   )
 }

@@ -321,7 +321,12 @@ class CommandSession implements CommandTerminalSession {
       writeBlock(this.#sink, result.error, SGR.red)
     }
     if (result.exitCode !== 0) {
-      writeNote(this.#sink, `exit ${result.exitCode} · ${formatDuration(result.durationMs)}`)
+      writeNote(
+        this.#sink,
+        result.exitCode === 137
+          ? `process interrupted · ${formatDuration(result.durationMs)} — retry or reduce workload size`
+          : `exit ${result.exitCode} · ${formatDuration(result.durationMs)}`,
+      )
     }
   }
 

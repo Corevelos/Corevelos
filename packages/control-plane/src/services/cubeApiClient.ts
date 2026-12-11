@@ -122,6 +122,7 @@ export interface UpstreamCreateSandboxRequest {
   backend?: StorageBackend
   cpu?: number
   memory?: number
+  rootfsSize?: string
   restartPolicy?: RestartPolicy
   restartBackoff?: RestartBackoff
   livenessProbe?: LivenessProbe

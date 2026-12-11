@@ -371,7 +371,7 @@ export class E2bSandboxDriver implements SandboxDriver {
     // The SDK's create maps its volume mounts to `{name, path}` and has no field
     // for `readOnly`, so asking it for a read-only mount would quietly produce a
     // writable one. Native CubeAPI takes the flag, so that case goes there.
-    const needsNativeCreate = options.cpu !== undefined || options.memory !== undefined || options.backend !== undefined || options.restartPolicy !== undefined || options.restartBackoff !== undefined || options.livenessProbe !== undefined || options.autoPauseMemory !== undefined || options.network !== undefined || mounts.some((mount) => mount.readOnly === true)
+    const needsNativeCreate = options.cpu !== undefined || options.memory !== undefined || options.rootfsSize !== undefined || options.backend !== undefined || options.restartPolicy !== undefined || options.restartBackoff !== undefined || options.livenessProbe !== undefined || options.autoPauseMemory !== undefined || options.network !== undefined || mounts.some((mount) => mount.readOnly === true)
     if (needsNativeCreate) return this.createNative(options, mounts, lifecycle)
 
     let sandbox: Sandbox
@@ -463,6 +463,7 @@ export class E2bSandboxDriver implements SandboxDriver {
           templateID: options.template,
           ...(options.cpu === undefined ? {} : { cpu: options.cpu }),
           ...(options.memory === undefined ? {} : { memory: options.memory }),
+          ...(options.rootfsSize === undefined ? {} : { rootfsSize: options.rootfsSize }),
           ...(options.backend === undefined ? {} : { backend: options.backend }),
           ...(options.restartPolicy === undefined ? {} : { restartPolicy: options.restartPolicy }),
           ...(options.restartBackoff === undefined ? {} : { restartBackoff: options.restartBackoff }),

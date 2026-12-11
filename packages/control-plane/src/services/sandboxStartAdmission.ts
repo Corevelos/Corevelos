@@ -113,12 +113,12 @@ export function templateMaxMemoryMib(request: { [key: string]: unknown } | null 
 
 function busy(tier: SandboxStartClass, reason: WaitReason, saturateStatus: 429 | 503 = 503): AppError {
   const messages: Record<WaitReason, string> = {
-    start_queue: 'Other sandboxes are starting. Try again shortly.',
-    memory_pressure: 'There is temporarily not enough memory to start this sandbox. Try again shortly.',
-    disk_pressure: 'There is temporarily not enough storage to start this sandbox. Try again shortly.',
-    placement: 'No compute node could start this sandbox right now. Try again shortly.',
-    host_metrics_unavailable: 'Compute capacity could not be checked. Try again shortly.',
-    template_too_large: 'This sandbox needs more memory than the compute node can provide. Choose a smaller template.',
+    start_queue: 'Other machines are starting right now. Please try again in a few seconds.',
+    memory_pressure: 'Compute capacity is briefly busy. Please try again in a few seconds.',
+    disk_pressure: 'Compute capacity is briefly busy. Please try again in a few seconds.',
+    placement: 'Compute capacity is briefly busy. Please try again in a few seconds.',
+    host_metrics_unavailable: 'Compute capacity is temporarily unavailable. Please try again shortly.',
+    template_too_large: 'This machine size is not currently available on this cluster. Try a smaller size.',
   }
   const status = reason === 'start_queue' ? saturateStatus : 503
   const code =
@@ -142,6 +142,15 @@ export interface SandboxStartAdmissionOptions {
   maxFreeQueue?: number
   /** HTTP status emitted on start_queue saturation (defaults to 503 for unit compat; prod sets 429). */
   saturateStatus?: 429 | 503
+  /**
+   * Memory overcommit factor:
+   * - `0`: unlimited memory overcommit (skip RAM pressure / template_too_large gates; CoW packing)
+   * - `1`: strict 1:1 physical RAM admission (default for unit tests)
+   * - `> 1`: divide declared VM memory by this factor (e.g. 16 = 16x CoW overcommit)
+   */
+  memoryOvercommitFactor?: number
+  /** Max projected disk utilization ratio before deferring free starts (defaults to 0.75). */
+  maxFreeDiskUsedRatio?: number
 }
 
 /** A bounded parallel-burst admission queue for the compute fleet. */
@@ -158,6 +167,8 @@ export class SandboxStartAdmission {
   private readonly maxQueue: number
   private readonly maxFreeQueue: number
   private readonly saturateStatus: 429 | 503
+  private readonly memoryOvercommitFactor: number
+  private readonly maxFreeDiskUsedRatio: number
 
   constructor(
     private readonly sample: () => Promise<HostSample | null>,
@@ -169,6 +180,14 @@ export class SandboxStartAdmission {
     this.maxQueue = Math.max(1, options.maxQueue ?? 48)
     this.maxFreeQueue = Math.max(1, options.maxFreeQueue ?? Math.min(36, this.maxQueue))
     this.saturateStatus = options.saturateStatus ?? 503
+    this.memoryOvercommitFactor =
+      options.memoryOvercommitFactor !== undefined && Number.isFinite(options.memoryOvercommitFactor)
+        ? Math.max(0, options.memoryOvercommitFactor)
+        : 1
+    this.maxFreeDiskUsedRatio =
+      options.maxFreeDiskUsedRatio !== undefined && Number.isFinite(options.maxFreeDiskUsedRatio)
+        ? Math.min(0.95, Math.max(0.5, options.maxFreeDiskUsedRatio))
+        : MAX_FREE_PROJECTED_USED
   }
 
   async start<T>(tier: SandboxStartClass, boot: () => Promise<T>, demand: SandboxStartDemand = {}): Promise<T> {
@@ -255,23 +274,32 @@ export class SandboxStartAdmission {
       Math.abs(Date.now() - report.measuredAt) <= 5_000 ? report : null
     const available = fresh && fresh.memoryUsedBytes !== null ? fresh.memoryBytes - fresh.memoryUsedBytes : null
     const disk = fresh?.storageFreeBytes
+    const unlimitedMemory = this.memoryOvercommitFactor === 0
+    const effectiveMemoryMib = (memoryMib: number | undefined): number => {
+      if (unlimitedMemory || !memoryMib) return 0
+      return Math.ceil(memoryMib / this.memoryOvercommitFactor)
+    }
+    const maxTemplateBytes = (memoryBytes: number): number =>
+      unlimitedMemory ? Number.POSITIVE_INFINITY : memoryBytes * Math.max(1, this.memoryOvercommitFactor)
+
     for (const entry of [...this.waiting]) {
-      const needed = ((entry.demand.memoryMib ?? 0) + HOST_RAM_RESERVE_MIB) * MiB
-      if (fresh && needed > fresh.memoryBytes) {
+      const effMib = effectiveMemoryMib(entry.demand.memoryMib)
+      const needed = unlimitedMemory ? 0 : (effMib + HOST_RAM_RESERVE_MIB) * MiB
+      if (!unlimitedMemory && fresh && needed > maxTemplateBytes(fresh.memoryBytes)) {
         this.remove(entry)
         entry.reject(busy(entry.tier, 'template_too_large'))
         continue
       }
-      if (available === null || disk == null || (entry.demand.resume && entry.demand.memoryMib === undefined)) {
+      if (available === null || disk == null || (!unlimitedMemory && entry.demand.resume && entry.demand.memoryMib === undefined)) {
         entry.reason = 'host_metrics_unavailable'
       } else if (disk < (HOST_DISK_RESERVE_MIB + (entry.demand.storageMib ?? 0)) * MiB ||
         (entry.tier === 'free' && fresh && (
           (fresh.storageTotalBytes != null &&
-            disk - (entry.demand.storageMib ?? 0) * MiB < fresh.storageTotalBytes * (1 - MAX_FREE_PROJECTED_USED)) ||
+            disk - (entry.demand.storageMib ?? 0) * MiB < fresh.storageTotalBytes * (1 - this.maxFreeDiskUsedRatio)) ||
           (fresh.rootStorageFreeBytes != null && fresh.rootStorageTotalBytes != null &&
-            fresh.rootStorageFreeBytes < fresh.rootStorageTotalBytes * (1 - MAX_FREE_PROJECTED_USED))))) {
+            fresh.rootStorageFreeBytes < fresh.rootStorageTotalBytes * (1 - this.maxFreeDiskUsedRatio))))) {
         entry.reason = 'disk_pressure'
-      } else if (available < needed) {
+      } else if (!unlimitedMemory && available < needed) {
         entry.reason = 'memory_pressure'
       } else {
         entry.reason = 'start_queue'
@@ -287,10 +315,11 @@ export class SandboxStartAdmission {
       const free = this.waiting.find(entry => entry.tier === 'free' && fits(entry))
       const next = this.paidBurst >= 3 ? free ?? paid : paid ?? free
       if (!next) break
-      const needed = ((next.demand.memoryMib ?? 0) + HOST_RAM_RESERVE_MIB) * MiB
-      if (projectedAvailable !== null && dispatchedAny && projectedAvailable < needed) break
-      if (projectedAvailable !== null) {
-        projectedAvailable = Math.max(0, projectedAvailable - (next.demand.memoryMib ?? 0) * MiB)
+      const effMib = effectiveMemoryMib(next.demand.memoryMib)
+      const needed = unlimitedMemory ? 0 : (effMib + HOST_RAM_RESERVE_MIB) * MiB
+      if (!unlimitedMemory && projectedAvailable !== null && dispatchedAny && projectedAvailable < needed) break
+      if (!unlimitedMemory && projectedAvailable !== null) {
+        projectedAvailable = Math.max(0, projectedAvailable - effMib * MiB)
       }
       this.activeCount++
       dispatchedAny = true

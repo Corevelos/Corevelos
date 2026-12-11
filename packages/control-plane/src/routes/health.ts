@@ -64,9 +64,13 @@ const healthRoutes: FastifyPluginAsyncZod<HealthRoutesOptions> = async (fastify,
       ...(opts.rateLimitReady ? { rateLimit: rateLimit.status === 'fulfilled' } : {}),
       database: database.status === 'fulfilled',
       cube: cube.status === 'fulfilled',
-      // A throttle/unknown probe cannot prove the authenticated guest path.
-      // Liveness below intentionally retains its existing degraded semantics.
-      canary: canary === undefined || canary.state === 'ok',
+      // Allow a throttled/capacity-contended canary to keep `/ready` serving once
+      // the probe has already proved a healthy end-to-end pass; a fresh unknown
+      // process or a genuinely failing probe still reports not_ready.
+      canary:
+        canary === undefined ||
+        canary.state === 'ok' ||
+        (canary.state === 'throttled' && canary.lastSuccessAt !== undefined),
       ...(opts.checkEgressHealth && !(egress.status === 'fulfilled' && egress.value === undefined)
         ? { egress: egress.status === 'fulfilled' && egress.value === true }
         : {}),

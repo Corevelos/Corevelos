@@ -271,10 +271,14 @@ class PtySession implements PtyTerminalSession {
         phase: 'closed',
         reason:
           message.error !== undefined
-            ? message.error
+            ? (/out of memory|\boom\b|cannot allocate memory|sigkill|killed/i.test(message.error)
+                ? 'the session was interrupted — reconnect to continue'
+                : message.error)
             : message.exitCode === undefined
               ? 'the shell ended'
-              : `the shell exited with code ${message.exitCode}`,
+              : message.exitCode === 137
+                ? 'the session was interrupted — reconnect to continue'
+                : `the shell exited with code ${message.exitCode}`,
         retryable: true,
         fallbackAdvised: false,
       })

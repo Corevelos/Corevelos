@@ -46,7 +46,7 @@ import type {
 import { DEFAULT_LIMITS, DEFAULT_LOG_LIMIT } from '@corevelos/contract'
 
 import { HARD_MAX_LIFETIME_METADATA_KEY, OWNER_METADATA_KEY, SUBJECT_METADATA_KEY, PROJECT_METADATA_KEY, noopResourcePolicyHooks, type ResourcePolicyHooks } from '../ports/policy.js'
-import { AppError, badRequest, conflict, notFound, quotaExceeded, sandboxNotFound, upstreamUnavailable } from '../errors.js'
+import { AppError, badRequest, conflict, forbidden, notFound, quotaExceeded, sandboxNotFound, upstreamUnavailable } from '../errors.js'
 import { noopProjectResolver, type ProjectResolver } from '../projects/service.js'
 import { noopOnboardingTracker, type OnboardingTracker } from '../onboarding/service.js'
 
@@ -154,7 +154,12 @@ import {
   parseGuestMetrics,
 } from './guestMetrics.js'
 import { CubeletScraper, CpuRateTracker } from './cubeletMetrics.js'
-import { ANTI_MINING_DENY_TARGETS, mergeAntiMiningDenyOut, SustainedCpuAbuseTracker } from './miningGuard.js'
+import {
+  ANTI_MINING_DENY_TARGETS,
+  containsDirectMiningCommand,
+  mergeAntiMiningDenyOut,
+  SustainedCpuAbuseTracker,
+} from './miningGuard.js'
 import {
   collectPolicySecrets,
   isEmptyPolicy,
@@ -1643,6 +1648,7 @@ export class CubeSandboxService {
         template,
         ...(body.cpu === undefined ? {} : { cpu: body.cpu }),
         ...(body.memory === undefined ? {} : { memory: body.memory }),
+        ...(body.rootfsSize === undefined ? {} : { rootfsSize: body.rootfsSize }),
         timeoutMs: timeoutSeconds * 1000,
         // Stamp the owner and the billed subject upstream too, so an operator
         // reading CubeAPI directly can attribute a MicroVM without this process's
@@ -1692,7 +1698,26 @@ export class CubeSandboxService {
     }
 
     const userMetadata = extractUserMetadata(body.metadata)
-    const effectivePausedTtlSeconds = body.pausedTtlSeconds ?? this.defaultPausedTtlSeconds
+    const enforcePolicyLifecycle = !isBuilder && !(hostedReleaseActor in user)
+    const policyIdleTimeout =
+      enforcePolicyLifecycle && autoPause
+        ? await this.billing.defaultIdleTimeoutSecondsFor?.(subject)
+        : undefined
+    const effectiveIdleTimeoutSeconds =
+      policyIdleTimeout !== undefined && policyIdleTimeout > 0
+        ? body.idleTimeoutSeconds !== undefined
+          ? Math.min(body.idleTimeoutSeconds, policyIdleTimeout)
+          : policyIdleTimeout
+        : body.idleTimeoutSeconds
+    const policyPausedTtl = enforcePolicyLifecycle
+      ? await this.billing.defaultPausedTtlSecondsFor?.(subject)
+      : undefined
+    const effectivePausedTtlSeconds =
+      policyPausedTtl !== undefined && policyPausedTtl > 0
+        ? body.pausedTtlSeconds !== undefined && body.pausedTtlSeconds > 0
+          ? Math.min(body.pausedTtlSeconds, policyPausedTtl)
+          : policyPausedTtl
+        : (body.pausedTtlSeconds ?? this.defaultPausedTtlSeconds)
     const record: SandboxRecord = {
       sandboxId: info.sandboxId,
       ownerSub: user.sub,
@@ -1705,7 +1730,7 @@ export class CubeSandboxService {
       autoPause,
       state: info.state ?? 'running',
       lastActivityAt: info.startedAt,
-      ...(body.idleTimeoutSeconds === undefined ? {} : { idleTimeoutSeconds: body.idleTimeoutSeconds }),
+      ...(effectiveIdleTimeoutSeconds === undefined ? {} : { idleTimeoutSeconds: effectiveIdleTimeoutSeconds }),
       pausedTtlSeconds: effectivePausedTtlSeconds,
       ...(userMetadata === undefined ? {} : { metadata: userMetadata }),
       ...(isBuilder ? { isBuilder: true } : {}),
@@ -3280,7 +3305,134 @@ export class CubeSandboxService {
       }
     }
 
+    // 4. Background sustained CPU-abuse supervision (anti-mining guard)
+    if (this.miningPoolBlockEnabled) {
+      await this.sweepSustainedCpuAbuse(nowMs, result)
+    }
+
     return result
+  }
+
+  /**
+   * Checks running non-builder sandboxes against host cgroup CPU & network
+   * metrics once per node per sweep tick.
+   *
+   * - Free-tier sandboxes sustaining >=90% CPU with negligible ingress for >=5m
+   *   are automatically paused (preserving disk state) so crypto-miners cannot
+   *   starve small compute nodes.
+   * - Paid sandboxes are never auto-paused; they emit a rate-limited operator
+   *   review warning instead.
+   */
+  private async sweepSustainedCpuAbuse(nowMs: number, result: IdleSweepResult): Promise<void> {
+    const running = [...this.sandboxes.values()].filter(
+      (record) => record.state === 'running' && !record.isBuilder,
+    )
+    if (running.length === 0) return
+
+    interface Candidate {
+      record: SandboxRecord
+      node: string
+      cpuCount: number | undefined
+    }
+    const candidatesByNode = new Map<string, Candidate[]>()
+    for (const record of running) {
+      const info = await this.driver.getInfo(record.sandboxId).catch(() => undefined)
+      if (!info || info.state !== 'running' || info.metadata.corevelosHostedRelease) continue
+      const detail =
+        info.nativeResources === undefined
+          ? await this.cubeApi.getSandboxDetail(record.sandboxId).catch(() => undefined)
+          : undefined
+      const node = info.nativeResources?.clientId ?? detail?.clientID
+      if (!node) continue
+      const cpuMilli = info.nativeResources?.cpuMilli ?? detail?.cpuMilli
+      const cpuCount = info.cpuCount ?? (typeof cpuMilli === 'number' ? cpuMilli / 1_000 : undefined)
+      const list = candidatesByNode.get(node) ?? []
+      list.push({ record, node, cpuCount })
+      candidatesByNode.set(node, list)
+    }
+
+    for (const [node, candidates] of candidatesByNode.entries()) {
+      const [samples, networkSamples] = await Promise.all([
+        this.cubeletScraper.scrapeNode(node, 'guest-workload').catch(() => undefined),
+        this.cubeletScraper.scrapeNetwork(node).catch(() => undefined),
+      ])
+      if (!samples || samples.size === 0) continue
+
+      for (const { record, cpuCount } of candidates) {
+        const sample = samples.get(record.sandboxId)
+        const effectiveCpuLimit = sample?.cpuLimitCores ?? cpuCount
+        if (!sample || !effectiveCpuLimit) continue
+        const endpoint = await this.cubeApi.getExposedPort(record.sandboxId, 49983).catch(() => undefined)
+        const network =
+          endpoint?.sandboxID === record.sandboxId && endpoint.sandboxIP
+            ? networkSamples?.get(endpoint.sandboxIP)
+            : undefined
+        const verdict = this.cpuAbuse.record({
+          sample,
+          allocatedCores: effectiveCpuLimit,
+          ...(network === undefined ? {} : { network }),
+          nowMs,
+        })
+        if (!verdict.flagged) continue
+
+        const subject = record.organizationId ?? record.ownerSub
+        const startClass = (await this.billing.startClassFor?.(subject)) ?? 'paid'
+        if (startClass === 'free') {
+          try {
+            await this.pauseRecordInternal(record, 'sustained_cpu_abuse')
+            this.cpuAbuse.forget(record.sandboxId)
+            result.paused.push(record.sandboxId)
+            this.audit.record(
+              {
+                sub: record.ownerSub,
+                ...(record.organizationId ? { organizationId: record.organizationId } : {}),
+                claims: { sub: record.ownerSub },
+              },
+              {
+                action: 'sandbox.paused_cpu_abuse',
+                resourceType: 'sandbox',
+                resourceId: record.sandboxId,
+                details: {
+                  reason: verdict.reason,
+                  utilization: verdict.utilization,
+                  sustainedMs: verdict.sustainedMs,
+                },
+              },
+            )
+            this.log.warn(
+              {
+                sandboxId: record.sandboxId,
+                subject,
+                utilization: verdict.utilization,
+                sustainedMs: verdict.sustainedMs,
+              },
+              'auto-paused free-tier sandbox after sustained high CPU with low ingress',
+            )
+          } catch (error) {
+            result.errors += 1
+            this.log.warn(
+              { sandboxId: record.sandboxId, err: error },
+              'failed to auto-pause sandbox flagged for sustained CPU abuse',
+            )
+          }
+        } else if (nowMs - (this.cpuReviewLoggedAt.get(record.sandboxId) ?? 0) > 600_000) {
+          if (this.cpuReviewLoggedAt.size >= 4096) {
+            const oldest = this.cpuReviewLoggedAt.keys().next().value
+            if (oldest !== undefined) this.cpuReviewLoggedAt.delete(oldest)
+          }
+          this.cpuReviewLoggedAt.set(record.sandboxId, nowMs)
+          this.log.warn(
+            {
+              sandboxId: record.sandboxId,
+              subject,
+              utilization: verdict.utilization,
+              sustainedMs: verdict.sustainedMs,
+            },
+            'Sustained workload CPU with low ingress on paid sandbox requires operator review',
+          )
+        }
+      }
+    }
   }
 
   /**
@@ -3329,6 +3481,7 @@ export class CubeSandboxService {
     }
     this.sandboxes.delete(sandboxId)
     this.lastUpstreamIdleRefreshAt.delete(sandboxId)
+    this.cpuAbuse.forget(sandboxId)
     this.forgetExposure(sandboxId)
     this.log.info({ sandboxId, ownerSub }, 'sandbox killed')
     await this.events.publish({
@@ -3400,6 +3553,12 @@ export class CubeSandboxService {
     signal?: AbortSignal,
   ): Promise<RunCommandResponse> {
     const record = await this.assertOwnedSandboxBudget(user, sandboxId)
+    if (this.miningPoolBlockEnabled && !record.isBuilder && containsDirectMiningCommand(body.command)) {
+      const startClass = (await this.billing.startClassFor?.(record.organizationId ?? record.ownerSub)) ?? 'paid'
+      if (startClass === 'free') {
+        throw forbidden('This command references a restricted mining pool endpoint and is not permitted by this deployment policy.')
+      }
+    }
     await this.autoWakeIfPaused(record)
     const startedAt = Date.now()
     const result = await this.driver.runCommand(sandboxId, {
@@ -3650,6 +3809,12 @@ export class CubeSandboxService {
     body: RunCommandBody,
   ): Promise<StartCommandResponse> {
     const record = await this.assertOwnedSandboxBudget(user, sandboxId)
+    if (this.miningPoolBlockEnabled && !record.isBuilder && containsDirectMiningCommand(body.command)) {
+      const startClass = (await this.billing.startClassFor?.(record.organizationId ?? record.ownerSub)) ?? 'paid'
+      if (startClass === 'free') {
+        throw forbidden('This command references a restricted mining pool endpoint and is not permitted by this deployment policy.')
+      }
+    }
     await this.autoWakeIfPaused(record)
     const started = await this.driver.startCommand(sandboxId, {
       command: body.command,
@@ -4000,12 +4165,12 @@ export class CubeSandboxService {
 
   private async pauseRecordInternal(
     paused: SandboxRecord,
-    reason: 'manual' | 'idle_timeout' | 'tenant_spend_cap',
+    reason: 'manual' | 'idle_timeout' | 'tenant_spend_cap' | 'sustained_cpu_abuse',
     actor?: AuthenticatedUser,
   ): Promise<void> {
     const sandboxId = paused.sandboxId
     const subject = paused.organizationId ?? paused.ownerSub
-    if (paused.state !== 'paused' && reason !== 'tenant_spend_cap') {
+    if (paused.state !== 'paused' && reason !== 'tenant_spend_cap' && reason !== 'sustained_cpu_abuse') {
       await this.billing.assertCanPauseSandbox?.(subject, this.subjectPausedUsage(subject))
       const tenantId = paused.metadata?.tenant_id
       if (tenantId && paused.projectId !== null && this.tenantQuotas) {
@@ -4026,6 +4191,7 @@ export class CubeSandboxService {
     await this.billing.recorder.sandboxPaused({ sandboxId })
     // envd is frozen with the VM; a later resume brings up a new session.
     this.driver.forget(sandboxId)
+    this.cpuAbuse.forget(sandboxId)
     this.log.info({ sandboxId, ownerSub: paused.ownerSub, reason }, 'sandbox paused')
     await this.events.publish({
       type: 'sandbox.paused',

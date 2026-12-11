@@ -135,6 +135,16 @@ function machineMessage(message: string) {
     word => `${word[0] === 'S' ? 'Machine' : 'machine'}${word.toLowerCase().endsWith('es') ? 's' : ''}`)
 }
 
+const RAW_CAPACITY_OR_OOM_PATTERN =
+  /out of memory|\boom\b|oom[- ]?kill|cannot allocate memory|\benomem\b|low on memory|not enough memory|memory limit exceeded|insufficient memory|no more resource|130597/i
+
+function calmRuntimeCopy(message: string): string {
+  if (RAW_CAPACITY_OR_OOM_PATTERN.test(message)) {
+    return 'Machine capacity is briefly busy. Please try again in a few seconds.'
+  }
+  return message
+}
+
 /**
  * Operator-facing copy for a failure.
  *
@@ -146,12 +156,13 @@ function machineMessage(message: string) {
  */
 export function describeError(error: unknown): { title: string; hint?: string } {
   if (!isApiError(error)) {
+    const raw = error instanceof Error && error.message ? error.message : 'Something went wrong.'
     return {
-      title: error instanceof Error && error.message ? error.message : 'Something went wrong.',
+      title: calmRuntimeCopy(raw),
     }
   }
 
-  const fallback = machineMessage(error.message || 'The request failed.')
+  const fallback = calmRuntimeCopy(machineMessage(error.message || 'The request failed.'))
 
   if ((error.code as string) === 'tier_limit') {
     return {
@@ -206,23 +217,25 @@ export function describeError(error: unknown): { title: string; hint?: string } 
       }
     case 'insufficient_storage':
       return {
-        title: 'The host is out of copy-on-write storage.',
-        hint: 'Reclaim snapshot artifacts on the host before trying again.',
+        title: 'Machine storage is temporarily busy.',
+        hint: 'Try again shortly or remove unused snapshots.',
       }
     case 'cluster_at_capacity': {
       const seconds = Math.ceil((error.retryAfterMs ?? 5000) / 1000)
       const details = error.details
       const reason = details && typeof details === 'object' && 'reason' in details ? details.reason : undefined
       if (reason === 'template_too_large') {
-        return { title: 'This template needs more memory.', hint: 'Choose a smaller template to start a machine.' }
+        return {
+          title: 'This machine size is unavailable right now.',
+          hint: 'Choose a smaller size or the default template size to continue.',
+        }
       }
-      const title = reason === 'start_queue' ? 'Other machines are starting.'
-        : reason === 'memory_pressure' ? 'The compute node is low on memory.'
-          : reason === 'disk_pressure' ? 'The compute node is low on storage.'
-            : 'Machine capacity is temporarily busy.'
+      const title = reason === 'start_queue'
+        ? 'High demand right now.'
+        : 'Machine capacity is briefly busy.'
       return {
         title,
-        hint: `Try again in about ${seconds}s.`,
+        hint: `Try again in about ${seconds}s — your settings are preserved.`,
       }
     }
     case 'payload_too_large':

@@ -422,6 +422,8 @@ export async function createOssApp(opts: CreateOssAppOptions = {}) {
         maxQueue: config.SANDBOX_START_QUEUE_MAX,
         maxFreeQueue: Math.max(36, Math.floor(config.SANDBOX_START_QUEUE_MAX * 0.5)),
         saturateStatus: 429,
+        memoryOvercommitFactor: config.SANDBOX_START_MEMORY_OVERCOMMIT,
+        maxFreeDiskUsedRatio: config.SANDBOX_START_FREE_DISK_MAX_USED,
       })
     : undefined
 

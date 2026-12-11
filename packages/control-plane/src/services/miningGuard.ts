@@ -59,6 +59,20 @@ export function isMiningPoolHost(host: string): boolean {
   return STRATUM_POOL_SUFFIXES.some(suffix => clean === suffix || clean.endsWith(`.${suffix}`))
 }
 
+/**
+ * Narrow, zero-false-positive command guard for explicit crypto-mining
+ * Stratum URIs or known mining-pool endpoints. Intentionally avoids generic
+ * keywords so legitimate compilers, builds, and developer workloads never trip.
+ */
+export function containsDirectMiningCommand(command: string): boolean {
+  const lower = command.toLowerCase()
+  if (lower.includes('stratum+tcp://') || lower.includes('stratum+ssl://')) return true
+  for (const suffix of STRATUM_POOL_SUFFIXES) {
+    if (lower.includes(suffix)) return true
+  }
+  return false
+}
+
 /** Returns a merged SandboxNetworkPolicy including any configured IP/CIDR mining-pool blocks. */
 export function mergeAntiMiningDenyOut(base: SandboxNetworkPolicy = {}): SandboxNetworkPolicy {
   if (ANTI_MINING_DENY_TARGETS.length === 0) return { ...base }

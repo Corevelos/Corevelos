@@ -109,6 +109,15 @@ export const CoreEnvSchema = z.object({
   SANDBOX_START_ADMISSION: booleanish(false),
   SANDBOX_START_CONCURRENCY: z.coerce.number().int().min(1).max(128).default(16),
   SANDBOX_START_QUEUE_MAX: z.coerce.number().int().min(48).max(2_000).default(256),
+  /**
+   * Memory overcommit factor for `SandboxStartAdmission`:
+   *   - `0`: unlimited memory overcommit (skip RAM pressure checks; rely on CoW & graceful retry)
+   *   - `1`: strict 1:1 physical RAM reservation
+   *   - `> 1`: divide declared VM memory by this factor (e.g. `16` = 16x CoW overcommit)
+   */
+  SANDBOX_START_MEMORY_OVERCOMMIT: z.coerce.number().min(0).max(1024).default(0),
+  /** Max projected disk-used ratio (0.5..0.95) before deferring free starts. */
+  SANDBOX_START_FREE_DISK_MAX_USED: z.coerce.number().min(0.5).max(0.95).default(0.9),
   SANDBOX_MINING_POOL_BLOCK_ENABLED: booleanish(false),
   GUEST_BUFFER_BUDGET_MIB: z.coerce.number().int().min(128).max(8_192).default(1_024),
   GUEST_RESPONSE_BUDGET_MIB: z.coerce.number().int().min(128).max(8_192).default(512),

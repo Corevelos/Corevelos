@@ -19,6 +19,7 @@ export interface DriverCreateOptions {
   template: string
   cpu?: number
   memory?: number
+  rootfsSize?: string
   backend?: StorageBackend
   restartPolicy?: RestartPolicy
   restartBackoff?: RestartBackoff
@@ -28,8 +29,8 @@ export interface DriverCreateOptions {
   metadata: Record<string, string>
   envs?: Record<string, string>
   /**
-   * Volumes to attach at boot. Fixed for the sandbox's life — CubeAPI exposes no
-   * way to attach or detach one afterwards.
+   * Volumes to attach at boot. Additional persistent volumes can also be
+   * hot-attached to a running sandbox via `POST /sandboxes/{id}/volumes`.
    *
    * A `readOnly` mount cannot go through the E2B SDK, which drops the flag, so
    * the production driver switches to native CubeAPI when it sees one.

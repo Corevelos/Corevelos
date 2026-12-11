@@ -1097,7 +1097,13 @@ export function CreateSandboxView({
                 >
                   {pending
                     ? 'Creating…'
-                    : capacityError && apiError?.retryAfterMs
+                    : capacityError &&
+                        !(
+                          apiError?.details &&
+                          typeof apiError.details === 'object' &&
+                          'reason' in apiError.details &&
+                          apiError.details.reason === 'template_too_large'
+                        )
                       ? 'Retry'
                       : 'Create VM'}
                 </Button>

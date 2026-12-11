@@ -239,7 +239,13 @@ function OutputView({ sandboxId, pid }: { sandboxId: string; pid: number }) {
         <Badge variant={running ? 'running' : 'neutral'}>{running ? 'running' : 'exited'}</Badge>
         {data?.exitCode === undefined ? null : (
           <span className="text-xs text-text-secondary">
-            exit code <span className="font-mono text-text-primary">{data.exitCode}</span>
+            {data.exitCode === 137 ? (
+              'interrupted — restart to continue'
+            ) : (
+              <>
+                exit code <span className="font-mono text-text-primary">{data.exitCode}</span>
+              </>
+            )}
           </span>
         )}
         {running ? <span className="text-xs text-text-faint">refreshed every 2s</span> : null}
@@ -252,8 +258,12 @@ function OutputView({ sandboxId, pid }: { sandboxId: string; pid: number }) {
       ) : null}
 
       {data?.error === undefined ? null : (
-        <Alert variant="warn" title="envd reported a failure">
-          <span className="font-mono">{data.error}</span>
+        <Alert variant="warn" title="Process interrupted">
+          {/out of memory|\boom\b|cannot allocate memory|sigkill/i.test(data.error) ? (
+            'This process was interrupted under temporary load. Restart it to continue.'
+          ) : (
+            <span className="font-mono">{data.error}</span>
+          )}
         </Alert>
       )}
 

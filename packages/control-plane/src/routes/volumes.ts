@@ -2,9 +2,9 @@
  * Persistent volumes API, mounted at `/api/v1/volumes`.
  *
  * Not sandbox-scoped: a volume is the thing that outlives sandboxes, and its
- * lifecycle is managed on its own. Attaching one is still a create-time decision
- * on the sandbox — CubeAPI has no attach-volume call — so there is no
- * `POST /volumes/{id}/mount` here and there cannot be.
+ * lifecycle is managed on its own. Volumes can be attached at sandbox boot
+ * (`volumeMounts`) or hot-attached to a running sandbox via
+ * `POST /sandboxes/{id}/volumes`.
  */
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod'
 

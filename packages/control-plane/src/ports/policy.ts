@@ -178,6 +178,10 @@ export interface ResourcePolicyHooks {
   assertCanUseAi?(subjectId: string): Promise<void>
   /** Hard max VM lifetime (seconds) for the subject's effective policy, or null if unlimited. */
   hardMaxLifetimeSecondsFor?(subjectId: string): Promise<number | null>
+  /** Default/ceiling inactivity auto-pause threshold (seconds) enforced by policy (e.g. aggressive Free Trial idle cleanup). */
+  defaultIdleTimeoutSecondsFor?(subjectId: string): Promise<number | undefined>
+  /** Default/ceiling paused-sandbox reclaim TTL (seconds) enforced by policy (e.g. aggressive Free Trial paused cleanup). */
+  defaultPausedTtlSecondsFor?(subjectId: string): Promise<number | undefined>
   /**
    * Decides whether a hosted release whose runtime vanished may enqueue an
    * automatic recovery deployment. Disallows recovery after hard lifetime
@@ -252,6 +256,8 @@ export const noopResourcePolicyHooks: ResourcePolicyHooks = {
   assertCanCreateSnapshot: async () => {},
   assertCanUseAi: async () => {},
   hardMaxLifetimeSecondsFor: async () => null,
+  defaultIdleTimeoutSecondsFor: async () => undefined,
+  defaultPausedTtlSecondsFor: async () => undefined,
   canRecoverHostedRelease: async () => ({ allowed: true }),
   startClassFor: async () => 'paid',
   hostingEdgeTierFor: async () => 'paid',

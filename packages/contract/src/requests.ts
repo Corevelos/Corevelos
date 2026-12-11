@@ -36,6 +36,21 @@ import {
  * `.strict()` / `.default()` / `.describe()` detail it depends on. The canonical
  * body types are re-exported from `index.ts`.
  */
+const ROOTFS_UNIT_MIB: Readonly<Record<string, bigint>> = {
+  Mi: 1n,
+  Gi: 1024n,
+  Ti: 1024n * 1024n,
+  Pi: 1024n * 1024n * 1024n,
+}
+const MAX_ROOTFS_MIB = 1024n * 1024n * 1024n // 1Pi
+
+function isValidRootfsSize(value: string): boolean {
+  const match = /^([1-9]\d*)(Mi|Gi|Ti|Pi)$/.exec(value)
+  if (!match) return false
+  const mib = BigInt(match[1]!) * ROOTFS_UNIT_MIB[match[2]!]!
+  return mib >= 512n && mib <= MAX_ROOTFS_MIB && mib % 512n === 0n
+}
+
 export function createRequestSchemas(limits: ContractLimits) {
   const sandboxLifetime = z.coerce.number().int().pipe(z.union([
     z.literal(-1),
@@ -57,12 +72,10 @@ export function createRequestSchemas(limits: ContractLimits) {
       /** Full ordered L7 rules are installed natively before guest execution. */
       network: SandboxNetworkPolicySchema.optional(),
       /**
-       * Volumes to attach, each at an absolute guest path.
+       * Volumes to attach at boot, each at an absolute guest path.
        *
-       * Unlike `network`, this cannot be applied after the fact: CubeAPI has no
-       * attach-volume endpoint, so mounts exist only from boot. A sandbox's set of
-       * volumes is fixed for its lifetime, and changing it means creating another
-       * sandbox.
+       * Additional persistent volumes can also be hot-attached to a running
+       * sandbox via `POST /sandboxes/{id}/volumes`.
        *
        * Every name must be a volume this caller owns. An unknown name fails the
        * create rather than booting a sandbox with a missing mount — the guest
@@ -86,6 +99,13 @@ export function createRequestSchemas(limits: ContractLimits) {
         .refine((v) => v % 128 === 0, 'memory must be a 128 MiB multiple (ACPI DIMM hotplug step)')
         .optional()
         .describe('Optional post-restore memory override in MiB (within template [memory, maxMemory], 128 MiB step).'),
+      rootfsSize: z
+        .string()
+        .min(3)
+        .max(24)
+        .refine(isValidRootfsSize, 'rootfsSize must be a Kubernetes quantity multiple of 512Mi up to 1Pi (e.g. "2560Mi", "4Gi", "20Gi")')
+        .optional()
+        .describe('Optional writable rootfs target size (scale-up only, 512Mi step, max 1Pi, e.g. "4Gi", "20Gi").'),
       backend: StorageBackendSchema.optional().describe('Inherit the template backend when omitted. jfs requires a configured JuiceFS COW backend.'),
       restartPolicy: RestartPolicySchema.optional(),
       restartBackoff: RestartBackoffSchema.optional(),
