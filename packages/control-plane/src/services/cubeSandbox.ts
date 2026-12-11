@@ -1637,7 +1637,12 @@ export class CubeSandboxService {
     }, subject)
 
     const hosted = hostedReleaseActor in user && hostedSandboxStart in user ? user[hostedSandboxStart] as HostedSandboxStart : undefined
-    const hardMaxLifetime = await this.billing.hardMaxLifetimeSecondsFor?.(subject)
+    const enforcePolicyLifecycle = !isBuilder && !(hostedReleaseActor in user)
+    const [hardMaxLifetime, policyIdleTimeout, policyPausedTtl] = await Promise.all([
+      this.billing.hardMaxLifetimeSecondsFor?.(subject),
+      enforcePolicyLifecycle && autoPause ? this.billing.defaultIdleTimeoutSecondsFor?.(subject) : undefined,
+      enforcePolicyLifecycle ? this.billing.defaultPausedTtlSecondsFor?.(subject) : undefined,
+    ])
     const effectiveStartClass: SandboxStartClass = startClass === 'paid'
       ? 'paid'
       : (await this.billing.startClassFor?.(subject)) ?? 'free'
@@ -1698,20 +1703,12 @@ export class CubeSandboxService {
     }
 
     const userMetadata = extractUserMetadata(body.metadata)
-    const enforcePolicyLifecycle = !isBuilder && !(hostedReleaseActor in user)
-    const policyIdleTimeout =
-      enforcePolicyLifecycle && autoPause
-        ? await this.billing.defaultIdleTimeoutSecondsFor?.(subject)
-        : undefined
     const effectiveIdleTimeoutSeconds =
       policyIdleTimeout !== undefined && policyIdleTimeout > 0
         ? body.idleTimeoutSeconds !== undefined
           ? Math.min(body.idleTimeoutSeconds, policyIdleTimeout)
           : policyIdleTimeout
         : body.idleTimeoutSeconds
-    const policyPausedTtl = enforcePolicyLifecycle
-      ? await this.billing.defaultPausedTtlSecondsFor?.(subject)
-      : undefined
     const effectivePausedTtlSeconds =
       policyPausedTtl !== undefined && policyPausedTtl > 0
         ? body.pausedTtlSeconds !== undefined && body.pausedTtlSeconds > 0
