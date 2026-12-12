@@ -1,5 +1,5 @@
 import { lazy, memo, Suspense, useEffect, useRef, useState } from 'react'
-import { FolderOpen, History, MoreHorizontal, Pencil, Plus, Square } from 'lucide-react'
+import { ExternalLink, FolderOpen, History, MoreHorizontal, Pencil, Plus, Square, Terminal } from 'lucide-react'
 import type { VelosConversation } from '@corevelos/contract'
 import { toast } from 'sonner'
 import { Button } from '../../components/ui/button'
@@ -8,12 +8,14 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Tooltip } from '../../components/ui/tooltip'
 import { Input } from '../../components/ui/input'
 import { cn } from '../../lib/utils'
+import { ConsoleLink } from '../../runtime/console-link'
 import { useCreateConversation, useStopConversation, useUpdateConversation, useVelosConversation } from './api'
 import { useVelosStore } from './store'
 import { newConversationDefaults } from './workspace-model'
 
 const FileBrowser = lazy(() => import('./file-browser'))
 const ConversationHistory = lazy(() => import('./conversation-history'))
+const TerminalPanel = lazy(() => import('../sandboxes/terminal-panel').then(module => ({ default: module.TerminalPanel })))
 
 const WorkspaceFiles = memo(function WorkspaceFiles({ conversation }: { conversation: VelosConversation }) {
   const [open, setOpen] = useState(false)
@@ -23,6 +25,18 @@ const WorkspaceFiles = memo(function WorkspaceFiles({ conversation }: { conversa
       <DialogHeader><DialogTitle>Workspace files</DialogTitle><DialogDescription>Browse files in this agent’s workspace. Previews are read-only.</DialogDescription></DialogHeader>
       {open ? conversation.state === 'active' && conversation.sandboxId ? <Suspense fallback={<p role="status" className="p-4 text-sm text-text-muted">Opening files…</p>}><FileBrowser key={conversation.sandboxId} conversationId={conversation.id} sandboxId={conversation.sandboxId} /></Suspense>
         : <p className="p-4 text-sm text-text-muted">Files are available while the agent is running. Send a message to start or resume it.</p> : null}
+    </DialogContent>
+  </Dialog>
+})
+
+const WorkspaceTerminal = memo(function WorkspaceTerminal({ conversation }: { conversation: VelosConversation }) {
+  const [open, setOpen] = useState(false)
+  return <Dialog open={open} onOpenChange={setOpen}>
+    <Tooltip content="Workspace terminal"><DialogTrigger asChild><Button variant="ghost" size="icon-sm" aria-label="Workspace terminal"><Terminal aria-hidden /></Button></DialogTrigger></Tooltip>
+    <DialogContent className="h-[80dvh] max-h-[80dvh] w-[calc(100%_-_1rem)] max-w-5xl gap-3 overflow-hidden sm:w-[calc(100%_-_3rem)]">
+      <DialogHeader><DialogTitle>Workspace terminal</DialogTitle><DialogDescription>Interactive shell inside this agent’s running machine.</DialogDescription></DialogHeader>
+      {open ? conversation.state === 'active' && conversation.sandboxId ? <div className="min-h-0 flex-1 overflow-hidden rounded-md border border-border-subtle"><Suspense fallback={<p role="status" className="p-4 text-sm text-text-muted">Opening terminal…</p>}><TerminalPanel key={conversation.sandboxId} sandboxId={conversation.sandboxId} paused={false} /></Suspense></div>
+        : <p className="p-4 text-sm text-text-muted">Terminal is available while the agent is running. Send a message to start or resume it.</p> : null}
     </DialogContent>
   </Dialog>
 })
@@ -38,7 +52,11 @@ function SandboxActions({ conversation }: { conversation: VelosConversation }) {
   return <>
     <DropdownMenu>
       <Tooltip content="Conversation actions"><DropdownMenuTrigger asChild><Button ref={triggerRef} variant="ghost" size="icon-sm" aria-label="Conversation actions"><MoreHorizontal aria-hidden /></Button></DropdownMenuTrigger></Tooltip>
-      <DropdownMenuContent onCloseAutoFocus={event => { if (confirm || rename !== null) event.preventDefault() }}><DropdownMenuItem onSelect={() => { setError(null); setRename(conversation.title) }}><Pencil aria-hidden />Rename conversation</DropdownMenuItem><DropdownMenuItem disabled={!['active', 'starting', 'paused'].includes(conversation.state)} onSelect={() => { setError(null); setConfirm(true) }}><Square aria-hidden />Stop machine</DropdownMenuItem></DropdownMenuContent>
+      <DropdownMenuContent onCloseAutoFocus={event => { if (confirm || rename !== null) event.preventDefault() }}>
+        <DropdownMenuItem onSelect={() => { setError(null); setRename(conversation.title) }}><Pencil aria-hidden />Rename conversation</DropdownMenuItem>
+        {conversation.sandboxId ? <DropdownMenuItem asChild><ConsoleLink to="/machines/$sandboxId" params={{ sandboxId: conversation.sandboxId }}><ExternalLink aria-hidden />Open machine</ConsoleLink></DropdownMenuItem> : null}
+        <DropdownMenuItem disabled={!['active', 'starting', 'paused'].includes(conversation.state)} onSelect={() => { setError(null); setConfirm(true) }}><Square aria-hidden />Stop machine</DropdownMenuItem>
+      </DropdownMenuContent>
     </DropdownMenu>
     <Dialog open={confirm} onOpenChange={open => { if (!stop.isPending) setConfirm(open) }}>
       <DialogContent className="w-[calc(100%_-_2rem)] max-w-md" showClose={!stop.isPending} onOpenAutoFocus={event => { event.preventDefault(); cancelRef.current?.focus() }} onCloseAutoFocus={event => { event.preventDefault(); triggerRef.current?.focus() }}>
@@ -93,6 +111,7 @@ export const WorkspaceHeader = memo(function WorkspaceHeader({ conversationId, o
     </div>
     <nav aria-label="Agent workspace" className="flex shrink-0 items-center gap-0.5 sm:gap-1">
       {conversation ? <WorkspaceFiles conversation={conversation} /> : null}
+      {conversation ? <WorkspaceTerminal conversation={conversation} /> : null}
       <Dialog open={historyOpen} onOpenChange={setHistoryOpen}>
         <Tooltip content="Conversation history"><DialogTrigger asChild><Button variant="ghost" size="icon-sm" aria-label="Conversation history"><History aria-hidden /></Button></DialogTrigger></Tooltip>
         <DialogContent className="h-[min(80dvh,40rem)] w-[calc(100%_-_2rem)] max-w-xl gap-4 overflow-hidden rounded-xl">

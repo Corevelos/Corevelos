@@ -57,11 +57,18 @@ interface PartContext { conversationId?: string; messageId?: string }
 const renderCompleteMarkdown = (text: string) => <Markdown text={text} />
 const renderCompleteOutput = (text: string) => <CodeBlock wrap>{text.length <= PRETTY_LIMIT ? formatOutput(text) : text}</CodeBlock>
 
+function contentRevision(total: number, snippet: string | undefined): string {
+  const text = snippet ?? ''
+  if (text.length <= 128) return `${total}:${text.length}:${text}`
+  return `${total}:${text.length}:${text.slice(0, 64)}:${text.slice(-64)}`
+}
+
 function CompletePart({ context, part, field, streaming, preview }: { context: PartContext; part: VelosPart; field: 'text' | 'output'; streaming: boolean; preview: ReactNode }): ReactNode {
   const total = (field === 'text' ? part.preview?.textChars : part.preview?.outputChars) ?? 0
-  const size = field === 'text' ? part.text?.length ?? 0 : part.state?.output?.length ?? 0
+  const snippet = field === 'text' ? part.text : part.state?.output
+  const size = snippet?.length ?? 0
   if (total <= size || !context.conversationId || !context.messageId) return preview
-  return <CompleteContent address={{ conversationId: context.conversationId, messageId: context.messageId, partId: part.id, partOffset: part.sourceIndex ?? 0, field }} revision={JSON.stringify([total, field === 'text' ? part.text : part.state?.output])} streaming={streaming} preview={preview} render={field === 'text' ? renderCompleteMarkdown : renderCompleteOutput} />
+  return <CompleteContent address={{ conversationId: context.conversationId, messageId: context.messageId, partId: part.id, partOffset: part.sourceIndex ?? 0, field }} revision={contentRevision(total, snippet)} streaming={streaming} preview={preview} render={field === 'text' ? renderCompleteMarkdown : renderCompleteOutput} />
 }
 
 function ToolPart({ part, context, interrupted = false }: { part: VelosPart; context: PartContext; interrupted?: boolean }): ReactNode {

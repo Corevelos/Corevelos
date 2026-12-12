@@ -8,7 +8,7 @@ import { CONTENT_OVERSCAN, CONTENT_RANGE_PAGES, INLINE_ANSWER_CHARS, INLINE_OUTP
 
 export interface ContentAddress { conversationId: string; messageId: string; partId?: string; partOffset: number; field: 'text' | 'output' }
 type Render = (text: string) => ReactNode
-const key = (address: ContentAddress) => ['velos-content', address.conversationId, address.messageId, address.partId ?? address.partOffset, address.field]
+const key = (address: ContentAddress) => ['velos', 'content', address.conversationId, address.messageId, address.partId ?? address.partOffset, address.field]
 const reads = createContentReadPool()
 const load = (address: ContentAddress, offset: number, signal: AbortSignal) => reads.run(signal, () => api.getVelosContent(address.conversationId, address.messageId, { partOffset: address.partOffset, partId: address.partId, field: address.field, offset }, signal))
 const budgets = new WeakMap<QueryClient, ReturnType<typeof createContentBudget>>()
@@ -78,7 +78,7 @@ function ContentRange({ address, revision, first, position, start, scroll, rebas
 function ScrollingContent({ address, revision, first, position }: { address: ContentAddress; revision: string; first: ContentPage; position: RefObject<ReaderPosition> }) {
   const scroll = useRef<HTMLDivElement>(null)
   const [start, rebase] = useState(() => contentRange(first.totalChars, position.current.page).start)
-  return <div ref={scroll} tabIndex={0} role="region" aria-label={address.field === 'output' ? 'Complete tool output' : 'Complete response'} className="h-[28rem] max-h-[70vh] overflow-auto rounded-md bg-surface-sunken ring-1 ring-border-subtle ring-inset [overflow-anchor:none]">
+  return <div ref={scroll} data-velos-scrollport tabIndex={0} role="region" aria-label={address.field === 'output' ? 'Complete tool output' : 'Complete response'} className="h-[28rem] max-h-[70vh] overflow-auto overscroll-contain rounded-md bg-surface-sunken ring-1 ring-border-subtle ring-inset [overflow-anchor:none]">
     <ContentRange key={start} address={address} revision={revision} first={first} position={position} start={start} scroll={scroll} rebase={rebase} />
   </div>
 }

@@ -22,6 +22,7 @@ import {
   CredentialIdParamsSchema,
   DeleteVelosCredentialResponseSchema,
   ErrorResponseSchema,
+  ListConversationsQuerySchema,
   ListConversationsResponseSchema,
   ListVelosCredentialsResponseSchema,
   ListVelosMessagesResponseSchema,
@@ -199,12 +200,12 @@ const velosRoutes: FastifyPluginAsyncZod<VelosRoutesOptions> = async (fastify, o
         tags: TAGS,
         security: SECURITY,
         summary: 'List the caller’s conversations',
+        querystring: ListConversationsQuerySchema,
         response: { 200: ListConversationsResponseSchema, ...ERRORS },
       },
     },
     async (request) => {
-      const conversations = await fastify.velos.listConversations(requireHuman(request))
-      return { conversations }
+      return fastify.velos.listConversationsPage(requireHuman(request), request.query)
     },
   )
 

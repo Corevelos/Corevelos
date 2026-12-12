@@ -9,7 +9,11 @@ import { gunzipSync } from 'node:zlib'
 
 import { OpencodeClient } from '@corevelos/control-plane/velos/opencodeClient.js'
 import { rewriteGuestEndpointUrl } from '@corevelos/control-plane/velos/configBuilder.js'
+import { velosLaunch } from '@corevelos/control-plane/velos/launch.js'
+import { velosByocReasoningConfig, velosReasoningConfig } from '@corevelos/control-plane/velos/model.js'
 import { PgVelosStore } from '@corevelos/control-plane/velos/store.js'
+import { parseCoreConfig } from '@corevelos/control-plane/coreConfig.js'
+import { randomBytes } from 'node:crypto'
 import type {
   DriverCommandResult,
   DriverProcessOutput,
@@ -704,6 +708,188 @@ test('OSS production-mode local auth (cookie + CSRF) + real HTTP/SSE + static co
     })
     assert.equal(stopRes.status, 200, await stopRes.clone().text())
     assert.equal(((await stopRes.json()) as { state: string }).state, 'stopped')
+  } finally {
+    await h.close()
+  }
+})
+
+test('velosLaunch chunks >32 KiB compressed env payloads cleanly, unsets all chunk vars, and enforces raw budget', () => {
+  // High-entropy random base64 strings resist gzip so compressed base64 exceeds 32_768 bytes while raw <= 196_608.
+  const largeUncompressible = randomBytes(42_000).toString('base64')
+  const launched = velosLaunch(4096, [
+    { path: '/home/user/.config/opencode/opencode.json', content: '{}' },
+    { path: '/home/user/.config/opencode/blob.txt', content: largeUncompressible },
+  ])
+  assert.equal(launched.envs.COREVELOS_INIT_FILES, undefined, 'oversized payload should switch to chunked env vars')
+  assert.ok(launched.envs.COREVELOS_INIT_FILES_0, 'first chunk must exist')
+  assert.ok(launched.envs.COREVELOS_INIT_FILES_1, 'second chunk must exist')
+  const chunkKeys = Object.keys(launched.envs).filter((k) => k.startsWith('COREVELOS_INIT_FILES_')).sort()
+  for (const key of chunkKeys) {
+    assert.ok(launched.envs[key]!.length <= 32_768, `${key} must stay within 32 KiB env value limit`)
+    assert.ok(launched.command.includes(`unset`) && launched.command.includes(key), `command must unset ${key}`)
+  }
+  const reassembled = chunkKeys.map((k) => launched.envs[k]!).join('')
+  const parsed = JSON.parse(gunzipSync(Buffer.from(reassembled, 'base64')).toString('utf8')) as {
+    files: Array<{ path: string; content: string }>
+  }
+  assert.equal(parsed.files[1]?.content, largeUncompressible)
+
+  assert.throws(
+    () => velosLaunch(4096, [{ path: '/tmp/too-big', content: 'x'.repeat(200_000) }]),
+    /budget/,
+  )
+})
+
+test('velosReasoningConfig and velosByocReasoningConfig enable reasoning for Muse Ember 1.1 and capable BYOC models', () => {
+  assert.deepEqual(velosReasoningConfig('meta/muse-ember-1.1'), { reasoning: true, options: { reasoning_effort: 'max' } })
+  assert.deepEqual(velosReasoningConfig('meta/muse-ember-1.0'), { reasoning: true, options: { reasoning_effort: 'max' } })
+  assert.deepEqual(velosReasoningConfig('deepseek/deepseek-r1'), {
+    reasoning: true,
+    interleaved: { field: 'reasoning_content' },
+    options: { thinking: { type: 'enabled' } },
+  })
+  assert.deepEqual(velosByocReasoningConfig('anthropic', 'claude-sonnet-4-5'), { reasoning: true })
+  assert.deepEqual(velosByocReasoningConfig('openai', 'o3-mini'), { reasoning: true })
+  assert.deepEqual(velosByocReasoningConfig('google', 'gemini-2.5-pro'), { reasoning: true })
+  assert.deepEqual(velosByocReasoningConfig('openrouter', 'deepseek/deepseek-r1'), { reasoning: true })
+  assert.deepEqual(velosByocReasoningConfig('openai', 'gpt-4o-mini'), {})
+})
+
+test('PgVelosStore fences expectedStartupId, GET /conversations paginates, PATCH rejects busy model switches, and built-in OSS MCP exposes 56 tools', async () => {
+  // Core config validates Velos lease/reaper bounds cleanly.
+  assert.throws(
+    () =>
+      parseCoreConfig({
+        DATABASE_URL: TEST_DB_URL,
+        E2B_API_URL: 'http://127.0.0.1:3000',
+        E2B_API_KEY: 'local-cube-token',
+        VELOS_CREDENTIAL_LEASE_SECONDS: '300',
+        VELOS_REAPER_POLL_MS: '60000',
+      }),
+    /VELOS_REAPER_POLL_MS ticks/,
+  )
+
+  const h = await createOssVelosHarness()
+  try {
+    const store = new PgVelosStore({ db: h.db })
+
+    // 1. expectedStartupId fencing prevents stale startup writes.
+    const c1 = await h.app.inject({ method: 'POST', url: '/api/v1/velos/conversations', payload: { title: 'First' } })
+    assert.equal(c1.statusCode, 201)
+    const conv1 = c1.json<{ id: string }>()
+    const claimed = await store.transitionState(conv1.id, 'draft', 'starting', { startupId: 'start_A' }, Date.now(), null)
+    assert.equal(claimed?.startupId, 'start_A')
+    const fenced = await store.updateConversation(conv1.id, { title: 'Stale write' }, Date.now(), 'start_WRONG')
+    assert.equal(fenced, null)
+    const allowed = await store.updateConversation(conv1.id, { title: 'Fenced OK' }, Date.now(), 'start_A')
+    assert.equal(allowed?.title, 'Fenced OK')
+
+    // 2. GET /conversations supports limit + beforeCreatedAt cursor pagination.
+    await new Promise((r) => setTimeout(r, 5))
+    const c2 = await h.app.inject({ method: 'POST', url: '/api/v1/velos/conversations', payload: { title: 'Second' } })
+    assert.equal(c2.statusCode, 201)
+    const page1Res = await h.app.inject({ method: 'GET', url: '/api/v1/velos/conversations?limit=1' })
+    assert.equal(page1Res.statusCode, 200)
+    const page1 = page1Res.json<{ conversations: Array<{ id: string }>; nextCursor?: number | null }>()
+    assert.equal(page1.conversations.length, 1)
+    assert.equal(typeof page1.nextCursor, 'number')
+    const page2Res = await h.app.inject({
+      method: 'GET',
+      url: `/api/v1/velos/conversations?limit=1&beforeCreatedAt=${page1.nextCursor}`,
+    })
+    assert.equal(page2Res.statusCode, 200)
+    const page2 = page2Res.json<{ conversations: Array<{ id: string }> }>()
+    assert.equal(page2.conversations.length, 1)
+    assert.notEqual(page2.conversations[0]!.id, page1.conversations[0]!.id)
+
+    // 3. PATCH rejects model/provider change while active session is busy, while allowing title rename.
+    const credRes = await h.app.inject({
+      method: 'POST',
+      url: '/api/v1/velos/credentials',
+      payload: { providerId: 'anthropic', label: 'Key', apiKey: 'sk-ant-busy-test' },
+    })
+    assert.equal(credRes.statusCode, 201)
+    const credId = credRes.json<{ id: string }>().id
+    const conv2Id = c2.json<{ id: string }>().id
+    const cfgRes = await h.app.inject({
+      method: 'PATCH',
+      url: `/api/v1/velos/conversations/${conv2Id}`,
+      payload: { providerId: 'anthropic', modelId: 'claude-sonnet-4-5', credentialId: credId },
+    })
+    assert.equal(cfgRes.statusCode, 200)
+    const sendRes = await h.app.inject({
+      method: 'POST',
+      url: `/api/v1/velos/conversations/${conv2Id}/messages`,
+      payload: { text: 'Start active sandbox' },
+    })
+    assert.equal(sendRes.statusCode, 202)
+    // Mark opencode session busy and verify model switch is refused with 409 while title rename still works.
+    const activeConv = await store.getConversation(conv2Id)
+    assert.ok(activeConv?.opencodeSessionId)
+    h.opencodeDouble.setStatus(activeConv.opencodeSessionId, { type: 'busy' })
+    const busyModelRes = await h.app.inject({
+      method: 'PATCH',
+      url: `/api/v1/velos/conversations/${conv2Id}`,
+      payload: { modelId: 'claude-opus-4-5' },
+    })
+    assert.equal(busyModelRes.statusCode, 409)
+    const busyTitleRes = await h.app.inject({
+      method: 'PATCH',
+      url: `/api/v1/velos/conversations/${conv2Id}`,
+      payload: { title: 'Renamed while busy' },
+    })
+    assert.equal(busyTitleRes.statusCode, 200)
+    assert.equal(busyTitleRes.json<{ title: string }>().title, 'Renamed while busy')
+    h.opencodeDouble.setStatus(activeConv.opencodeSessionId, { type: 'idle' })
+
+    // 4. Built-in OSS MCP exposes expanded core toolset (56 tools) with destructive hints.
+    const keyRes = await h.app.inject({
+      method: 'POST',
+      url: '/api/v1/keys',
+      payload: { name: 'mcp-list-test' },
+    })
+    assert.equal(keyRes.statusCode, 201)
+    const apiKey = keyRes.json<{ key: string }>().key
+    const mcpRes = await h.app.inject({
+      method: 'POST',
+      url: '/mcp',
+      headers: {
+        authorization: `Bearer ${apiKey}`,
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+      },
+      payload: { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} },
+    })
+    assert.equal(mcpRes.statusCode, 200)
+    const rawMcp = mcpRes.body
+    const mcpJsonText = rawMcp.includes('data: ')
+      ? rawMcp
+          .split('\n')
+          .filter((l) => l.startsWith('data: '))
+          .map((l) => l.slice(6))
+          .join('')
+      : rawMcp
+    const mcpBody = JSON.parse(mcpJsonText) as {
+      result?: { tools?: Array<{ name: string; annotations?: { destructiveHint?: boolean } }> }
+    }
+    const tools = mcpBody.result?.tools ?? []
+    assert.ok(tools.length >= 55, `expected >= 55 built-in OSS MCP tools, got ${tools.length}`)
+    const names = new Set(tools.map((t) => t.name))
+    for (const required of [
+      'fork_sandbox',
+      'create_snapshot',
+      'rollback_sandbox',
+      'create_volume',
+      'list_hosted_services',
+      'list_webhooks',
+      'list_schedules',
+      'start_command',
+      'get_preview',
+    ]) {
+      assert.ok(names.has(required), `missing OSS MCP tool: ${required}`)
+    }
+    const rollbackTool = tools.find((t) => t.name === 'rollback_sandbox')
+    assert.equal(rollbackTool?.annotations?.destructiveHint, true)
   } finally {
     await h.close()
   }

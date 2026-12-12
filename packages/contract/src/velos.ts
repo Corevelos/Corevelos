@@ -103,7 +103,7 @@ export const VelosConversationSchema = z.object({
 export type VelosConversation = z.infer<typeof VelosConversationSchema>
 
 /** Default for new Velos conversations; deployments may override it server-side. */
-export const DEFAULT_VELOS_MODEL_ID = 'muse-ember-1.0'
+export const DEFAULT_VELOS_MODEL_ID = 'muse-ember-1.1'
 
 export const CreateConversationBodySchema = z
   .object({
@@ -128,8 +128,17 @@ export const UpdateConversationBodySchema = z
   .strict()
 export type UpdateConversationBody = z.infer<typeof UpdateConversationBodySchema>
 
+export const ListConversationsQuerySchema = z
+  .object({
+    limit: z.coerce.number().int().min(1).max(200).optional(),
+    beforeCreatedAt: z.coerce.number().int().positive().optional(),
+  })
+  .strict()
+export type ListConversationsQuery = z.infer<typeof ListConversationsQuerySchema>
+
 export const ListConversationsResponseSchema = z.object({
   conversations: z.array(VelosConversationSchema),
+  nextCursor: z.number().int().positive().nullable().optional(),
 })
 export type ListConversationsResponse = z.infer<typeof ListConversationsResponseSchema>
 

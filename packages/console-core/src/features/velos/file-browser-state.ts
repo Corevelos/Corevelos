@@ -5,7 +5,7 @@ import { api } from '../../lib/api/core-endpoints'
 export const FILE_BROWSER_MAX_FOLDERS = 12
 export const FILE_BROWSER_MAX_DEPTH = 16
 export const fileBrowserReads = createContentReadPool(2, 16)
-export const fileBrowserKey = (conversationId: string, sandboxId: string) => ['velos-workspace', conversationId, sandboxId] as const
+export const fileBrowserKey = (conversationId: string, sandboxId: string) => ['velos', 'workspace', conversationId, sandboxId] as const
 
 export const workspaceDirectoryQuery = (conversationId: string, sandboxId: string, path: string, offset: number) => queryOptions({
   queryKey: [...fileBrowserKey(conversationId, sandboxId), 'directory', path, offset],

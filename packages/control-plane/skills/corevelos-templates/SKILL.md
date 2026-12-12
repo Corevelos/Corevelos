@@ -1,80 +1,35 @@
 ---
 name: corevelos-templates
-description: Build, customize or repair reusable Corevelos sandbox templates and images for any workload. Use when the user wants a saved environment they can launch again, even without saying template. Running an app or checkpointing a live session uses corevelos-runtime or corevelos-state.
+description: Engineer, build, capture (`create_template_from_sandbox`), import (`create_template` OCI), rebuild, verify, and alias (`set_template_alias`) reusable Corevelos sandbox templates. Use whenever the user wants a saved, launchable environment — even if they do not say "template". Do not use for running apps in an existing sandbox (`corevelos-runtime`) or taking live session checkpoints/forks (`corevelos-state`).
 ---
 
-# Engineer the requested environment
+# Engineering Reusable Sandbox Templates
 
-## Plan the environment
+Load this skill **before** allocating any build VM. Treat every template request as an engineering task derived from the user's workload, never a fixed recipe lookup.
 
-Treat the request as an engineering problem, not a lookup in a recipe catalog.
-Derive the environment from the user's intended workload. No language, framework,
-package manager, service or dependency is a default merely because it appeared
-in a previous task. An unfamiliar stack needs research and a small capability
-probe; the absence of an existing recipe is not a reason to stop.
+## Load Deep References on Demand (1-Hop)
+- **Planning, research, sizing & acceptance contracts:** Read [references/design.md](references/design.md).
+- **Native/ABI deps, background daemons, lifecycle & provenance:** Read [references/advanced.md](references/advanced.md).
+- **Installs exceeding the 5-minute tool timeout (`300000 ms`):** Read [references/execution.md](references/execution.md) and stage [scripts/run-step.sh](scripts/run-step.sh) inside the build VM.
 
-A brief workload request delegates routine design choices to you. Infer a useful
-minimal environment, state material assumptions, and proceed; the user need not
-know the platform's build mechanics or supply a detailed installation prompt.
+## End-to-End Build Workflow
 
-Load `corevelos_get_template_build_guide` for the deployment's actual build paths
-and capture capabilities. Read [references/design.md](references/design.md) when
-selecting or revising the environment's dependency/build plan. Read
-[references/advanced.md](references/advanced.md) when substantial artifacts,
-state, native interfaces or lifecycle integration are involved. These references
-are engineering methods, not supported-stack lists; load only what applies.
-
-Establish what must be preinstalled, what runs at startup, what users supply later,
-and what a fresh sandbox must demonstrably do. Research official documentation,
-release metadata, dependency manifests and source for the chosen versions. Resolve
-uncertainties with focused probes before committing to expensive installation.
-Record the evidence that supports consequential choices before treating them as
-established. A remembered package name or a successful resolver is not a
-compatibility check. Resolve dependencies once and retain exact reproducible inputs.
-Turn the resulting design into a reproducible build, not just a proposed recipe.
-Installing missing tools in a verification VM does not repair the saved template.
-
-Choose resources, artifacts, phase deadlines and verification from this request's
-dependency graph and measured conditions. Include transient download/extraction/
-compilation needs, not just final installed size. Reuse verified work when its
-inputs match. Adapt the plan when new evidence changes a decision; preserve the
-user's requested outcome instead of silently reducing it to an easier template.
-
-## Build and preserve progress
-
-For native capture, use a separate clean build VM with
-`metadata: {"corevelos.templateBuild":"true"}`, `exposure: "restricted"`,
-`autoPause: false` and a finite lifetime. Never capture your own agent VM, which
-contains credentials and user history. Host operator credentials and builder
-files are not available inside your guest; use the supported MCP capture path.
-A compatible prepared OCI image is another build path when appropriate.
-
-Keep a reproducible install/verify recipe and a non-secret checkpoint under
-`/workspace/template-build/<task>/`, recording decisions and sources, versions,
-source VM, template/build IDs, process IDs, phase budgets, results and cleanup.
-Save IDs after each admitted mutation. Continue actual build work within the
-plan; a checkpoint or recipe alone is not a completed template. Do not Git commit
-or push without the human's explicit authorization for that separate action.
-
-For installs exceeding a tool deadline, read
-[references/execution.md](references/execution.md) and the bundled
-[scripts/run-step.sh](scripts/run-step.sh) before staging that runner in the
-build VM. Inspect existing work after a transport timeout before restarting it.
-Keep progress and resource consumption observable; do not launch duplicate
-installs or builds.
-
-## Verify the saved artifact
-
-Verify the requested behavior through commands, APIs and protocol clients. Never
-perform browser testing. Derive positive and failure checks from the environment's
-contract rather than copying checks for another stack. Keep external credentials
-out of the template and provider-dependent checks separate from image acceptance.
-
-Complete the build only after installed capabilities pass in a fresh VM by
-immutable template ID. If delivering an alias, assign it after that verification
-and check a second fresh boot through the alias. Require real exit codes and
-expected outputs; READY alone does not prove the user's workload works. Reclaim
-temporary VMs/processes while preserving requested deliverables and evidence.
-Report the ID, alias when applicable, installed versions, measured resources and
-timings, acceptance results and any concrete unmet requirement. Do not silently
-substitute a snapshot or present a partial, failed or running build as complete.
+1. **Check capabilities first:** Call `corevelos_get_template_build_guide` to inspect `capabilities.sandboxCapture` and `capabilities.ociImport` before allocating VMs. Never try to work around a disabled build path or ask for host/operator credentials.
+2. **Reuse or design:** Check `list_templates` / `get_template` first — reuse an existing `READY` template if verified commands prove it already fits. Otherwise, infer a minimal, complete environment (stating material assumptions), research official docs/manifests, and resolve version or compatibility unknowns with small probes.
+3. **Maintain a workspace checkpoint:** Store a reproducible install/verify script and non-secret checkpoint under `/workspace/template-build/<task>/` (decisions, versions, source VM ID, template/build IDs, PIDs, phase budgets, results, cleanup). Save every returned ID immediately after mutation.
+4. **Provision a clean dedicated build VM (capture path):**
+   - Call `create_sandbox` with `metadata: { "corevelos.templateBuild": "true" }`, `exposure: "restricted"`, `autoPause: false`, no `volumeMounts`, and a finite `timeoutSeconds`.
+   - **Never capture your own agent VM** — capture preserves both disk and memory, which would leak your credentials and conversation history.
+   - Or, when `capabilities.ociImport` is `true` and a verified guest-agent-compatible OCI image exists, call `create_template` directly.
+5. **Install, verify in source, and scrub:**
+   - Install pinned/locked dependencies once (use [scripts/run-step.sh](scripts/run-step.sh) for steps >5 min; inspect existing jobs after transport timeouts before retrying).
+   - Prove the requested capabilities inside the build VM with real inputs/exit codes via commands or APIs (never browser testing).
+   - Stop test services and unfinished installers; delete test data, temp job logs, caches, and any auth/tokens; run `sync` so disk and memory are clean.
+6. **Capture, rebuild & poll:**
+   - Call `create_template_from_sandbox` with `prepared: true` and a fresh `idempotencyKey` (one active native capture per workspace; keep source VM alive until build reaches `ready`). For an existing materialized OCI template, `rebuild_template(templateId)` replays only its stored spec (no new tools or compute changes; returns `404` if a failed pull left no template).
+   - Poll `get_template_build_status(templateId, buildId)` after ~10s, then every 20–30s (`ready` → verify; `failed` → read `get_template_build_logs`; `unknown` → inspect). Do not resubmit with a new `idempotencyKey` after an ambiguous capture timeout.
+7. **Verify immutable artifact, then alias:**
+   - Kill the source VM once `ready`, then boot a **fresh restricted VM by immutable `templateId`**. Never install missing tools in the verifier VM — fixing the verifier proves the session, not the template.
+   - Re-run positive and relevant negative acceptance checks requiring `exitCode: 0` and expected output (`READY` or `--version` alone is insufficient).
+   - Only after immutable checks pass, assign an unused workspace alias with `set_template_alias(templateId, alias)` (`name` is only a label; preserve existing aliases unless replacement was requested), kill the first verifier, and confirm a second fresh boot through the alias.
+8. **Clean up & report:** Kill temporary VMs and remove discarded failed candidates with `delete_template(templateId)` (refused while any sandbox or fork still references it) while keeping the accepted template, alias, and checkpoint evidence. Never commit or push Git changes without explicit authorization. Report immutable `templateId`, alias (if set), installed versions, measured build/boot timings, acceptance results, and any concrete unmet requirement — never substitute a snapshot or claim a partial/running build is complete.

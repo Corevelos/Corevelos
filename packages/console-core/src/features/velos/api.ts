@@ -126,6 +126,9 @@ export function useDeleteConversation() {
       qc.removeQueries({ queryKey: queryKeys.velos.conversation(id) })
       qc.removeQueries({ queryKey: queryKeys.velos.messages(id) })
       qc.removeQueries({ queryKey: queryKeys.velos.workStatus(id) })
+      qc.removeQueries({ queryKey: ['velos', 'parts', id] })
+      qc.removeQueries({ queryKey: ['velos', 'content', id] })
+      qc.removeQueries({ queryKey: ['velos', 'workspace', id] })
       void qc.invalidateQueries({ queryKey: queryKeys.velos.conversationsAll })
     },
   })

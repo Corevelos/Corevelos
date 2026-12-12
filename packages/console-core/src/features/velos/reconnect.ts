@@ -18,6 +18,7 @@ export async function consumeVelosStream(options: {
   refresh: () => void
   failed: (message: string) => void
   delay?: (ms: number, signal: AbortSignal) => Promise<void>
+  readTimeoutMs?: number
 }): Promise<void> {
   let failures = 0
   while (!options.signal.aborted) {
@@ -30,7 +31,7 @@ export async function consumeVelosStream(options: {
       if (options.signal.aborted) return
       options.reconnecting(false)
       options.refresh()
-      for await (const frame of parseSseFrames(response, 128 * 1024)) {
+      for await (const frame of parseSseFrames(response, 128 * 1024, options.readTimeoutMs ?? 65_000)) {
         if (options.signal.aborted) return
         if (frame.event === 'error') throw new Error('agent stream ended')
         let event: { type?: string; properties?: Record<string, unknown> }
@@ -49,6 +50,8 @@ export async function consumeVelosStream(options: {
     if (options.signal.aborted) return
     options.reconnecting(true)
     options.refresh()
-    await (options.delay ?? abortableDelay)(Math.min(10_000, 1000 * 2 ** Math.min(failures++, 4)), options.signal)
+    const baseDelay = Math.min(10_000, 1000 * 2 ** Math.min(failures++, 4))
+    const waitMs = options.delay ? baseDelay : Math.round(baseDelay * (0.8 + Math.random() * 0.4))
+    await (options.delay ?? abortableDelay)(waitMs, options.signal)
   }
 }

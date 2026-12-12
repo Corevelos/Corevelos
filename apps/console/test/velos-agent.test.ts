@@ -10,8 +10,13 @@ import type { VelosConversation, VelosProviderInfo } from '@corevelos/contract'
 
 import { TooltipProvider } from '@corevelos/console-core/components/ui/tooltip'
 import { VelosByocCredentialsPanel } from '@corevelos/console-core/features/velos/byoc-credentials-panel'
-import { ModelPicker } from '@corevelos/console-core/features/velos/model-picker'
+import { ModelPicker, modelDisplayName } from '@corevelos/console-core/features/velos/model-picker'
 import { VelosChat, WelcomeState } from '@corevelos/console-core/features/velos/velos-chat'
+import { workStatusActivityDetail, workStatusAttention, workStatusView } from '@corevelos/console-core/features/velos/work-status-view'
+import { streamingMarkdownPlan, streamingMarkdownView } from '@corevelos/console-core/features/velos/markdown-blocks'
+import { reconcileTurn, useVelosStore } from '@corevelos/console-core/features/velos/store'
+import { createVelosEventBatch } from '@corevelos/console-core/features/velos/batch'
+import { parseSseFrames } from '@corevelos/console-core/lib/transport/sse-parser'
 import {
   agentConfiguration,
   agentConfigurationPatch,
@@ -70,7 +75,7 @@ const cloudProviders: VelosProviderInfo[] = [
   {
     providerId: 'corevelos',
     name: 'Corevelos',
-    models: [{ id: 'muse-ember-1.0', name: 'Muse Ember 1.0' }],
+    models: [{ id: 'muse-ember-1.1', name: 'Muse Ember 1.1' }],
   },
 ]
 
@@ -164,16 +169,16 @@ test('workspace-model supports both OSS BYOC multi-provider selections and Cloud
   // Stale Cloud 'corevelos' draft is unavailable in OSS BYOC
   const staleCloudDraft = makeConversation({
     providerId: 'corevelos',
-    modelId: 'muse-ember-1.0',
+    modelId: 'muse-ember-1.1',
     credentialId: undefined,
   })
   assert.equal(isVelosModelAvailable(staleCloudDraft, byocProviders), false)
-  assert.throws(() => agentConfigurationPatch({ providerId: 'corevelos', modelId: 'muse-ember-1.0' }, byocProviders))
+  assert.throws(() => agentConfigurationPatch({ providerId: 'corevelos', modelId: 'muse-ember-1.1' }, byocProviders))
 
   // Cloud selection emits NO credentialId (Cloud DB has no credential_id column)
   assert.equal(isVelosModelAvailable(staleCloudDraft, cloudProviders), true)
   const cloudPatch = agentConfigurationPatch(agentConfiguration(staleCloudDraft), cloudProviders)
-  assert.deepEqual(cloudPatch, { providerId: 'corevelos', modelId: 'muse-ember-1.0' })
+  assert.deepEqual(cloudPatch, { providerId: 'corevelos', modelId: 'muse-ember-1.1' })
   assert.equal('credentialId' in cloudPatch, false)
 })
 
@@ -274,4 +279,78 @@ test('VelosByocCredentialsPanel renders model ID input and neutral Velos error c
     )
     assert.ok(!src.toLowerCase().includes('billing account'), `${rel} must not hardcode Cloud billing copy`)
   }
+})
+
+test('Velos frontend improvements: Muse Ember 1.1 label, lazy terminal trigger, status cues, multi-tab preservation, batch non-text deltas, and SSE timeout', async () => {
+  // 1. ModelPicker fallback names Muse Ember 1.1 cleanly while catalog loads.
+  assert.equal(modelDisplayName('muse-ember-1.1', []), 'Muse Ember 1.1')
+  assert.equal(modelDisplayName('muse-ember-1.0', []), 'Muse Ember 1.0')
+
+  // 2. Header includes lazy Workspace terminal trigger without eagerly mounting xterm.
+  const client = new QueryClient()
+  try {
+    const conv = makeConversation({ state: 'active', sandboxId: 'sb_live' })
+    client.setQueryData(queryKeys.velos.conversation(conv.id), conv)
+    client.setQueryData(queryKeys.velos.providers, { providers: byocProviders })
+    client.setQueryData([...queryKeys.velos.messages(conv.id), null], { messages: [], turns: [], runtime: { status: 'idle' } })
+    const html = await renderInsideRouter(createElement(VelosChat, { conversationId: conv.id, onSelect: () => {} }), 'oss', client)
+    assert.ok(html.includes('aria-label="Workspace terminal"'))
+    assert.ok(!html.includes('xterm'))
+  } finally {
+    client.clear()
+  }
+
+  // 3. Work status helpers surface live tool/retry/reconnect detail and waiting_input/quiet attention.
+  const baseStatus = { observedAt: at, validForMs: 15_000, lastProgressAt: null, requestMessageId: 'u1' } as const
+  assert.equal(workStatusView({ ...baseStatus, state: 'waiting_input', reason: 'input' }, 1000, 1100), null)
+  assert.equal(
+    workStatusActivityDetail({ ...baseStatus, state: 'working', reason: 'tool', tool: 'bash' }, 1000, 1100),
+    'Running terminal command…',
+  )
+  assert.equal(
+    workStatusActivityDetail({ ...baseStatus, state: 'retrying', reason: 'retry', retry: { attempt: 2, nextAt: null } }, 1000, 1100),
+    'Retrying model request (attempt 2)…',
+  )
+  assert.equal(workStatusActivityDetail(undefined, 0, 1100, true), 'Reconnecting live stream…')
+  assert.deepEqual(
+    workStatusAttention({ ...baseStatus, state: 'waiting_input', reason: 'input', question: { id: 'q1', prompt: 'Deploy to staging?' } }, 1000, 1100),
+    { kind: 'waiting_input', text: 'Waiting for your reply: Deploy to staging?' },
+  )
+  assert.equal(workStatusAttention({ ...baseStatus, state: 'quiet', reason: 'no_progress' }, 1000, 1100)?.kind, 'quiet')
+
+  // 4. streamingMarkdownPlan returns pre-lexed blocks matching streamingMarkdownView.
+  const plan = streamingMarkdownPlan('Hello.\n\nWorld.')
+  assert.deepEqual({ source: plan.source, pending: plan.pending }, streamingMarkdownView('Hello.\n\nWorld.'))
+  assert.equal(plan.blocks.length, 2)
+
+  // 5. reconcileTurn preserves non-baseline buffered live messages during cross-tab adoption.
+  useVelosStore.getState().reset()
+  useVelosStore.getState().applyPart('conv_mt', 'ans_new', 'assistant', { id: 'p1', type: 'text', text: 'streamed early' })
+  reconcileTurn('conv_mt', {
+    messages: [{ opencodeMessageId: 'u_new', role: 'user', info: {} }],
+    runtime: { status: 'busy' },
+  })
+  assert.equal(useVelosStore.getState().turns['conv_mt']?.messages['ans_new']?.parts[0]?.text, 'streamed early')
+
+  // 6. Event batch flushes pending text deltas before message.updated error settles the turn.
+  const req = useVelosStore.getState().beginTurn('conv_batch', 'q', [])
+  useVelosStore.getState().acceptTurn('conv_batch', req, 'u_batch')
+  const batch = createVelosEventBatch('conv_batch', () => {}, 5_000)
+  batch.handle({ type: 'message.part.updated', properties: { part: { id: 'p_text', messageID: 'a_batch', type: 'text', text: 'before ' } } })
+  batch.handle({ type: 'message.part.delta', properties: { messageID: 'a_batch', partID: 'p_text', field: 'text', delta: 'err' } })
+  batch.handle({ type: 'message.updated', properties: { info: { id: 'a_batch', parentID: 'u_batch', role: 'assistant', error: { name: 'AgentError' } } } })
+  assert.equal(useVelosStore.getState().turns['conv_batch']?.messages['a_batch']?.parts[0]?.text, 'before err')
+  assert.equal(useVelosStore.getState().turns['conv_batch']?.phase, 'error')
+  batch.dispose()
+  useVelosStore.getState().reset()
+
+  // 7. parseSseFrames aborts stalled streams on readTimeoutMs.
+  let cancelled = false
+  const stalled = new Response(new ReadableStream({ start() {}, cancel() { cancelled = true } }))
+  await assert.rejects(async () => {
+    for await (const _ of parseSseFrames(stalled, 1024, 25)) {
+      /* never yields */
+    }
+  }, /timed out/i)
+  assert.equal(cancelled, true)
 })

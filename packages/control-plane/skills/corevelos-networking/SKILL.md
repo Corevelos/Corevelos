@@ -1,31 +1,39 @@
 ---
 name: corevelos-networking
-description: Configure Corevelos sandbox network access and diagnose unreachable services, preview links, outbound requests, destination allowlists and injected headers. Use for connectivity or service access; application implementation and process control use corevelos-runtime.
+description: Configure and diagnose Corevelos sandbox networking — preview URLs (`get_preview`, `request_preview`), public TCP ports (`get_exposed_port`), App Hosting services (`list_hosted_services`, `get_hosted_service`), outbound egress policies (`set_network_policy`, `allowOut`/`denyOut`), and secret header injection. Use for ingress, connectivity, or egress policy tasks. Do not use for app code/process management (`corevelos-runtime`) or webhooks/schedules (`corevelos-automation`).
 ---
 
-# Networking and service access
+# Networking, Previews, App Hosting & Egress Policy
 
-Use `corevelos` for authority and `corevelos-runtime` for starting guest services. Tool names below have the `corevelos_` prefix.
+Use `corevelos` for authority boundaries and `corevelos-runtime` to launch guest services. Tool names below carry the `corevelos_` prefix in MCP.
 
-## Ingress and HTTP acceptance
+## 1. Ingress Previews & Exposed TCP Ports
+- **`get_preview(sandboxId, port?)`:** Returns `url` (`https://<port>-<sandboxId>.<domain>/`), `exposure`, and `requiresTrafficToken` (default port `8080`). `exposure` (`"restricted"` default vs `"public"`) is fixed at `create_sandbox` and cannot be changed afterward. MCP withholds restricted traffic tokens — a restricted URL is not a shareable public link. Keep `exposure: "restricted"` unless public access is requested.
+- **`request_preview(sandboxId, port?, path?, method?)`:** *(When registered)* Performs a guest loopback HTTP `GET` or `HEAD` against `http://127.0.0.1:<port><path>` through the authenticated sandbox channel (`path` starts with `/`, no `//`; no redirects; 8 KiB body cap; requires `python3` in the guest; returns `status`, `contentType`, `body`, `bodyTruncated`, `transport: "guest"`). May wake an auto-resuming VM. For `POST`/bodies/custom headers, run guest HTTP commands (e.g., `curl`) via `run_command`.
+- **`get_exposed_port(sandboxId, port)`:** Resolves the external endpoint for a raw TCP port declared in the template's `exposedPorts` on a `public`-exposure sandbox.
 
-`get_preview(sandboxId, port?)` returns HTTPS `url`, `exposure` and `requiresTrafficToken` (port defaults to 8080). Restricted URLs require credentials that MCP deliberately withholds; the URL alone is not a shareable working public link. Exposure is selected at VM creation and cannot be changed later. Keep it restricted unless the user asks for public access.
+### Localizing Connectivity Failures
+Check each layer independently before changing code or policy:
+1. **Guest loopback:** Verify the service process is alive (started with a sufficient deadline), listening on the expected port, and passes both health and a meaningful application HTTP request (`request_preview` or guest `curl`). Inspect stdout/stderr. Never perform browser testing.
+2. **Guest DNS / outbound route:** Separate guest resolver or egress blocks from local app failures. A hostname resolving to loopback inside a guest reaches that guest, not the host proxy.
+3. **External proxy / DNS / TLS:** Guest loopback success proves the app responds locally, not that public DNS/TLS or unauthenticated external access works; likewise, one failed guest request does not imply a platform-wide outage.
 
-`request_preview` takes `sandboxId`, `port`, relative `path` (query allowed), and `method` (`GET`/`HEAD`). It performs HTTP inside the guest through the authenticated sandbox channel and returns `status`, `contentType`, bounded `body`, `bodyTruncated`, `transport:"guest"`. It does not follow redirects or fetch external URLs. This proves the guest service responds, not that public DNS/TLS or unauthenticated external access works. For request bodies/auth headers or non-GET methods, use guest HTTP commands and inspect their actual status/body.
+## 2. App Hosting Services
+- Distinguish temporary sandbox preview links (`get_preview`) from durable **App Hosting** services (wildcard/custom-domain apps backed by managed releases from GitHub builds, container images, or catalog apps).
+- When hosting read tools (such as `list_hosted_services` / `get_hosted_service`) are registered, inspect existing services, domains, active releases, ports, and health before advising changes.
+- When hosting mutation tools are not exposed in MCP, give the exact steps to perform in the Corevelos Console or Hosting API rather than inventing tools. Never expose secrets in service responses or logs, and verify live HTTP health after changes.
 
-A preview failure must be localized by vantage point: guest loopback service, guest resolver/route, and external DNS/TLS/proxy are separate checks. A name resolving to loopback inside a guest addresses that guest, not the host proxy. Do not infer public availability from guest HTTP, or a platform-wide outage from one guest request; retain the exact failed stage and keep credentials/TLS protections intact.
+## 3. Outbound Egress Policy
+- **`get_network_policy(sandboxId)`** reads normalized policy with injected secret values redacted. **`set_network_policy(sandboxId, policy)`** replaces the entire policy (and `create_sandbox.network` sets it at boot). Always read the current policy before modifying an existing VM so required connectivity is preserved.
+- **`network_policy_unconfirmed`:** Applied dataplane state is unknown (`known` only reflects the API process's last confirmed write). Do not vary valid payloads blindly or claim the feature is unsupported — inspect `get_network_policy`, preserve evidence, and report the dependency failure.
 
-Start the server with a sufficient process deadline, verify it is listening, then check health and a meaningful application request through APIs/commands. A running PID or an HTML response alone does not prove application correctness. Inspect guest stdout/stderr for failures. No browser testing.
+### Key Policy Fields (camelCase MCP contract)
+- `allowInternetAccess`: Default outbound reachability (`boolean`).
+- `allowOut` / `denyOut`: Destination lists. **An `allowOut` list does not restrict traffic unless the default is closed** via `allowInternetAccess: false` or `denyOut: ["0.0.0.0/0"]`.
+- `rules`: Ordered list of uniquely named, **non-overlapping** request rules (tie-breaking between overlapping rules is undocumented upstream) with `match` (`sni`, `host`, uppercase `method` array, `path`, `port`, `scheme`) and `action` (`allow`, `audit`: `'metadata'` default | `'full'` logs bodies too | `'none'`, optional header `inject`). L7 inspection applies only to supported HTTP(S) traffic, not every protocol/port.
+- `inject`: `{ header, secret, format? }`. `secret` is **write-only** (max 2,048 UTF-8 bytes) — reads confirm configuration without returning values, so a read response is **not** a lossless replacement payload. Preserve a working policy until real secret values are available through an authorized channel; never paste redaction placeholders back into `set_network_policy`.
 
-## Egress policy
-
-`get_network_policy(sandboxId)` reads normalized state with injection secrets withheld. `set_network_policy(sandboxId, policy)` replaces policy; read the current state before changing an existing VM so unrelated required connectivity is preserved. Creation can set the same policy through `create_sandbox.network`. `known` describes this process's last confirmed application, not an authoritative dataplane read. After `network_policy_unconfirmed`, assume applied state is unknown; preserve evidence and report the dependency failure rather than varying valid payloads or declaring the feature unsupported.
-
-Important fields (use the native schema for full shapes):
-
-- `allowInternetAccess`: default outbound reachability.
-- `allowOut` / `denyOut`: destination lists. A nonempty `allowOut` needs a closed default: `allowInternetAccess:false` or `denyOut:["0.0.0.0/0"]`. An allowlist alone is not a restriction.
-- `rules`: ordered named request rules with `match` and `action`. Matches can include `sni`, `host`, `method` (array), `path`, `port`, `scheme`; action includes `allow`, `audit`, optional header `inject`. Rule names must be unique. L7 proxy behavior does not imply every protocol/port is inspected.
-- Injection uses `header`, write-only `secret`, optional `format`; reads confirm configuration without returning the value. A read response is not a lossless replacement payload. Preserve the working policy until required secret values are available through an authorized mechanism; never copy redaction placeholders or try to recover hidden values.
-
-Domain reachability uses DNS-learned destination IPs, which can be shared by other hosts. A closed default does not prove strict hostname isolation; resolver exceptions also depend on the deployed native version. Sandbox rules cannot grant platform administration: mandatory host/native boundaries take precedence over customer allow rules. Use request rules for supported HTTP(S) identity checks and report enforcement gaps rather than assuming a raw-IP probe bypassed the entire policy. Distinguish DNS, outbound connectivity, TLS trust, HTTP authorization, app errors and ingress exposure before changing policy. Verify an intended allowed destination and an intended blocked destination with bounded requests. Do not widen access simply to make an unrelated probe pass. Upstream concepts: [Cube network policy](https://github.com/TencentCloud/CubeSandbox/blob/master/docs/guide/network-policy.md); Corevelos uses the camelCase MCP contracts, not raw Cube SDK spellings.
+### Verification & Security Limits
+- Domain rules rely on DNS-learned destination IPs (which can be shared across hosts), and mandatory host/native safety boundaries always take precedence over customer allow rules.
+- Verify policy changes with bounded tests against both one intended-allowed destination and one intended-blocked destination. Never widen policy just to make an unrelated probe pass.
+- Upstream conceptual reference: [Cube network policy](https://github.com/TencentCloud/CubeSandbox/blob/master/docs/guide/network-policy.md) (use Corevelos camelCase MCP schemas, not raw Cube SDK names).

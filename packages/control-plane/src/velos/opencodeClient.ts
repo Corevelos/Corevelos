@@ -161,10 +161,24 @@ export class OpencodeClient {
     }
     const record = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
     await check?.()
-    const providers = await this.request<unknown>(target, 'GET', '/provider', undefined, remaining(), 4 * 1024 * 1024)
+    // Warm independent discovery paths concurrently so cold MCP + skill reads
+    // overlap with OpenCode's heavier provider catalog initialization.
+    const [providers, skills, mcp] = await Promise.all([
+      this.request<unknown>(target, 'GET', '/provider', undefined, remaining(), 4 * 1024 * 1024),
+      this.request<unknown>(target, 'GET', '/skill', undefined, remaining(), 1024 * 1024),
+      initializeMcp
+        ? this.request<unknown>(target, 'GET', '/mcp', undefined, remaining(), 64 * 1024)
+        : Promise.resolve<unknown>(undefined),
+    ])
     if (!record(providers) || !Array.isArray(providers.all) || !providers.all.some(provider =>
       record(provider) && provider.id === ref.providerId && record(provider.models) && record(provider.models[ref.modelId]))) {
       throw new Error('opencode runtime did not initialize the selected model')
+    }
+    if (!Array.isArray(skills)) throw new Error('opencode runtime did not initialize skill discovery')
+    if (initializeMcp && !record(mcp)) {
+      // Connection failure remains actionable through the existing admission
+      // check, which preserves the runtime for repair without sending inference.
+      throw new Error('opencode runtime did not initialize platform connections')
     }
     await check?.()
     const query = new URLSearchParams({ provider: ref.providerId, model: ref.modelId })
@@ -175,17 +189,6 @@ export class OpencodeClient {
       throw new Error('opencode runtime did not initialize valid tool schemas')
     }
     await check?.()
-    const skills = await this.request<unknown>(target, 'GET', '/skill', undefined, remaining(), 1024 * 1024)
-    if (!Array.isArray(skills)) throw new Error('opencode runtime did not initialize skill discovery')
-    await check?.()
-    if (initializeMcp) {
-      const mcp = await this.request<unknown>(target, 'GET', '/mcp', undefined, remaining(), 64 * 1024)
-      if (!record(mcp)) throw new Error('opencode runtime did not initialize platform connections')
-      // Connection failure remains actionable through the existing admission
-      // check, which preserves the runtime for repair without sending inference.
-      // This read completes discovery before live status polling can begin.
-      await check?.()
-    }
   }
 
   /** Read the running instance's config, not the conversation's desired model.

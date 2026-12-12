@@ -26,7 +26,11 @@ export interface SseFrame {
  * Parses a stream `Response` into frames. Breaking out of the loop cancels the
  * underlying body — the generator's `finally` runs on early `return`.
  */
-export async function* parseSseFrames(response: Response, maxFrameChars = 4 * 1024 * 1024): AsyncGenerator<SseFrame> {
+export async function* parseSseFrames(
+  response: Response,
+  maxFrameChars = 4 * 1024 * 1024,
+  readTimeoutMs?: number,
+): AsyncGenerator<SseFrame> {
   const body = response.body
   if (body === null) {
     throw new Error('The stream response has no body to read.')
@@ -34,9 +38,21 @@ export async function* parseSseFrames(response: Response, maxFrameChars = 4 * 10
   const reader = body.getReader()
   const decoder = new TextDecoder()
   let buffer = ''
+  const readChunk = (): Promise<ReadableStreamReadResult<Uint8Array>> => {
+    if (readTimeoutMs === undefined || readTimeoutMs <= 0) return reader.read()
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        reject(new Error('Stream read timed out'))
+      }, readTimeoutMs)
+      reader.read().then(
+        result => { clearTimeout(timer); resolve(result) },
+        error => { clearTimeout(timer); reject(error) },
+      )
+    })
+  }
   try {
     while (true) {
-      const { done, value } = await reader.read()
+      const { done, value } = await readChunk()
       if (done) {
         // Flush a trailing frame the server closed without terminating. A
         // well-behaved server always sends the blank line; a dropped one may

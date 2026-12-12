@@ -1,9 +1,9 @@
-import { memo, useMemo, useRef, type ReactNode } from 'react'
+import { memo, useCallback, useMemo, useRef, type ReactNode } from 'react'
 import { Block, Streamdown, defaultRehypePlugins, type BlockProps, type Components, type StreamdownProps } from 'streamdown'
 import { Lexer } from 'marked'
 
 import { CodeBlock } from '../../components/ui/code-block'
-import { markdownBlocks, streamingMarkdownView } from './markdown-blocks'
+import { markdownBlocks, streamingMarkdownPlan } from './markdown-blocks'
 import { streamingMarkdownSource } from './markdown-stream'
 import { useMarkdownStream } from './use-markdown-stream'
 
@@ -94,15 +94,20 @@ export const Markdown = memo(function Markdown({ text }: { text: string }): Reac
  * independent paths. Upstream memoizes current blocks; no AST history is kept. */
 export const StreamingMarkdown = memo(function StreamingMarkdown({ text }: { text: string }): ReactNode {
   const workDuration = useRef(0)
+  const cachedBlocks = useRef<{ source: string; blocks: string[] } | null>(null)
   const snapshot = useMarkdownStream(text, workDuration)
   const view = useMemo(() => {
     const started = performance.now()
-    const result = streamingMarkdownView(streamingMarkdownSource(snapshot))
+    const result = streamingMarkdownPlan(streamingMarkdownSource(snapshot))
     workDuration.current = performance.now() - started
+    cachedBlocks.current = { source: result.source, blocks: result.blocks }
     return result
   }, [snapshot])
+  const parseBlocks = useCallback((source: string) => (
+    cachedBlocks.current?.source === source ? cachedBlocks.current.blocks : markdownBlocks(source)
+  ), [])
   return <>
-    <Streamdown {...options} mode="streaming" isAnimating parseMarkdownIntoBlocksFn={markdownBlocks} BlockComponent={MarkdownBlock} className={className}>{view.source}</Streamdown>
+    <Streamdown {...options} mode="streaming" isAnimating parseMarkdownIntoBlocksFn={parseBlocks} BlockComponent={MarkdownBlock} className={className}>{view.source}</Streamdown>
     {view.pending ? <p className="mt-2 text-xs text-text-muted">More of this section will appear when it finishes…</p> : null}
   </>
 })

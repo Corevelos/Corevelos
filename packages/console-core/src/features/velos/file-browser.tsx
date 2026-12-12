@@ -1,6 +1,6 @@
-import { Component, lazy, memo, Suspense, useEffect, useId, useState, type ReactNode } from 'react'
+import { Component, lazy, memo, Suspense, useEffect, useId, useMemo, useState, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { ChevronRight, File, Folder, FolderOpen, Link, RefreshCw } from 'lucide-react'
+import { ChevronRight, Download, File, Folder, FolderOpen, Link, RefreshCw } from 'lucide-react'
 import { VELOS_FILE_PREVIEW_BYTES, type VelosFileNode } from '@corevelos/contract'
 
 import { Button } from '../../components/ui/button'
@@ -71,6 +71,20 @@ class PreviewBoundary extends Component<{ children: ReactNode; fallback: ReactNo
   override render() { return this.state.failed ? this.props.fallback : this.props.children }
 }
 
+function downloadTextFile(path: string, content: string): void {
+  const filename = path.split('/').pop() || 'file.txt'
+  const blob = new Blob([content], { type: 'text/plain;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const anchor = document.createElement('a')
+  anchor.href = url
+  anchor.download = filename
+  anchor.style.display = 'none'
+  document.body.appendChild(anchor)
+  anchor.click()
+  anchor.remove()
+  URL.revokeObjectURL(url)
+}
+
 function Preview({ conversationId, sandboxId, path }: { conversationId: string; sandboxId: string; path: string }) {
   const query = useQuery(workspacePreviewQuery(conversationId, sandboxId, path))
   const data = query.data
@@ -78,8 +92,11 @@ function Preview({ conversationId, sandboxId, path }: { conversationId: string; 
     <div className="flex shrink-0 items-center gap-2 border-b border-border-subtle p-2">
       <p title={path} className="min-w-0 flex-1 truncate font-mono text-xs text-text-secondary">{path}</p>
       {data?.bytes !== undefined ? <span className="shrink-0 text-xs text-text-muted">{formatBytes(data.bytes)}</span> : null}
-      {data?.kind === 'text' && !query.isError ? <CopyButton value={data.content} label="file contents" /> : null}
-      <Button size="icon-xs" variant="ghost" aria-label="Refresh file" loading={query.isFetching} onClick={() => void query.refetch()}><RefreshCw /></Button>
+      {data?.kind === 'text' && !query.isError ? <>
+        <CopyButton value={data.content} label="file contents" />
+        <Button size="icon-xs" variant="ghost" aria-label="Download file" onClick={() => downloadTextFile(path, data.content)}><Download aria-hidden /></Button>
+      </> : null}
+      <Button size="icon-xs" variant="ghost" aria-label="Refresh file" loading={query.isFetching} onClick={() => void query.refetch()}>{query.isFetching ? null : <RefreshCw aria-hidden />}</Button>
     </div>
     {query.isPending ? <p role="status" className="p-4 text-xs text-text-muted">Loading preview…</p> : query.isError ? <div role="alert" className="p-4 text-xs text-state-error">{message(query.error)}</div>
       : data?.kind === 'too_large' ? <p className="p-4 text-sm text-text-muted">This file exceeds the {formatBytes(VELOS_FILE_PREVIEW_BYTES)} preview limit. Ask the agent to extract the section you need.</p>
@@ -93,7 +110,7 @@ const FileBrowser = memo(function FileBrowser({ conversationId, sandboxId }: { c
   const [selected, select] = useState<string | null>(null)
   const [budget] = useState(createFolderBudget)
   const client = useQueryClient()
-  const context = { conversationId, sandboxId, selected, select, budget }
+  const context = useMemo(() => ({ conversationId, sandboxId, selected, select, budget }), [conversationId, sandboxId, selected, budget])
   return <div className="grid min-h-0 flex-1 grid-rows-[minmax(8rem,0.4fr)_minmax(0,1fr)] overflow-hidden rounded-md border border-border-subtle sm:grid-cols-[16rem_minmax(0,1fr)] sm:grid-rows-1">
     <nav aria-label="Workspace files" className="min-h-0 overflow-auto border-b border-border-subtle p-2 sm:border-r sm:border-b-0">
       <div className="mb-1 flex items-center justify-between gap-2"><span className="text-xs font-medium text-text-secondary">Workspace</span><Button variant="ghost" size="icon-xs" aria-label="Refresh files" onClick={() => void client.invalidateQueries({ queryKey: fileBrowserKey(conversationId, sandboxId) }, { cancelRefetch: false })}><RefreshCw /></Button></div>

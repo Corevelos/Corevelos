@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "architecture": "linux-x86_64",
+  "baseImage": "ghcr.io/tencentcloud/cubesandbox-base:2026.16@sha256:a1dd972a4eef85448f967daed3bda42c6be2b7f42bf64c1f4d38e63b3e935472",
+  "envdRef": "2026.16",
+  "opencodeVersion": "1.19.6",
+  "opencodeUrl": "https://github.com/anomalyco/opencode/releases/download/v1.19.6/opencode-linux-x64.tar.gz",
+  "opencodeSha256": "47734e0896b30cc22a0bffb6d9feeed76ad4aa743213a12122040392d09a057",
+  "opencodePluginVersion": "1.19.6",
+  "nodeVersion": "24.20.0",
+  "nodeUrl": "https://nodejs.org/dist/v24.20.0/node-v24.20.0-linux-x64.tar.xz",
+  "nodeSha256": "2f2c0da162318f0de47665410c7c8c2ed3d36c8f3105de4bbc61176c70a7cbf2",
+  "pnpmVersion": "10.28.0",
+  "uvImage": "ghcr.io/astral-sh/uv:0.8.22",
+  "resources": {
+    "cpu": 1000,
+    "memory": 2048,
+    "maxCpu": 16000,
+    "maxMemory": 32768,
+    "writableLayerSize": "4G"
+  }
+}

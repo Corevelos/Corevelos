@@ -12,6 +12,13 @@ export interface SelectedVelosModel {
   credentialId?: string | null
 }
 
+const FALLBACK_MODEL_NAMES: Readonly<Record<string, string>> = {
+  'muse-ember-1.1': 'Muse Ember 1.1',
+  'muse-ember-1.0': 'Muse Ember 1.0',
+  'deepseek-flash': 'DeepSeek Flash',
+  'deepseek-v4-pro': 'DeepSeek V4 Pro',
+}
+
 export function modelDisplayName(
   id: string | null,
   providers: readonly VelosProviderInfo[],
@@ -23,14 +30,7 @@ export function modelDisplayName(
   const model =
     matchingProvider?.models.find((item) => item.id === id) ??
     providers.flatMap((provider) => provider.models).find((item) => item.id === id)
-  return (
-    model?.name ??
-    (id === 'deepseek-flash'
-      ? 'DeepSeek Flash'
-      : id === 'deepseek-v4-pro'
-        ? 'DeepSeek V4 Pro'
-        : id ?? 'Choose model')
-  )
+  return model?.name ?? (id !== null ? FALLBACK_MODEL_NAMES[id] ?? id : 'Choose model')
 }
 
 export function ModelPicker({

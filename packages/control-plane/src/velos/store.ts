@@ -92,8 +92,16 @@ export interface VelosStore {
   selectWorkspaceConversation(subjectId: string, ownerSub: string, conversationId: string, at: number): Promise<boolean>
   resolveWorkspace(input: { subjectId: string; ownerSub: string; expectedId: string | null; permittedId: string | null; at: number; draft?: InsertVelosConversationInput }): Promise<WorkspaceResolution>
   getConversation(id: string): Promise<VelosConversationRecord | null>
-  listConversationsBySubject(subjectId: string): Promise<VelosConversationRecord[]>
-  updateConversation(id: string, patch: VelosConversationPatch, at: number): Promise<VelosConversationRecord | null>
+  listConversationsBySubject(
+    subjectId: string,
+    options?: { limit?: number; beforeCreatedAt?: number },
+  ): Promise<VelosConversationRecord[]>
+  updateConversation(
+    id: string,
+    patch: VelosConversationPatch,
+    at: number,
+    expectedStartupId?: string | null,
+  ): Promise<VelosConversationRecord | null>
   /** Compare-and-set the state. Returns the new row, or null if it was not in `expected`. */
   transitionState(
     id: string,
@@ -323,10 +331,24 @@ export class PgVelosStore implements VelosStore {
     return result.rows[0] === undefined ? null : toRecord(result.rows[0])
   }
 
-  async listConversationsBySubject(subjectId: string): Promise<VelosConversationRecord[]> {
+  async listConversationsBySubject(
+    subjectId: string,
+    options?: { limit?: number; beforeCreatedAt?: number },
+  ): Promise<VelosConversationRecord[]> {
+    const params: unknown[] = [subjectId]
+    let filter = ''
+    if (options?.beforeCreatedAt !== undefined) {
+      params.push(options.beforeCreatedAt)
+      filter += ` AND created_at < $${params.length}`
+    }
+    let limitClause = ''
+    if (options?.limit !== undefined) {
+      params.push(options.limit)
+      limitClause = ` LIMIT $${params.length}`
+    }
     const result = await this.db.query(
-      'SELECT * FROM velos_conversations WHERE subject_id = $1 ORDER BY created_at DESC, id',
-      [subjectId],
+      `SELECT * FROM velos_conversations WHERE subject_id = $1${filter} ORDER BY created_at DESC, id${limitClause}`,
+      params,
     )
     return result.rows.map(toRecord)
   }
@@ -341,8 +363,10 @@ export class PgVelosStore implements VelosStore {
     sets.push(`updated_at = $${next}`)
     params.push(at)
     params.push(id)
+    const startupGuard = expectedStartupId === undefined ? '' : ` AND startup_id IS NOT DISTINCT FROM $${next + 2}`
+    if (expectedStartupId !== undefined) params.push(expectedStartupId)
     const result = await this.db.query(
-      `UPDATE velos_conversations SET ${sets.join(', ')} WHERE id = $${next + 1} RETURNING *`,
+      `UPDATE velos_conversations SET ${sets.join(', ')} WHERE id = $${next + 1}${startupGuard} RETURNING *`,
       params,
     )
     return result.rows[0] === undefined ? null : toRecord(result.rows[0])

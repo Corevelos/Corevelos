@@ -24,11 +24,12 @@ export function createVelosEventBatch(conversationId: string, refresh: () => voi
       if (disposed) return
       const props = event.properties ?? {}
       if (event.type === 'message.updated') {
-        const info = (props.info ?? props) as { id?: string; role?: string }
+        const info = (props.info ?? props) as { id?: string; role?: string; error?: unknown }
         if (info.id && info.role) {
           roles.set(info.id, info.role)
           if (roles.size > 128) roles.delete(roles.keys().next().value!)
         }
+        if (info.error != null) flush()
       }
       if (event.type === 'message.part.updated') {
         const source = (props.part ?? props) as VelosPart & { messageID?: string }

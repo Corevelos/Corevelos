@@ -241,7 +241,7 @@ function ChatPanel({ conversationId }: { conversationId: string }): React.ReactN
 
   const handleInterrupt = (): void => {
     if (stopping) return
-    const startup = conversation.state === 'starting' || conversation.state === 'draft'
+    const startup = conversation.state === 'starting' || conversation.state === 'draft' || (!turn?.accepted && conversation.state !== 'active')
     void interruptVelosTurn(conversationId, () => startup ? api.stopVelos(conversationId) : api.abortVelos(conversationId), refresh, !startup)
       .catch(() => toast('Could not stop the response. Please try again.'))
   }
@@ -259,7 +259,13 @@ function ChatPanel({ conversationId }: { conversationId: string }): React.ReactN
           ) : null}
           {showThinking ? (
             <ThinkingIndicator
-              label={conversation.state === 'draft' || conversation.state === 'starting' || conversation.state === 'stopped' || conversation.state === 'error' ? 'Starting the agent…' : 'Thinking…'}
+              label={
+                conversation.state === 'paused'
+                  ? 'Resuming the agent…'
+                  : conversation.state === 'draft' || conversation.state === 'starting' || conversation.state === 'stopped' || conversation.state === 'error'
+                    ? 'Starting the agent…'
+                    : 'Thinking…'
+              }
             />
           ) : null}
 

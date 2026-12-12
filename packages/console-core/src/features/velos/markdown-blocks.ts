@@ -26,16 +26,24 @@ export function markdownBlocks(source: string): string[] {
 
 /** Presentation budget only; Streamdown owns repair and React block memoization.
  * Dense active paragraphs/tables retain a stable prefix until their boundary.
- * No compiled elements, prior snapshots or ASTs are cached by this adapter. */
-export function streamingMarkdownView(source: string): { source: string; pending: boolean } {
+ * Returns pre-lexed blocks alongside the bounded source so callers do not lex twice. */
+export function streamingMarkdownPlan(source: string): { source: string; pending: boolean; blocks: string[] } {
   const blocks = markdownBlocks(source)
   const last = blocks.at(-1)
   if (!last || last.length <= STREAMING_ACTIVE_BLOCK_CHARS || /\n[ \t]*\n[ \t]*$/.test(last) || /^ {0,3}(?:`{3,}|~{3,})/.test(last)) {
-    return { source: blocks.join(''), pending: false }
+    return { source: blocks.join(''), pending: false, blocks }
   }
   let end = STREAMING_ACTIVE_BLOCK_CHARS
   const unit = last.charCodeAt(end - 1)
   if (unit >= 0xd800 && unit <= 0xdbff) end--
   blocks[blocks.length - 1] = last.slice(0, end)
-  return { source: blocks.join(''), pending: true }
+  return { source: blocks.join(''), pending: true, blocks }
+}
+
+/** Presentation budget only; Streamdown owns repair and React block memoization.
+ * Dense active paragraphs/tables retain a stable prefix until their boundary.
+ * No compiled elements, prior snapshots or ASTs are cached by this adapter. */
+export function streamingMarkdownView(source: string): { source: string; pending: boolean } {
+  const { source: bounded, pending } = streamingMarkdownPlan(source)
+  return { source: bounded, pending }
 }

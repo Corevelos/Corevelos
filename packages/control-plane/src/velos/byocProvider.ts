@@ -21,6 +21,7 @@ import {
   type VelosCredentialsStore,
 } from './credentialsStore.js'
 import { VelosValidationError } from './errors.js'
+import { velosByocReasoningConfig } from './model.js'
 
 interface ByocModelPreset {
   id: string
@@ -326,7 +327,7 @@ export class ByocVelosModelProvider implements VelosModelProvider {
       connectivityProbeUrl,
       apiKey,
       usesManagedGateway: false,
-      reasoningConfig: {},
+      reasoningConfig: velosByocReasoningConfig(preset.providerId, modelId),
     }
   }
 }

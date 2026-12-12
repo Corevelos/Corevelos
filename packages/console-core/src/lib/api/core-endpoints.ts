@@ -99,7 +99,6 @@ import {
   type LogsQuery,
   type MakeDirBody,
   type MoveFileBody,
-  type PermissionResponseBody,
   type PrepareDockerTemplateBody,
   type PtyQueryInput,
   type RefreshBodyInput,
@@ -750,13 +749,6 @@ export const coreApi = {
     apiRequest(VelosAcceptedResponseSchema, { method: 'POST', path: velosConvPath(id, '/abort'), signal }),
   stopVelos: (id: string, signal?: AbortSignal) =>
     apiRequest(VelosConversationSchema, { method: 'POST', path: velosConvPath(id, '/stop'), signal }),
-  respondVelosPermission: (id: string, permissionId: string, body: PermissionResponseBody, signal?: AbortSignal) =>
-    apiRequest(VelosAcceptedResponseSchema, {
-      method: 'POST',
-      path: velosConvPath(id, `/permissions/${encodeURIComponent(permissionId)}`),
-      body,
-      signal,
-    }),
   listVelosFiles: (id: string, path: string | undefined, signal?: AbortSignal) =>
     apiRequest(VelosFileListResponseSchema, {
       path: velosConvPath(id, '/files'),

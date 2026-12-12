@@ -5,11 +5,19 @@ on:
     branches: [main]
     paths:
       - 'templates/**'
+      - 'packages/control-plane/skills/**'
+      - 'packages/control-plane/src/velos/knowledge.ts'
+      - 'packages/control-plane/src/velos/runtime.ts'
+      - 'packages/control-plane/src/velos/permissions.ts'
       - 'scripts/verify-template-image.sh'
       - '.github/workflows/templates.yml'
   pull_request:
     paths:
       - 'templates/**'
+      - 'packages/control-plane/skills/**'
+      - 'packages/control-plane/src/velos/knowledge.ts'
+      - 'packages/control-plane/src/velos/runtime.ts'
+      - 'packages/control-plane/src/velos/permissions.ts'
       - 'scripts/verify-template-image.sh'
       - '.github/workflows/templates.yml'
   workflow_dispatch:
@@ -119,6 +127,18 @@ jobs:
                   parts = Path(f).parts
                   if len(parts) >= 2 and parts[0] == "templates" and parts[1] in manifests:
                       changed_slugs.add(parts[1])
+                  elif (
+                      "opencode" in manifests
+                      and (
+                          f.startswith("packages/control-plane/skills/")
+                          or f in {
+                              "packages/control-plane/src/velos/knowledge.ts",
+                              "packages/control-plane/src/velos/runtime.ts",
+                              "packages/control-plane/src/velos/permissions.ts",
+                          }
+                      )
+                  ):
+                      changed_slugs.add("opencode")
               selected = sorted(changed_slugs)
 
           tag_override = (os.environ.get("INPUT_TAG") or "").strip()
@@ -137,6 +157,7 @@ jobs:
                   "description": m.get("description", ""),
                   "tag": tag_override or m.get("tag", "v1"),
                   "platforms": m.get("platforms", "linux/amd64"),
+                  "build_context": m.get("buildContext", f"templates/{slug}"),
                   "disk": m.get("disk", "2G"),
                   "ports": json.dumps(m.get("ports", [49983])),
                   "probe_port": str(m.get("probePort", 49983)),
@@ -219,7 +240,7 @@ jobs:
       - name: Build OCI image (load locally for pre-publish verification)
         uses: docker/build-push-action@v6
         with:
-          context: templates/${{ matrix.slug }}
+          context: ${{ matrix.build_context }}
           file: templates/${{ matrix.slug }}/Dockerfile
           platforms: ${{ matrix.platforms }}
           load: true

@@ -21,6 +21,8 @@ export function VirtualTranscript({ messages, conversationId, history, onReturnT
   const touchY = useRef<number | undefined>(undefined)
   const [following, setFollowing] = useState(true)
   const [expandedWork, setExpandedWork] = useState<Set<string>>(() => new Set())
+  const [expandedPrompts, setExpandedPrompts] = useState<Set<string>>(() => new Set())
+  const hadPendingQuestion = useRef(false)
   const atLive = !history?.newer
   const follow = atLive && (history?.following ?? following)
   // The last key must change with the actual tail, including a same-size slide.
@@ -33,6 +35,14 @@ export function VirtualTranscript({ messages, conversationId, history, onReturnT
     else { next.add(id); if (next.size > 128) next.delete(next.values().next().value!) }
     return next
   })
+  const togglePrompt = useCallback((id: string): void => {
+    setExpandedPrompts(previous => {
+      const next = new Set(previous)
+      if (next.has(id)) next.delete(id)
+      else { next.add(id); if (next.size > 128) next.delete(next.values().next().value!) }
+      return next
+    })
+  }, [])
   const virtualizer = useVirtualizer({
     count: messages.length + 1,
     getScrollElement: () => scroll.current,
@@ -46,7 +56,21 @@ export function VirtualTranscript({ messages, conversationId, history, onReturnT
   useLayoutEffect(() => {
     pruneTranscriptMeasurements(virtualizer.itemSizeCache, rowKeys)
     setExpandedWork(previous => [...previous].every(key => rowKeys.has(key)) ? previous : new Set([...previous].filter(key => rowKeys.has(key))))
-  }, [virtualizer, rowKeys])
+    const hasPending = rowKeys.has('pending-question')
+    const latestUser = messages.findLast(message => message.role === 'user' && message.id !== 'pending-question')
+    setExpandedPrompts(previous => {
+      let next: Set<string> | null = null
+      if (hadPendingQuestion.current && !hasPending && previous.has('pending-question') && latestUser) {
+        next = new Set(previous)
+        next.delete('pending-question')
+        next.add(latestUser.id)
+      }
+      const source = next ?? previous
+      if ([...source].every(key => rowKeys.has(key))) return source
+      return new Set([...source].filter(key => rowKeys.has(key)))
+    })
+    hadPendingQuestion.current = hasPending
+  }, [virtualizer, rowKeys, messages])
   useLayoutEffect(() => {
     if (messages.length === 0 || (positioned.current && !follow)) return
     positioned.current = true
@@ -104,7 +128,7 @@ export function VirtualTranscript({ messages, conversationId, history, onReturnT
       }}>
       <div className="relative mx-auto max-w-3xl" style={{ height: virtualizer.getTotalSize() }}>
         {virtualizer.getVirtualItems().map(row => <div key={row.key} data-index={row.index} ref={virtualizer.measureElement} className="absolute left-0 top-0 w-full px-5 pb-6" style={{ transform: `translateY(${row.start}px)` }}>
-          {messages[row.index]?.work ? <WorkSummary work={messages[row.index]!.work!} conversationId={conversationId} open={expandedWork.has(messages[row.index]!.id)} onToggle={() => toggleWork(messages[row.index]!.id)} /> : messages[row.index] ? <MessageBubble key={messages[row.index]!.mode ?? 'full'} message={messages[row.index]!} conversationId={conversationId} claimEntrance={entrances.claim} /> : <div className="space-y-4">{children}</div>}
+          {messages[row.index]?.work ? <WorkSummary work={messages[row.index]!.work!} conversationId={conversationId} open={expandedWork.has(messages[row.index]!.id)} onToggle={() => toggleWork(messages[row.index]!.id)} /> : messages[row.index] ? <MessageBubble key={messages[row.index]!.mode ?? 'full'} message={messages[row.index]!} conversationId={conversationId} claimEntrance={entrances.claim} {...(messages[row.index]!.role === 'user' ? { promptExpanded: expandedPrompts.has(messages[row.index]!.id), onTogglePrompt: () => togglePrompt(messages[row.index]!.id) } : {})} /> : <div className="space-y-4">{children}</div>}
         </div>)}
       </div>
     </div>

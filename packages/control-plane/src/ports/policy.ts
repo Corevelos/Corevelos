@@ -91,8 +91,11 @@ export const noopResourceUsageRecorder: ResourceUsageRecorder = {
 
 export interface SandboxEntitlementCheck {
   isBuilder?: boolean
+  /** True only for internal Velos Agent conversation VMs (never customer-supplied metadata). */
+  isVelos?: boolean
   isReplacement?: boolean
   activeSandboxes?: number
+  activeVelosSandboxes?: number
   requestedCpuMilli?: number | undefined
   requestedMemoryMib?: number | undefined
   requestedRootfsSizeMib?: number | undefined

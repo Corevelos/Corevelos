@@ -287,7 +287,11 @@ export function reconcileTurn(conversationId: string, snapshot: {
   if (!turn?.stopping && (newerRequest || (busy && !isTurnRunning(turn) && (turn === undefined || turn.requestId === 0 || latestUser?.opencodeMessageId !== turn.messageId || turn.phase === 'error')))) {
     const lastUser = messages.findLastIndex(message => message.role === 'user')
     const baselineIds = (lastUser >= 0 ? messages.slice(0, lastUser) : messages.filter(message => typeof (message.info as { time?: { completed?: number } })?.time?.completed === 'number')).map(message => message.opencodeMessageId).slice(-256)
-    useVelosStore.setState(s => ({ turns: retainTurn(s.turns, conversationId, { ...EMPTY_TURN, reconnecting: turn?.reconnecting ?? false, requestId: ++requestSequence, submittedAt: Date.now(), phase: 'streaming', accepted: true, baselineIds, messageId: messages[lastUser]?.opencodeMessageId ?? null }) }))
+    const baselineSet = new Set(baselineIds)
+    const preservedOrder = (turn?.order ?? []).filter(id => !baselineSet.has(id) && turn?.messages[id] !== undefined)
+    const preservedMessages: Record<string, VelosLiveMessage> = {}
+    for (const id of preservedOrder) preservedMessages[id] = turn!.messages[id]!
+    useVelosStore.setState(s => ({ turns: retainTurn(s.turns, conversationId, { ...EMPTY_TURN, reconnecting: turn?.reconnecting ?? false, requestId: ++requestSequence, submittedAt: Date.now(), phase: 'streaming', accepted: true, baselineIds, messageId: messages[lastUser]?.opencodeMessageId ?? null, order: preservedOrder, messages: preservedMessages }) }))
     turn = useVelosStore.getState().turns[conversationId]
   }
   if (turn === undefined || (!isTurnRunning(turn) && turn.phase !== 'error')) return

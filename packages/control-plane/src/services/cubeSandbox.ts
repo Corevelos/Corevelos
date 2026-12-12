@@ -345,6 +345,8 @@ interface SandboxRecord {
   createdAt: string
   /** Temporary GitHub source-build VM — excluded from regular active-machine count. */
   isBuilder?: boolean
+  /** Internal Velos Agent runtime VM — counted in the dedicated Velos Agent slot. */
+  isVelos?: boolean
   /** Absent until a policy is applied through this process. See `getNetwork`. */
   network?: AppliedNetworkPolicy
   /**
@@ -647,6 +649,8 @@ export class CubeSandboxService {
   private readonly pendingCreates = new Map<string, number>()
   /** In-flight creates keyed by billing subject (org or personal) for exact tier enforcement. */
   private readonly subjectPending = new Map<string, number>()
+  /** In-flight internal Velos runtime creates keyed by billing subject. */
+  private readonly subjectVelosPending = new Map<string, number>()
   /** Short-lived template detail cache so 50-250+ parallel creates don't hammer GET /templates/:id. */
   private readonly templateSpecCache = new Map<string, { detail: CubeTemplateDetail; expiresAt: number }>()
   /** Single-flight guard for boot-time recovery. */
@@ -922,6 +926,13 @@ export class CubeSandboxService {
     else this.subjectPending.delete(subject)
   }
 
+  /** Drops one in-flight internal Velos create from a subject's pending count. */
+  private releaseSubjectVelosPending(subject: string): void {
+    const pending = (this.subjectVelosPending.get(subject) ?? 1) - 1
+    if (pending > 0) this.subjectVelosPending.set(subject, pending)
+    else this.subjectVelosPending.delete(subject)
+  }
+
   /** Cached template detail lookup (30s TTL) to eliminate N redundant GETs during parallel bursts. */
   private async getCachedTemplateDetail(templateId: string): Promise<CubeTemplateDetail | undefined> {
     const now = Date.now()
@@ -1031,15 +1042,26 @@ export class CubeSandboxService {
     }
   }
 
-  /** Live active (non-paused, non-builder) sandboxes attributed to a billing subject, in-flight included. */
+  /** Live active (non-paused, non-builder, non-Velos) sandboxes attributed to a billing subject, in-flight included. */
   private subjectUsage(subject: string, _callerSub?: string): number {
     let open = 0
     for (const record of this.sandboxes.values()) {
-      if (!record.isBuilder && record.state !== 'paused' && (record.organizationId ?? record.ownerSub) === subject) {
+      if (!record.isBuilder && !record.isVelos && record.state !== 'paused' && (record.organizationId ?? record.ownerSub) === subject) {
         open += 1
       }
     }
     return open + (this.subjectPending.get(subject) ?? 0)
+  }
+
+  /** Live active internal Velos Agent sandboxes attributed to a billing subject, in-flight included. */
+  private subjectVelosUsage(subject: string): number {
+    let open = 0
+    for (const record of this.sandboxes.values()) {
+      if (record.isVelos && record.state !== 'paused' && (record.organizationId ?? record.ownerSub) === subject) {
+        open += 1
+      }
+    }
+    return open + (this.subjectVelosPending.get(subject) ?? 0)
   }
 
   /** Paused sandboxes attributed to a billing subject (counted separately against maxPausedMachines). */
@@ -1064,6 +1086,7 @@ export class CubeSandboxService {
     user: AuthenticatedUser,
     options: {
       isBuilder?: boolean
+      isVelos?: boolean
       isReplacement?: boolean
       requestedCpuMilli?: number
       requestedMemoryMib?: number
@@ -1074,12 +1097,15 @@ export class CubeSandboxService {
       await this.billing.assertCanCreateSandbox(subject, {
         ...options,
         activeSandboxes: this.subjectUsage(subject, user.sub),
+        activeVelosSandboxes: this.subjectVelosUsage(subject),
       })
     } catch (error) {
       if (
         !(error instanceof AppError) ||
         error.statusCode !== 429 ||
-        (error.details as { entitlement?: unknown } | undefined)?.entitlement !== 'maxActiveMachines'
+        !['maxActiveMachines', 'velosMaxActiveMachines'].includes(
+          String((error.details as { entitlement?: unknown } | undefined)?.entitlement ?? ''),
+        )
       ) {
         throw error
       }
@@ -1096,6 +1122,7 @@ export class CubeSandboxService {
       await this.billing.assertCanCreateSandbox(subject, {
         ...options,
         activeSandboxes: this.subjectUsage(subject, user.sub),
+        activeVelosSandboxes: this.subjectVelosUsage(subject),
       })
     }
   }
@@ -1142,7 +1169,7 @@ export class CubeSandboxService {
     const {
       ownerSub, organizationId, projectId, template, createdAt,
       timeoutSeconds, idleTimeoutSeconds, pausedTtlSeconds, pausedAt,
-      autoPause, autoResume, isBuilder, metadata, network,
+      autoPause, autoResume, isBuilder, isVelos, metadata, network,
     } = record
     return {
       ownerSub, organizationId, projectId, template, createdAt,
@@ -1154,6 +1181,7 @@ export class CubeSandboxService {
       ...(autoPause === undefined ? {} : { autoPause }),
       ...(autoResume === undefined ? {} : { autoResume }),
       ...(isBuilder === true ? { isBuilder: true } : {}),
+      ...(isVelos === true ? { isVelos: true } : {}),
       ...(metadata === undefined ? {} : { metadata }),
     }
   }
@@ -1171,17 +1199,20 @@ export class CubeSandboxService {
       ...(info.autoPause === undefined ? {} : { autoPause: info.autoPause }),
       ...(info.autoResume === undefined ? {} : { autoResume: info.autoResume }),
       ...(info.metadata[BUILDER_METADATA_KEY] === 'true' ? { isBuilder: true } : {}),
+      ...(typeof info.metadata['velos.conversation'] === 'string' && info.metadata['velos.conversation'].length > 0 ? { isVelos: true } : {}),
     }
     if (configuration.ownerSub !== owner || (configuration.organizationId ?? owner) !== subject ||
       (configuration.projectId ?? undefined) !== info.metadata[PROJECT_METADATA_KEY]) return undefined
     const recoveredMeta = configuration.metadata ?? extractUserMetadata(info.metadata)
     const recoveredBuilder = configuration.isBuilder === true || info.metadata[BUILDER_METADATA_KEY] === 'true'
+    const recoveredVelos = configuration.isVelos === true || (typeof info.metadata['velos.conversation'] === 'string' && info.metadata['velos.conversation'].length > 0)
     const record: SandboxRecord = {
       ...configuration,
       sandboxId: info.sandboxId,
       exposure: stored.exposure,
       state: info.state,
       ...(recoveredBuilder ? { isBuilder: true } : {}),
+      ...(recoveredVelos ? { isVelos: true } : {}),
       ...(recoveredMeta === undefined ? {} : { metadata: recoveredMeta }),
       // A restart must never void previously delivered customer usage.
       firstGuestContactAt: info.startedAt, lastGuestContactAt: new Date().toISOString(),
@@ -1565,6 +1596,12 @@ export class CubeSandboxService {
       hostedBuildActor in user &&
       exposure === 'restricted' &&
       autoPause === false
+    // Only trusted internal creates from VelosService can claim a dedicated Velos slot.
+    const isVelos =
+      internal &&
+      !isBuilder &&
+      typeof body.metadata?.['velos.conversation'] === 'string' &&
+      body.metadata['velos.conversation'].length > 0
     const isReplacement =
       hostedReleaseActor in user &&
       !isBuilder &&
@@ -1616,6 +1653,7 @@ export class CubeSandboxService {
       }
       await this.assertCreateEntitlements(subject, user, {
         isBuilder,
+        isVelos,
         isReplacement,
         ...(requestedCpuMilli !== undefined ? { requestedCpuMilli } : {}),
         ...(requestedMemoryMib !== undefined ? { requestedMemoryMib } : {}),
@@ -1634,7 +1672,8 @@ export class CubeSandboxService {
         )
       }
       this.pendingCreates.set(user.sub, (this.pendingCreates.get(user.sub) ?? 0) + 1)
-      if (!isBuilder) this.subjectPending.set(subject, (this.subjectPending.get(subject) ?? 0) + 1)
+      if (isVelos) this.subjectVelosPending.set(subject, (this.subjectVelosPending.get(subject) ?? 0) + 1)
+      else if (!isBuilder) this.subjectPending.set(subject, (this.subjectPending.get(subject) ?? 0) + 1)
       if (projectId !== null) this.projectPending.set(projectId, (this.projectPending.get(projectId) ?? 0) + 1)
       if (claimedTenantKey !== null) this.tenantPending.set(claimedTenantKey, (this.tenantPending.get(claimedTenantKey) ?? 0) + 1)
     }, subject)
@@ -1700,7 +1739,8 @@ export class CubeSandboxService {
       const pending = (this.pendingCreates.get(user.sub) ?? 1) - 1
       if (pending > 0) this.pendingCreates.set(user.sub, pending)
       else this.pendingCreates.delete(user.sub)
-      if (!isBuilder) this.releaseSubjectPending(subject)
+      if (isVelos) this.releaseSubjectVelosPending(subject)
+      else if (!isBuilder) this.releaseSubjectPending(subject)
       this.releaseProjectPending(projectId)
       this.releaseTenantPending(claimedTenantKey)
     }
@@ -1734,6 +1774,7 @@ export class CubeSandboxService {
       pausedTtlSeconds: effectivePausedTtlSeconds,
       ...(userMetadata === undefined ? {} : { metadata: userMetadata }),
       ...(isBuilder ? { isBuilder: true } : {}),
+      ...(isVelos ? { isVelos: true } : {}),
       ...(body.network === undefined || isEmptyPolicy(body.network) ? {} : { network: { policy: toPolicyView(body.network), appliedAt: new Date().toISOString() } }),
       ...(body.autoResume === undefined ? {} : { autoResume: body.autoResume }),
     }
@@ -2928,6 +2969,7 @@ export class CubeSandboxService {
         if (record.state !== 'paused') return
         await this.assertCreateEntitlements(subject, syntheticOwner, {
           isBuilder: record.isBuilder === true,
+          isVelos: record.isVelos === true,
           ...(requestedCpuMilli !== undefined ? { requestedCpuMilli } : {}),
           ...(requestedMemoryMib !== undefined ? { requestedMemoryMib } : {}),
         })
@@ -2949,7 +2991,8 @@ export class CubeSandboxService {
             },
           )
         }
-        if (!record.isBuilder) this.subjectPending.set(subject, (this.subjectPending.get(subject) ?? 0) + 1)
+        if (record.isVelos) this.subjectVelosPending.set(subject, (this.subjectVelosPending.get(subject) ?? 0) + 1)
+        else if (!record.isBuilder) this.subjectPending.set(subject, (this.subjectPending.get(subject) ?? 0) + 1)
         if (claimedTenantKey !== null) this.tenantPending.set(claimedTenantKey, (this.tenantPending.get(claimedTenantKey) ?? 0) + 1)
         claimed = true
       }, subject)
@@ -3004,7 +3047,8 @@ export class CubeSandboxService {
         this.log.info({ sandboxId: record.sandboxId, wakeLatencyMs }, 'sandbox auto-woken on traffic')
         return { woken: true, wakeLatencyMs }
       } finally {
-        if (!record.isBuilder) this.releaseSubjectPending(subject)
+        if (record.isVelos) this.releaseSubjectVelosPending(subject)
+        else if (!record.isBuilder) this.releaseSubjectPending(subject)
         this.releaseTenantPending(claimedTenantKey)
       }
     })().finally(() => {
@@ -4245,6 +4289,7 @@ export class CubeSandboxService {
       const requestedCpuMilli = preResumeInfo?.cpuCount !== undefined ? Math.round(preResumeInfo.cpuCount * 1000) : undefined
       await this.assertCreateEntitlements(subject, user, {
         isBuilder: record.isBuilder === true,
+        isVelos: record.isVelos === true,
         ...(requestedCpuMilli !== undefined ? { requestedCpuMilli } : {}),
         ...(preResumeInfo?.memoryMB !== undefined ? { requestedMemoryMib: preResumeInfo.memoryMB } : {}),
       })

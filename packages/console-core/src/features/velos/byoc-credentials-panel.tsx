@@ -11,6 +11,14 @@ import { Alert } from '../../components/ui/alert'
 import { Badge } from '../../components/ui/badge'
 import { Button } from '../../components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../../components/ui/card'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '../../components/ui/dialog'
 import { Field } from '../../components/ui/field'
 import { Input } from '../../components/ui/input'
 import {
@@ -55,6 +63,7 @@ export function VelosByocCredentialsPanel() {
   const [defaultModel, setDefaultModel] = useState('')
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [submitError, setSubmitError] = useState<string | null>(null)
+  const [pendingDelete, setPendingDelete] = useState<{ id: string; label: string } | null>(null)
 
   const labelRef = useRef<HTMLInputElement>(null)
   const apiKeyRef = useRef<HTMLInputElement>(null)
@@ -113,6 +122,7 @@ export function VelosByocCredentialsPanel() {
   const handleDelete = async (credentialId: string, credLabel: string) => {
     try {
       await deleteCredential.mutateAsync(credentialId)
+      setPendingDelete(null)
       toast.success(`Removed credential "${credLabel}"`)
     } catch (error) {
       const desc = describeError(error)
@@ -292,7 +302,15 @@ export function VelosByocCredentialsPanel() {
           ) : credentials.data.length === 0 ? (
             <p className="text-xs text-text-muted">
               No credentials saved yet. Add one above or configure provider API keys via server
-              environment variables (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, etc.).
+              environment variables (
+              <code className="rounded-xs bg-surface-sunken px-1 py-0.5 font-mono text-[0.9em]">
+                ANTHROPIC_API_KEY
+              </code>
+              ,{' '}
+              <code className="rounded-xs bg-surface-sunken px-1 py-0.5 font-mono text-[0.9em]">
+                OPENAI_API_KEY
+              </code>
+              , etc.).
             </p>
           ) : (
             <ul className="divide-y divide-border-subtle rounded-lg border border-border-subtle">
@@ -319,7 +337,7 @@ export function VelosByocCredentialsPanel() {
                     size="xs"
                     disabled={deleteCredential.isPending}
                     aria-label={`Delete ${cred.label}`}
-                    onClick={() => void handleDelete(cred.id, cred.label)}
+                    onClick={() => setPendingDelete({ id: cred.id, label: cred.label })}
                   >
                     <Trash2 className="size-3.5 text-text-muted" aria-hidden />
                   </Button>
@@ -328,6 +346,48 @@ export function VelosByocCredentialsPanel() {
             </ul>
           )}
         </div>
+
+        <Dialog
+          open={pendingDelete !== null}
+          onOpenChange={(open) => {
+            if (!open && !deleteCredential.isPending) setPendingDelete(null)
+          }}
+        >
+          <DialogContent
+            className="w-[calc(100%_-_2rem)] max-w-md"
+            showClose={!deleteCredential.isPending}
+          >
+            <DialogHeader>
+              <DialogTitle>Delete credential?</DialogTitle>
+              <DialogDescription>
+                Remove “{pendingDelete?.label}” from saved Velos LLM credentials? Conversations
+                using this key will need another credential or model selected before their next run.
+              </DialogDescription>
+            </DialogHeader>
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={deleteCredential.isPending}
+                onClick={() => setPendingDelete(null)}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                variant="danger"
+                size="sm"
+                loading={deleteCredential.isPending}
+                onClick={() => {
+                  if (pendingDelete) void handleDelete(pendingDelete.id, pendingDelete.label)
+                }}
+              >
+                Delete credential
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
       </CardContent>
     </Card>
   )

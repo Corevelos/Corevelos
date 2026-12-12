@@ -10,12 +10,26 @@ import { canCopyVelosAnswer } from './copy-answer'
 import { AnswerCopyButton } from './answer-copy-button'
 
 /** Stable rows let React skip completed prose and collapsed tools on token updates. */
-export const MessageBubble = memo(function MessageBubble({ message, conversationId, claimEntrance }: { message: DisplayMessage; conversationId: string; claimEntrance: (id: string) => boolean }) {
+export const MessageBubble = memo(function MessageBubble({
+  message,
+  conversationId,
+  claimEntrance,
+  promptExpanded: controlledPromptExpanded,
+  onTogglePrompt,
+}: {
+  message: DisplayMessage
+  conversationId: string
+  claimEntrance: (id: string) => boolean
+  promptExpanded?: boolean
+  onTogglePrompt?: () => void
+}) {
   const initialOffset = initialWorkPartOffset(message)
   const [partOffset, setPartOffset] = useState<number | null>(initialOffset)
-  const [promptExpanded, setPromptExpanded] = useState(false)
+  const [localPromptExpanded, setLocalPromptExpanded] = useState(false)
+  const promptExpanded = controlledPromptExpanded ?? localPromptExpanded
+  const togglePrompt = onTogglePrompt ?? (() => setLocalPromptExpanded(value => !value))
   const page = useQuery({
-    queryKey: ['velos-parts', conversationId, message.id, partOffset],
+    queryKey: ['velos', 'parts', conversationId, message.id, partOffset],
     queryFn: ({ signal }) => api.getVelosMessage(conversationId, message.id, partOffset ?? 0, signal),
     enabled: partOffset !== null, gcTime: 0, staleTime: Infinity,
   })
@@ -33,7 +47,7 @@ export const MessageBubble = memo(function MessageBubble({ message, conversation
     <div className={isUser ? 'max-w-[80%] rounded-2xl rounded-tr-sm bg-surface-raised px-3.5 py-2 text-sm text-text-primary' : 'min-w-0 text-sm'}>
       <div className="space-y-2">
         {(isUser && !promptExpanded ? summary!.parts : visible).map((part, index) => <MessagePart key={part.id ?? index} part={part} streaming={message.streaming} interrupted={message.interrupted} conversationId={conversationId} messageId={message.id} />)}
-        {isUser && (summary?.expandable || (presentation && presentation.totalParts > parts.length)) ? <button type="button" aria-expanded={promptExpanded} className="text-xs font-medium text-text-link hover:underline" onClick={() => setPromptExpanded(value => !value)}>{promptExpanded ? 'Show less' : 'Show full prompt'}</button> : null}
+        {isUser && (summary?.expandable || (presentation && presentation.totalParts > parts.length)) ? <button type="button" aria-expanded={promptExpanded} className="text-xs font-medium text-text-link hover:underline" onClick={togglePrompt}>{promptExpanded ? 'Show less' : 'Show full prompt'}</button> : null}
         {(!isUser || promptExpanded) && presentation && (navigation.previous !== null || navigation.next !== null || partOffset !== initialOffset) ? <div className="flex gap-3 text-xs text-text-link">
           <button type="button" disabled={navigation.previous === null || page.isFetching} onClick={() => setPartOffset(navigation.previous)}>{isUser || message.mode === 'answer' ? 'Previous section' : 'Earlier activity'}</button>
           <button type="button" disabled={navigation.next === null || page.isFetching} onClick={() => setPartOffset(navigation.next)}>{isUser || message.mode === 'answer' ? 'Next section' : 'Later activity'}</button>
@@ -47,6 +61,8 @@ export const MessageBubble = memo(function MessageBubble({ message, conversation
   </div>
 }, (previous, next) => previous.conversationId === next.conversationId
   && previous.claimEntrance === next.claimEntrance
+  && previous.promptExpanded === next.promptExpanded
+  && previous.onTogglePrompt === next.onTogglePrompt
   && previous.message.id === next.message.id
   && previous.message.role === next.message.role
   && previous.message.mode === next.message.mode

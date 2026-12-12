@@ -6,12 +6,10 @@ import { readFileSync } from 'node:fs'
 export const COREVELOS_AGENTS_MD = [
   '# Project',
   '',
-  'For Corevelos platform operations, load the `corevelos` skill in',
-  '`.opencode/skills/corevelos/`, then the relevant workflow skills it lists.',
-  'Load only the skills needed for the task; use registered tool schemas for',
-  'exact fields. Load `corevelos-templates` before allocating a template build.',
-  'Never commit or push Git changes unless the user explicitly authorizes it.',
-  'Use API/command checks for verification; never perform browser testing.',
+  '- Ordinary coding in `/workspace` uses local shell/file tools directly.',
+  '- For Corevelos platform operations, load the `corevelos` skill (`.opencode/skills/corevelos/`) and only the specific workflow skills required; load `corevelos-templates` before allocating any template build.',
+  '- Use registered MCP tool schemas for exact parameter names and units.',
+  '- Never commit or push Git changes without explicit user authorization. Verify via commands and APIs; never perform browser testing.',
   '',
 ].join('\n')
 

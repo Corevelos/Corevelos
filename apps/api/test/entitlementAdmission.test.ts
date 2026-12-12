@@ -171,3 +171,100 @@ test('control-plane policy hooks enforce active limits on resume/auto-wake, reje
     await schema.drop()
   }
 })
+
+test('CubeSandboxService isolates internal Velos Agent active slots from regular sandboxes and forwards isVelos to policy hooks', async () => {
+  const schema = await createOssSchemaDb({ connectionString: TEST_DB_URL })
+  const driver = new InMemorySandboxDriver()
+  const cube = await startInMemoryCubeDouble(driver)
+  const env: NodeJS.ProcessEnv = {
+    NODE_ENV: 'test',
+    COREVELOS_AUTH_MODE: 'local',
+    DATABASE_URL: TEST_DB_URL,
+    DATABASE_SCHEMA: schema.schema,
+    E2B_API_URL: cube.baseUrl,
+    E2B_API_KEY: 'oss-test-cube-key',
+    PUBLIC_API_URL: 'http://localhost:8787',
+  }
+  const calls: Array<{ isVelos?: boolean; activeSandboxes?: number; activeVelosSandboxes?: number }> = []
+  const policy: ResourcePolicyHooks = {
+    ...noopResourcePolicyHooks,
+    enabled: true,
+    enforcesEntitlements: true,
+    assertCanCreateSandbox: async (_subject, opts) => {
+      calls.push({
+        isVelos: opts?.isVelos,
+        activeSandboxes: opts?.activeSandboxes,
+        activeVelosSandboxes: opts?.activeVelosSandboxes,
+      })
+      if (opts?.isVelos) {
+        if ((opts.activeVelosSandboxes ?? 0) >= 1) {
+          throw quotaExceeded('Velos Agent active machine ceiling reached (1).', {
+            entitlement: 'velosMaxActiveMachines',
+            activeVelosSandboxes: opts.activeVelosSandboxes,
+            limit: 1,
+          })
+        }
+        return
+      }
+      if (!opts?.isBuilder && !opts?.isReplacement && (opts?.activeSandboxes ?? 0) >= 1) {
+        throw quotaExceeded('Regular active sandbox ceiling reached (1).', {
+          entitlement: 'maxActiveMachines',
+          activeSandboxes: opts?.activeSandboxes,
+          limit: 1,
+        })
+      }
+    },
+  }
+  const config = parseOssConfig(env)
+  const app = await createOssApp({
+    config,
+    env,
+    db: schema.db,
+    ownsDb: false,
+    driver,
+    cubeApi: cube.client,
+    serviceOverrides: { billing: policy },
+    logger: false,
+  })
+  try {
+    await runOssBootstrap({ db: schema.db, keys: app.keys, projects: app.projects, config })
+    const user = { sub: 'user_velos_slot', claims: { sub: 'user_velos_slot' } }
+
+    // 1. Start 1 regular sandbox -> consumes regular slot (0 -> 1).
+    const regular = await app.sandboxes.createSandbox(user, { timeoutSeconds: 300, exposure: 'restricted' }, false)
+    assert.ok(regular.sandboxId)
+
+    // 2. Start 1 internal Velos sandbox -> gets dedicated isVelos slot even while regular slot is full!
+    const velos1 = await app.sandboxes.createSandbox(
+      user,
+      { timeoutSeconds: 300, exposure: 'restricted', metadata: { 'velos.conversation': 'vconv_1' } },
+      true,
+    )
+    assert.ok(velos1.sandboxId)
+    assert.equal(calls.at(-1)?.isVelos, true)
+    assert.equal(calls.at(-1)?.activeVelosSandboxes, 0)
+
+    // 3. A second internal Velos sandbox is blocked by velosMaxActiveMachines (1/1).
+    await assert.rejects(
+      () =>
+        app.sandboxes.createSandbox(
+          user,
+          { timeoutSeconds: 300, exposure: 'restricted', metadata: { 'velos.conversation': 'vconv_2' } },
+          true,
+        ),
+      (err: { statusCode?: number; details?: { entitlement?: string } }) =>
+        err.statusCode === 429 && err.details?.entitlement === 'velosMaxActiveMachines',
+    )
+
+    // 4. Killing the regular sandbox frees the regular slot without affecting the Velos slot.
+    await app.sandboxes.killSandbox(user, regular.sandboxId)
+    const regular2 = await app.sandboxes.createSandbox(user, { timeoutSeconds: 300, exposure: 'restricted' }, false)
+    assert.ok(regular2.sandboxId)
+    assert.equal(calls.at(-1)?.isVelos, false)
+    assert.equal(calls.at(-1)?.activeSandboxes, 0)
+  } finally {
+    await app.close()
+    await cube.close()
+    await schema.drop()
+  }
+})

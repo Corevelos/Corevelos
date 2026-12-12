@@ -1,0 +1,8 @@
+{
+  "name": "corevelos-opencode-runtime-dependencies",
+  "private": true,
+  "version": "1.0.0",
+  "dependencies": {
+    "@opencode-ai/plugin": "1.19.6"
+  }
+}

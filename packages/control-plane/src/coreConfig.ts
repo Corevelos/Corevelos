@@ -85,6 +85,7 @@ export const CoreEnvSchema = z.object({
   CUBE_MASTER_URL: z.string().default(''),
   CUBE_MASTER_TOKEN: z.string().default(''),
   CUBE_ENVD_BINARY_PATH: z.string().default(''),
+  CUBE_TEMPLATE_COMMIT_CLI: z.string().trim().default(''),
   CUBE_REQUEST_TIMEOUT_MS: z.coerce.number().int().positive().default(30_000),
   CUBE_LIFECYCLE_TIMEOUT_MS: z.coerce.number().int().positive().default(120_000),
   CUBE_SNAPSHOT_TIMEOUT_MS: z.coerce.number().int().positive().default(240_000),
@@ -158,6 +159,20 @@ export type CoreEnv = z.infer<typeof CoreEnvSchema>
 
 export function parseCoreConfig(source: NodeJS.ProcessEnv = process.env) {
   const env = CoreEnvSchema.parse(source)
+  const safeWindow = Math.min(env.VELOS_SANDBOX_TIMEOUT_SECONDS, env.MAX_SANDBOX_TIMEOUT_SECONDS)
+  if (env.VELOS_MAX_RUN_SECONDS < safeWindow + 300) {
+    throw new Error(
+      'VELOS_MAX_RUN_SECONDS must exceed min(VELOS_SANDBOX_TIMEOUT_SECONDS, MAX_SANDBOX_TIMEOUT_SECONDS) by at least 300 seconds.',
+    )
+  }
+  if (
+    env.VELOS_CREDENTIAL_LEASE_SECONDS > safeWindow ||
+    env.VELOS_REAPER_POLL_MS * 6 >= Math.min(env.VELOS_CREDENTIAL_LEASE_SECONDS, safeWindow) * 1000
+  ) {
+    throw new Error(
+      'VELOS_CREDENTIAL_LEASE_SECONDS must fit within the Velos sandbox timeout window, with at least six VELOS_REAPER_POLL_MS ticks per lease.',
+    )
+  }
   return {
     ...env,
     DATABASE_POOL_MAX: env.DATABASE_POOL_MAX ?? (env.NODE_ENV === 'production' ? 20 : 16),

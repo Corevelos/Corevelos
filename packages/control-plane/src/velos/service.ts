@@ -185,6 +185,7 @@ export class VelosService {
   private readonly apiPort: number
   private readonly keys: KeyMinter | null
   private readonly workProbes = new Map<string, Promise<VelosWorkStatus>>()
+  private readonly verifiedSessionPermissions = new Set<string>()
   private hostIp: string | null = null
   private readonly now: () => number
 
@@ -486,14 +487,60 @@ export class VelosService {
     return this.toConversationView(conv!)
   }
 
-  async listConversations(user: AuthenticatedUser): Promise<VelosConversation[]> {
-    const rows = await this.store.listConversationsBySubject(subjectOf(user))
+  private sessionPermKey(sandboxId: string | null, sessionId: string | null): string | null {
+    return sandboxId && sessionId ? `${sandboxId}:${sessionId}` : null
+  }
+
+  private rememberSessionPermissions(sandboxId: string | null, sessionId: string | null): void {
+    const key = this.sessionPermKey(sandboxId, sessionId)
+    if (!key) return
+    if (this.verifiedSessionPermissions.size >= 512) {
+      const oldest = this.verifiedSessionPermissions.values().next().value
+      if (oldest !== undefined) this.verifiedSessionPermissions.delete(oldest)
+    }
+    this.verifiedSessionPermissions.add(key)
+  }
+
+  private forgetSessionPermissions(sandboxId: string | null, sessionId: string | null): void {
+    const key = this.sessionPermKey(sandboxId, sessionId)
+    if (key) this.verifiedSessionPermissions.delete(key)
+  }
+
+  async listConversations(
+    user: AuthenticatedUser,
+    options?: { limit?: number; beforeCreatedAt?: number },
+  ): Promise<VelosConversation[]> {
+    const rows = await this.store.listConversationsBySubject(subjectOf(user), options)
     const accessible = await this.projects.filterAccessible(
       user,
       rows.map((r) => ({ ownerSub: r.ownerSub, organizationId: r.organizationId, projectId: r.projectId, id: r.id })),
     )
     const ids = new Set(accessible.map((a) => a.id))
     return rows.filter((r) => ids.has(r.id)).map((r) => this.toConversationView(r))
+  }
+
+  async listConversationsPage(
+    user: AuthenticatedUser,
+    options: { limit?: number; beforeCreatedAt?: number } = {},
+  ): Promise<{ conversations: VelosConversation[]; nextCursor?: number | null }> {
+    if (options.limit === undefined && options.beforeCreatedAt === undefined) {
+      return { conversations: await this.listConversations(user) }
+    }
+    const pageLimit = options.limit ?? 50
+    const rows = await this.store.listConversationsBySubject(subjectOf(user), {
+      limit: pageLimit + 1,
+      ...(options.beforeCreatedAt !== undefined ? { beforeCreatedAt: options.beforeCreatedAt } : {}),
+    })
+    const hasMore = rows.length > pageLimit
+    const slice = hasMore ? rows.slice(0, pageLimit) : rows
+    const accessible = await this.projects.filterAccessible(
+      user,
+      slice.map((r) => ({ ownerSub: r.ownerSub, organizationId: r.organizationId, projectId: r.projectId, id: r.id })),
+    )
+    const ids = new Set(accessible.map((a) => a.id))
+    const conversations = slice.filter((r) => ids.has(r.id)).map((r) => this.toConversationView(r))
+    const nextCursor = hasMore ? slice.at(-1)?.createdAt ?? null : null
+    return { conversations, nextCursor }
   }
 
   async getConversation(user: AuthenticatedUser, id: string): Promise<VelosConversation> {
@@ -507,8 +554,27 @@ export class VelosService {
     patch: UpdateConversationBody,
   ): Promise<VelosConversation> {
     const conv = await this.assertOwned(user, await this.store.getConversation(id))
-    if (conv.state === 'starting' && (patch.providerId !== undefined || patch.modelId !== undefined || patch.credentialId !== undefined)) {
+    const modelChanging =
+      patch.providerId !== undefined || patch.modelId !== undefined || patch.credentialId !== undefined
+    if (conv.state === 'starting' && modelChanging) {
       throw new VelosConflictError('wait for agent startup to finish before changing its model')
+    }
+    if (
+      conv.state === 'active' &&
+      modelChanging &&
+      conv.sandboxId !== null &&
+      conv.opencodeSessionId !== null
+    ) {
+      try {
+        const target = await this.acquireTarget(user, conv)
+        const status = await this.opencode.sessionStatus(target, conv.opencodeSessionId)
+        if (status !== 'idle') {
+          throw new VelosConflictError('Wait for the current task to finish before changing its model.')
+        }
+      } catch (error) {
+        if (error instanceof VelosConflictError) throw error
+        // If runtime is unreachable, allow updating metadata so next turn can recover/re-provision.
+      }
     }
     if (patch.credentialId != null && !this.credentials.enabled) {
       throw new VelosValidationError('BYOC credentials are not enabled on this deployment.')
@@ -604,9 +670,17 @@ export class VelosService {
     await this.store.bumpActivity(id, this.now())
     const target = live.target
 
-    const [mcpReady, providerReady] = await Promise.allSettled([
+    const sessionId = live.conv.opencodeSessionId!
+    const permKey = this.sessionPermKey(live.conv.sandboxId, sessionId)
+    const needsPermEnsure = permKey === null || !this.verifiedSessionPermissions.has(permKey)
+
+    // Run independent pre-dispatch gates concurrently to minimize turn latency
+    // while preserving fail-closed MCP, provider connectivity, and permission guarantees.
+    const [mcpReady, providerReady, permEnsure, permApprove] = await Promise.allSettled([
       this.mcpPlan() === null ? Promise.resolve(true) : this.opencode.isMcpConnected(target, 'corevelos'),
       this.checkProviderConnectivity(user, live.conv, target, selected),
+      needsPermEnsure ? this.opencode.ensureSessionPermissions(target, sessionId) : Promise.resolve(),
+      this.opencode.approvePendingPermissions(target, sessionId),
     ])
     if (mcpReady.status === 'rejected' || !mcpReady.value) {
       const failure =
@@ -616,12 +690,13 @@ export class VelosService {
       throw new VelosUpstreamError(failure)
     }
     if (providerReady.status === 'rejected') throw providerReady.reason
+    if (permEnsure.status === 'rejected') throw this.mapUpstream(permEnsure.reason, 'opencode prompt failed')
+    if (needsPermEnsure) this.rememberSessionPermissions(live.conv.sandboxId, sessionId)
+    if (permApprove.status === 'rejected') throw this.mapUpstream(permApprove.reason, 'opencode prompt failed')
 
     const messageId = `msg_${randomBase62(24)}`
     try {
-      await this.opencode.ensureSessionPermissions(target, live.conv.opencodeSessionId!)
-      await this.opencode.approvePendingPermissions(target, live.conv.opencodeSessionId!)
-      await this.opencode.promptAsync(target, live.conv.opencodeSessionId!, {
+      await this.opencode.promptAsync(target, sessionId, {
         messageID: messageId,
         agent: 'velos',
         model: { providerID: ref.providerId, modelID: ref.modelId },
@@ -1108,6 +1183,7 @@ export class VelosService {
 
       advanceStage('session creation')
       const session = await this.opencode.createSession(target, conv.title)
+      this.rememberSessionPermissions(sandboxId, session.id)
       const updated = await this.store.transitionState(
         conv.id,
         'starting',
@@ -1218,8 +1294,11 @@ export class VelosService {
           ...(this.credentials.enabled ? { credentialId } : {}),
         },
         this.now(),
+        startupId,
       )
-      const refreshed = await this.restartOpencode(user, configured ?? claimed, selected)
+      if (configured === null) throw new VelosConflictError('agent startup was cancelled')
+      this.forgetSessionPermissions(configured.sandboxId, configured.opencodeSessionId)
+      const refreshed = await this.restartOpencode(user, configured, selected)
       const target = await this.acquireTarget(user, refreshed)
       await this.pollHealth(target, async () => {
         await this.assertStartup(conv.id, startupId)
@@ -1426,7 +1505,8 @@ export class VelosService {
     if (conv.startupId !== null) await this.assertStartup(conv.id, conv.startupId)
 
     await this.sandboxes.runCommand(user, sandboxId, {
-      command: "pkill -f 'opencode serv[e]' || true",
+      command:
+        "pkill -f 'opencode serv[e]' || true; for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30; do pgrep -f 'opencode serv[e]' >/dev/null || break; sleep 0.1; done",
       cwd: '/workspace',
       timeoutMs: 10_000,
       background: false,
@@ -1530,6 +1610,7 @@ export class VelosService {
       return this.stopConversation(user, await this.assertOwned(user, latest), attempt + 1)
     }
     this.transcript.stopMirror(conv.id)
+    this.forgetSessionPermissions(stopped.sandboxId, stopped.opencodeSessionId)
     if (conv.state === 'active') {
       try {
         await this.transcript.mirrorHistory(user, stopped)
