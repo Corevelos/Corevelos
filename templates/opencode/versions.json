@@ -5,7 +5,7 @@
   "envdRef": "2026.16",
   "opencodeVersion": "1.19.6",
   "opencodeUrl": "https://github.com/anomalyco/opencode/releases/download/v1.19.6/opencode-linux-x64.tar.gz",
-  "opencodeSha256": "47734e0896b30cc22a0bffb6d9feeed76ad4aa743213a12122040392d09a057",
+  "opencodeSha256": "47734e08968b30cc22a0bffb6d9feeed76ad4aa743213a12122040392d09a057",
   "opencodePluginVersion": "1.19.6",
   "nodeVersion": "24.20.0",
   "nodeUrl": "https://nodejs.org/dist/v24.20.0/node-v24.20.0-linux-x64.tar.xz",
