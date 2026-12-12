@@ -6,6 +6,7 @@ The module has no import-time side effects so its helpers can be unit tested;
 
 import base64
 import ctypes
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -27,7 +28,10 @@ temp_auth = Path('/dev/shm/corevelos-build-registry')
 temp_git_auth = Path('/dev/shm/corevelos-build-git')
 temp_build_env = Path('/dev/shm/corevelos-build-env')
 archive = root / 'image.tar'
+cache_in = root / 'cache-in'
+cache_out = root / 'cache-out'
 max_archive_bytes = 768 * 1024 * 1024
+max_cache_bytes = 1024 * 1024 * 1024
 log_path = root / 'build.log'
 max_log_bytes = 256 * 1024
 env = {
@@ -337,6 +341,77 @@ def buildctl_secret_args(entries):
     return args, values
 
 
+def dir_size(directory, limit=200_000):
+    total = 0
+    seen = 0
+    for current, dirs, files in os.walk(directory, followlinks=False):
+        for name in files:
+            seen += 1
+            if seen > limit:
+                return max_cache_bytes + 1
+            try:
+                total += os.lstat(os.path.join(current, name)).st_size
+            except OSError:
+                continue
+    return total
+
+
+def has_valid_local_cache(directory):
+    return (directory / 'index.json').is_file() and (directory / 'oci-layout').is_file()
+
+
+def railpack_secrets_hash(entries, scope=''):
+    """Deterministic SHA-256 cache-busting digest for Railpack frontend `build-arg:secrets-hash`."""
+    if not entries:
+        return None
+    digest = hashlib.sha256()
+    digest.update(b'corevelos-railpack-secrets-v1\0')
+    digest.update(scope.encode('utf-8'))
+    digest.update(b'\0')
+    for name, value in sorted(entries, key=lambda item: item[0]):
+        digest.update(name.encode('utf-8'))
+        digest.update(b'\0')
+        digest.update(value.encode('utf-8'))
+        digest.update(b'\0')
+    return digest.hexdigest()
+
+
+def buildctl_build_command(context, frontend, secret_args, *, use_cache_in=False, export_cache=False):
+    cmd = [*buildctl, 'build', '--progress=plain', '--local', 'context=' + str(context), *frontend, *secret_args]
+    if use_cache_in:
+        cmd += ['--import-cache', 'type=local,src=' + str(cache_in)]
+    if export_cache:
+        # Use mode=min + fast level-1 gzip + ignore-error so cache export only writes final-image
+        # layers (zero intermediate builder-stage secret exposure, 100% registry blob deduplication
+        # with the pushed app image, ~3-5s export instead of re-compressing 500MB+ builder bases).
+        cmd += ['--export-cache', 'type=local,dest=' + str(cache_out) + ',mode=min,compression=gzip,compression-level=1,ignore-error=true']
+    cmd += ['--output', 'type=oci,name=corevelos-build:local,dest=' + str(archive) + ',compression=gzip,compression-level=1']
+    return cmd
+
+
+def prefetch_cache():
+    """Best-effort pull of previous BuildKit OCI layer cache before untrusted build steps run."""
+    cache_ref = spec.get('cacheRef')
+    shutil.rmtree(cache_in, ignore_errors=True)
+    if not cache_ref:
+        shutil.rmtree(temp_auth, ignore_errors=True)
+        return
+    cache_in.mkdir(exist_ok=True)
+    try:
+        result = subprocess.run(
+            ['skopeo', '--command-timeout=40s', 'copy',
+             '--authfile', str(temp_auth / 'config.json'),
+             'docker://' + cache_ref, 'oci:' + str(cache_in) + ':latest'],
+            env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=45,
+        )
+        if result.returncode != 0 or not has_valid_local_cache(cache_in) or dir_size(cache_in) > max_cache_bytes:
+            shutil.rmtree(cache_in, ignore_errors=True)
+    except (OSError, subprocess.SubprocessError):
+        shutil.rmtree(cache_in, ignore_errors=True)
+    finally:
+        shutil.rmtree(temp_auth, ignore_errors=True)
+
+
 def validate_previous(packages):
     accepted = []
     if not isinstance(packages, list):
@@ -593,8 +668,17 @@ def build(entries):
             details['railpack'] = info
         frontend = ['--frontend', 'gateway.v0', '--local', 'dockerfile=' + str(plan),
                     '--opt', 'source=' + spec['frontend']]
+        secrets_scope = str(spec.get('target', '')).rsplit(':', 1)[0]
+        secrets_hash = railpack_secrets_hash(entries, secrets_scope)
+        if secrets_hash:
+            frontend += ['--opt', 'build-arg:secrets-hash=' + secrets_hash]
     secret_args, secret_env = buildctl_secret_args(entries)
 
+    use_cache = bool(spec.get('cacheRef')) and has_valid_local_cache(cache_in)
+    export_cache = bool(spec.get('cacheRef'))
+    if use_cache:
+        note('Loaded previous build layer cache.')
+    shutil.rmtree(cache_out, ignore_errors=True)
     buildkit_root = root / 'buildkit'
     buildkit_image = prepare_buildkit_root(buildkit_root)
     swap = None
@@ -615,8 +699,7 @@ def build(entries):
         else:
             raise RuntimeError('BuildKit did not become ready.')
         previous_kills = oom_kills()
-        code = run([*buildctl, 'build', '--progress=plain', '--local', 'context=' + str(context), *frontend, *secret_args,
-                    '--output', 'type=docker,name=corevelos-build:local,dest=' + str(archive)],
+        code = run(buildctl_build_command(context, frontend, secret_args, use_cache_in=use_cache, export_cache=export_cache),
                    secret_env, check=False, exporting=True)
         if code:
             current_kills = oom_kills()
@@ -631,6 +714,9 @@ def build(entries):
             remove_build_swap(*swap, active=True)
         subprocess.run(['umount', str(buildkit_root)], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
         buildkit_image.unlink(missing_ok=True)
+        shutil.rmtree(cache_in, ignore_errors=True)
+    if export_cache and (not has_valid_local_cache(cache_out) or dir_size(cache_out) > max_cache_bytes):
+        shutil.rmtree(cache_out, ignore_errors=True)
     if archive.stat().st_size > max_archive_bytes:
         raise RuntimeError('The image archive exceeds 768 MiB. Reduce image size before publishing.')
     shutil.rmtree(root / 'source', ignore_errors=True)
@@ -646,13 +732,24 @@ def publish():
     digest = root / 'digest'
     try:
         result = subprocess.run(['skopeo', '--command-timeout=120s', 'copy', '--authfile', str(temp_auth / 'config.json'),
-                                 '--digestfile', str(digest), 'docker-archive:' + str(archive), 'docker://' + spec['target']],
+                                 '--digestfile', str(digest), 'oci-archive:' + str(archive), 'docker://' + spec['target']],
                                 env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=125)
         if result.returncode:
             raise RuntimeError('Registry upload failed. Check registry credentials, repository permissions, and reachability.')
+        cache_ref = spec.get('cacheRef')
+        if cache_ref and has_valid_local_cache(cache_out) and dir_size(cache_out) <= max_cache_bytes:
+            try:
+                subprocess.run(
+                    ['skopeo', '--command-timeout=45s', 'copy', '--authfile', str(temp_auth / 'config.json'),
+                     'oci:' + str(cache_out) + ':latest', 'docker://' + cache_ref],
+                    env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=50,
+                )
+            except (OSError, subprocess.SubprocessError):
+                pass
     finally:
         shutil.rmtree(temp_auth, ignore_errors=True)
         archive.unlink(missing_ok=True)
+        shutil.rmtree(cache_out, ignore_errors=True)
     details.pop('phase')
     status('published', **details, digest=digest.read_text().strip())
 
@@ -661,7 +758,10 @@ def main(argv):
     global spec, deadline
     phase = argv[1] if len(argv) > 1 else ''
     try:
-        if phase == 'build':
+        if phase == 'prefetch-cache':
+            spec = json.loads((root / 'spec.json').read_text())
+            prefetch_cache()
+        elif phase == 'build':
             become_subreaper()
             try:
                 entries, skipped, secret_values = load_build_env()
@@ -679,13 +779,19 @@ def main(argv):
             spec = json.loads((root / 'spec.json').read_text())
             publish()
         else:
-            raise ValueError('Usage: worker.py build|publish')
+            raise ValueError('Usage: worker.py prefetch-cache|build|publish')
     except (OSError, ValueError, RuntimeError, TimeoutError, subprocess.SubprocessError) as error:
         if phase == 'build':
             kill_descendants()
+        if phase == 'prefetch-cache':
+            shutil.rmtree(temp_auth, ignore_errors=True)
+            shutil.rmtree(cache_in, ignore_errors=True)
+            return 1
         archive.unlink(missing_ok=True)
         shutil.rmtree(root / 'source', ignore_errors=True)
         shutil.rmtree(root / 'plan', ignore_errors=True)
+        shutil.rmtree(cache_in, ignore_errors=True)
+        shutil.rmtree(cache_out, ignore_errors=True)
         status('failed', reason=log.scrub(str(error))[:512])
         return 1
     return 0

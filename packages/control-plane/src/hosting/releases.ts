@@ -372,16 +372,33 @@ export class HostedReleaseStore {
     return settled.release
   }
 
-  async claim(source?: boolean) {
+  async claim(
+    source?: boolean,
+    options?: { maxConcurrentBuilds?: number; maxConcurrentBuildsPerWorkspace?: number },
+  ) {
+    const maxConcurrentBuilds = Math.max(1, Math.floor(options?.maxConcurrentBuilds ?? 1))
+    const maxPerWorkspace = Math.max(
+      1,
+      Math.min(maxConcurrentBuilds, Math.floor(options?.maxConcurrentBuildsPerWorkspace ?? 1)),
+    )
     const claim = async (tx: Queryable) => (await tx.query<ReleaseWork>(`
       WITH candidate AS (
         SELECT r.id, (r.spec #>> '{source,kind}'='github' AND r.built_image IS NULL) AS build
         FROM hosted_releases r JOIN hosted_services s ON s.id=r.service_id
         JOIN projects p ON p.id=s.project_id WHERE r.status='queued' AND s.deleted_at IS NULL AND p.archived_at IS NULL
         AND ($3::boolean IS NULL OR $3=(r.spec #>> '{source,kind}'='github' AND r.built_image IS NULL))
-        AND (r.spec #>> '{source,kind}'<>'github' OR r.built_image IS NOT NULL OR NOT EXISTS (
-          SELECT 1 FROM hosted_releases busy WHERE busy.build_claim_until IS NOT NULL OR busy.builder_sandbox_id IS NOT NULL
-            OR (busy.status='deploying' AND busy.spec #>> '{source,kind}'='github' AND busy.built_image IS NULL)
+        AND (r.spec #>> '{source,kind}'<>'github' OR r.built_image IS NOT NULL OR (
+          (SELECT count(*)::int FROM hosted_releases busy
+           WHERE busy.build_claim_until IS NOT NULL OR busy.builder_sandbox_id IS NOT NULL
+             OR (busy.status='deploying' AND busy.spec #>> '{source,kind}'='github' AND busy.built_image IS NULL)
+          ) < $5::int
+          AND (SELECT count(*)::int FROM hosted_releases busy
+               JOIN hosted_services bs ON bs.id=busy.service_id
+               JOIN projects bp ON bp.id=bs.project_id
+               WHERE bp.workspace_id=p.workspace_id
+                 AND (busy.build_claim_until IS NOT NULL OR busy.builder_sandbox_id IS NOT NULL
+                   OR (busy.status='deploying' AND busy.spec #>> '{source,kind}'='github' AND busy.built_image IS NULL))
+          ) < $6::int
         ))
         AND ((r.spec #>> '{source,kind}'='github' AND r.built_image IS NULL) OR NOT EXISTS (
           SELECT 1 FROM hosted_releases expired WHERE expired.service_id=r.service_id AND expired.expires_at<=now()
@@ -397,9 +414,12 @@ export class HostedReleaseStore {
         lease_until=now()+($2+CASE WHEN c.build THEN $4 ELSE 0 END)*interval '1 second',
         build_claim_until=CASE WHEN c.build THEN now()+($2+$4)*interval '1 second' END, updated_at=now()
       FROM candidate c,hosted_services s WHERE r.id=c.id AND s.id=r.service_id
-      RETURNING r.*,s.project_id,s.port,s.mode,s.catalog_app,s.catalog_volume_id,s.sandbox_id AS active_sandbox_id`, [randomUUID(), deployLeaseSeconds, source ?? null, hostedBuildSeconds])).rows[0]
+      RETURNING r.*,s.project_id,s.port,s.mode,s.catalog_app,s.catalog_volume_id,s.sandbox_id AS active_sandbox_id`, [
+      randomUUID(), deployLeaseSeconds, source ?? null, hostedBuildSeconds, maxConcurrentBuilds, maxPerWorkspace,
+    ])).rows[0]
     const release = source === false ? await claim(this.db) : await this.db.withTransaction(async tx => {
       await tx.query('SELECT pg_advisory_xact_lock(hashtextextended(current_schema(), 6241))')
+      await tx.query(`SELECT set_config('corevelos.max_concurrent_builds', $1::text, true)`, [String(maxConcurrentBuilds)])
       await tx.query(`UPDATE hosted_releases SET build_claim_until=NULL WHERE build_claim_until IS NOT NULL
         AND builder_sandbox_id IS NULL AND (build_claim_until<=now()
           OR status IN ('failed','cancelled','active','retired')

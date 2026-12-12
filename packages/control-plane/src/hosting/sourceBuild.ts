@@ -114,6 +114,35 @@ export async function buildHostedSource(settings: HostingConfig, hosting: Hostin
       }
     }
     await write(`${root}/worker.py`, script)
+    const { installationId: _ignoredInstallation, ...sourceSpec } = githubSource
+    const buildSeconds = Math.floor((deadline - Date.now()) / 1000) - 170
+    if (buildSeconds <= 0) throw new SourceBuildError('The builder ran out of time before it could start the build.')
+    const cacheRef = settings.HOSTING_BUILD_CACHE_ENABLED !== 'false' ? `${repository}:buildcache` : undefined
+    await write(`${root}/spec.json`, Buffer.from(JSON.stringify({
+      source: sourceSpec, frontend, target: `${repository}:${release.id}`, buildSeconds,
+      hasRuntimeCommand: release.spec.command !== undefined,
+      ...(cacheRef ? { cacheRef } : {}),
+      ...(previous.length ? { previous } : {}),
+    })))
+    if (cacheRef) {
+      // Phase 0: best-effort pull of the previous OCI layer cache BEFORE any
+      // user code, GitHub token, or build environment ever enters the VM.
+      const prefetchCredentials = await hosting.registries.dockerConfig(release.service_id, repository)
+      if (Object.keys(prefetchCredentials.auths).length > 0) {
+        try {
+          const memCacheAuth = await run(`test "$(stat -f -c %T /dev/shm)" = tmpfs && umask 077 && mkdir -p ${auth} && touch ${auth}/config.json`)
+          if (memCacheAuth.exitCode === 0) {
+            await write(`${auth}/config.json`, Buffer.from(JSON.stringify(prefetchCredentials)))
+            await run(`python3 ${root}/worker.py prefetch-cache`, 48_000).catch(() => undefined)
+          }
+        } finally {
+          const wiped = await run(`rm -rf ${auth} && test ! -e ${auth}`)
+          if (wiped.exitCode !== 0) {
+            throw conflict('The builder could not clear temporary cache credentials before starting the build.')
+          }
+        }
+      }
+    }
     if (gitToken) {
       const memGit = await run(`test "$(stat -f -c %T /dev/shm)" = tmpfs && umask 077 && mkdir ${gitAuth}`)
       if (memGit.exitCode !== 0) throw conflict('The builder could not prepare temporary GitHub credentials.')
@@ -131,14 +160,6 @@ export async function buildHostedSource(settings: HostingConfig, hosting: Hostin
       const chmodEnv = await run(`chmod 0400 ${buildEnv}/env.json`)
       if (chmodEnv.exitCode !== 0) throw conflict('The builder could not protect the temporary build environment.')
     }
-    const { installationId: _ignoredInstallation, ...sourceSpec } = githubSource
-    const buildSeconds = Math.floor((deadline - Date.now()) / 1000) - 170
-    if (buildSeconds <= 0) throw new SourceBuildError('The builder ran out of time before it could start the build.')
-    await write(`${root}/spec.json`, Buffer.from(JSON.stringify({
-      source: sourceSpec, frontend, target: `${repository}:${release.id}`, buildSeconds,
-      hasRuntimeCommand: release.spec.command !== undefined,
-      ...(previous.length ? { previous } : {}),
-    })))
     const start = await run(`umask 077; nohup python3 ${root}/worker.py build </dev/null >/dev/null 2>&1 &`)
     if (start.exitCode !== 0) throw conflict('The source build worker failed to start.')
 

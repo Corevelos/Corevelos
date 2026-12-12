@@ -93,9 +93,15 @@ test('source builds upload the environment as a protected tmpfs file and pin pre
     const specUpload = driver.uploads.find(upload => upload.path === '/var/lib/corevelos-build/spec.json')!
     const workerSpec = JSON.parse(specUpload.content)
     assert.deepEqual(workerSpec.previous, [{ name: 'node', version: '22.11.0' }])
+    assert.equal(workerSpec.cacheRef, `registry.example.com/builds/${service.id.replace('_', '-')}:buildcache`)
     assert.ok(!specUpload.content.includes('hunter22'), 'spec.json never carries environment values')
 
     const order = (needle: string) => driver.commands.findIndex(command => command.includes(needle))
+    assert.ok(order('worker.py prefetch-cache') >= 0, 'cache prefetch phase ran before build')
+    assert.ok(order('rm -rf /dev/shm/corevelos-build-registry && test ! -e /dev/shm/corevelos-build-registry') > order('worker.py prefetch-cache'),
+      'cache credentials wiped immediately after prefetch')
+    assert.ok(order('rm -rf /dev/shm/corevelos-build-registry && test ! -e /dev/shm/corevelos-build-registry') < order('worker.py build'),
+      'cache credentials guaranteed gone before untrusted build starts')
     assert.ok(order('mkdir /dev/shm/corevelos-build-env') >= 0, 'tmpfs-checked directory created')
     assert.match(driver.commands[order('mkdir /dev/shm/corevelos-build-env')]!, /stat -f -c %T \/dev\/shm\)" = tmpfs && umask 077/)
     assert.ok(order('chmod 0400 /dev/shm/corevelos-build-env/env.json') >= 0)

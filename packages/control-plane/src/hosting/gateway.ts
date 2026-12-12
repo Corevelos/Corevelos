@@ -33,6 +33,9 @@ const DEFAULT_MAX_CONNECTIONS = 4096
 const DEFAULT_MAX_UPGRADING = 256
 const DEFAULT_QUEUE_TIMEOUT = 5_000
 const DEFAULT_UPLOAD_IDLE_MS = 15_000
+const DEFAULT_REQUEST_TIMEOUT_MS = 10 * 60_000
+const DEFAULT_MUX_PING_INTERVAL_MS = 20_000
+const DEFAULT_MUX_PONG_TIMEOUT_MS = 45_000
 const IDLE = 5 * 60_000
 const CONNECT_TIMEOUT = 7_000
 const DRAIN_TIMEOUT = 30_000
@@ -40,13 +43,18 @@ const MAX_UNVERIFIED = 60_000
 const IP_RATE_WINDOW_MS = 10_000
 const tokenPattern = /^Bearer ([A-Za-z0-9_-]{43})$/
 
-type Lookup = (input: EdgeQuery) => Promise<EdgeRoute | null>
+type Lookup = ((input: EdgeQuery) => Promise<EdgeRoute | null>) & {
+  invalidateService?: (serviceId: string) => void
+}
 type StreamKind = 'http' | 'persistent'
 export type HostingGatewayOptions = {
   connectHost: string
   connectPort?: number
   lookup: Lookup
   routeCheckIntervalMs?: number
+  muxPingIntervalMs?: number
+  muxPongTimeoutMs?: number
+  requestTimeoutMs?: number
   maxHttpStreams?: number
   maxPersistentStreams?: number
   maxPublishers?: number
@@ -78,6 +86,8 @@ type Publisher = {
   pendingPersistentCount: number
   breaker: ServiceCircuitBreaker
   verifiedAt: number
+  lastPongAt: number
+  pingSeq: number
 }
 type Pending = {
   publisher: Publisher
@@ -170,9 +180,10 @@ function cleanHeaders(headers: IncomingHttpHeaders, upgrade = false): IncomingHt
 }
 
 function responseCacheControl(status: number, headers: IncomingHttpHeaders): string {
-  if (status < 200 || status >= 400 || headers['set-cookie']) return 'no-store'
   const contentType = String(headers['content-type'] ?? '').toLowerCase()
-  if (contentType.includes('text/html') || contentType.includes('text/event-stream')) return 'no-store'
+  if (contentType.includes('text/event-stream')) return 'no-store, no-transform'
+  if (status < 200 || status >= 400 || headers['set-cookie']) return 'no-store'
+  if (contentType.includes('text/html')) return 'no-store'
   const raw = headers['cache-control']
   const upstream = Array.isArray(raw) ? raw.join(', ') : raw
   if (upstream) {
@@ -264,6 +275,9 @@ export function createHostingGateway({
   connectPort = 443,
   lookup,
   routeCheckIntervalMs = 20_000,
+  muxPingIntervalMs = DEFAULT_MUX_PING_INTERVAL_MS,
+  muxPongTimeoutMs = DEFAULT_MUX_PONG_TIMEOUT_MS,
+  requestTimeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
   maxHttpStreams = DEFAULT_MAX_HTTP_STREAMS,
   maxPersistentStreams = DEFAULT_MAX_PERSISTENT_STREAMS,
   maxPublishers = DEFAULT_MAX_PUBLISHERS,
@@ -347,6 +361,7 @@ export function createHostingGateway({
   function stopPublisher(publisher: Publisher) {
     if (publishers.get(publisher.route.id) === publisher) {
       publishers.delete(publisher.route.id)
+      lookup.invalidateService?.(publisher.route.id)
       waitQueue.clearService(publisher.route.id, new EdgeOverloadError('Service disconnected.', 503, 1))
     }
     clearTimeout(draining.get(publisher)?.timeout)
@@ -371,6 +386,7 @@ export function createHostingGateway({
   function startPublisher(route: EdgeRoute, socket: WebSocket, mode: 'v1' | 'v2' | 'v3') {
     const previous = publishers.get(route.id)
     if (previous && previous.route.revision > route.revision) return socket.close(1008)
+    const now = performance.now()
     const publisher: Publisher = {
       route,
       socket,
@@ -381,16 +397,20 @@ export function createHostingGateway({
       pendingHttpCount: 0,
       pendingPersistentCount: 0,
       breaker: new ServiceCircuitBreaker(),
-      verifiedAt: performance.now(),
+      verifiedAt: now,
+      lastPongAt: now,
+      pingSeq: 0,
     }
     if (mode === 'v3') {
       publisher.mux = new MuxSession(socket, {
         onInvalidFrame: () => stopPublisher(publisher),
+        onPong: () => { publisher.lastPongAt = performance.now() },
       })
     } else {
       socket.on('message', () => stopPublisher(publisher))
     }
     publishers.set(route.id, publisher)
+    lookup.invalidateService?.(route.id)
     socket.on('error', () => stopPublisher(publisher))
     socket.once('close', () => stopPublisher(publisher))
     if (mode === 'v2' || mode === 'v3') {
@@ -618,11 +638,15 @@ export function createHostingGateway({
         publisher?.breaker.recordSuccess()
         const status = response.statusCode ?? 502
         const headers = cleanHeaders(response.headers)
+        const contentType = String(response.headers['content-type'] ?? '').toLowerCase()
+        const isEventStream = contentType.includes('text/event-stream')
         // A tenant app can set its own cookies without setting cookies on sibling apps.
         if (headers['set-cookie']) headers['set-cookie'] = headers['set-cookie'].map(value => value.replace(/;\s*domain\s*=[^;]*/gi, ''))
         headers['cache-control'] = responseCacheControl(status, response.headers)
+        if (isEventStream) headers['x-accel-buffering'] = 'no'
         if (drainingGateway || overloadManager.state() !== 'normal') headers.connection = 'close'
         res.writeHead(status, headers)
+        if (isEventStream) res.flushHeaders()
         pipeline(response, res, () => stream?.destroy())
       })
       const armUploadTimer = () => {
@@ -760,7 +784,7 @@ export function createHostingGateway({
   }
 
   const server = http.createServer({
-    requestTimeout: 60_000, headersTimeout: 10_000, keepAliveTimeout: 5000, maxHeaderSize: 16 * 1024,
+    requestTimeout: requestTimeoutMs, headersTimeout: 10_000, keepAliveTimeout: 5000, maxHeaderSize: 16 * 1024,
   }, (req, res) => { void publicHttp(req, res) })
   server.maxConnections = maxConnections
   server.on('connection', socket => {
@@ -824,10 +848,27 @@ export function createHostingGateway({
     })).finally(() => { checking = false })
   }, routeCheckIntervalMs).unref()
 
+  const pingPublishers = muxPingIntervalMs > 0
+    ? setInterval(() => {
+        const now = performance.now()
+        const active = new Set<Publisher>([...publishers.values(), ...draining.keys()])
+        for (const publisher of active) {
+          if (!publisher.mux || publisher.socket.readyState !== WebSocket.OPEN) continue
+          if (now - publisher.lastPongAt > muxPongTimeoutMs) {
+            stopPublisher(publisher)
+            continue
+          }
+          publisher.pingSeq = publisher.pingSeq >= 0x7fff_fff0 ? 1 : publisher.pingSeq + 1
+          publisher.mux.ping(publisher.pingSeq)
+        }
+      }, muxPingIntervalMs).unref()
+    : undefined
+
   const teardownNow = () => {
     closed = true
     drainingGateway = true
     clearInterval(checkRoutes)
+    if (pingPublishers) clearInterval(pingPublishers)
     overloadManager.close()
     waitQueue.clearAll(new EdgeOverloadError('Hosted edge closed.', 503, 1))
     for (const publisher of [...publishers.values()]) stopPublisher(publisher)

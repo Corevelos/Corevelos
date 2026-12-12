@@ -10,14 +10,34 @@ import { edgeResult, type EdgeQuery, type EdgeRoute } from './service.js'
 
 const responseSchema = z.object({ route: edgeResult.nullable() })
 
-/** Coalesce overlapping edge lookups so concurrent page-load bursts share one control-plane check without caching stale deletions. */
+const DEFAULT_ROUTE_CACHE_TTL_MS = 3_000
+const DEFAULT_ROUTE_CACHE_MAX_ENTRIES = 10_000
+
+export type EdgeLookup = ((input: EdgeQuery) => Promise<EdgeRoute | null>) & {
+  invalidateService: (serviceId: string) => void
+}
+
+/**
+ * Coalesce overlapping edge lookups and keep a bounded short-TTL positive route
+ * cache for hostname/port lookups so traffic bursts don't hammer the control
+ * plane and Postgres on every asset request. Auth/check queries and negative
+ * (404) lookups are never cached, and disconnects evict cached routes immediately.
+ */
 export function createEdgeLookup(
   endpoint: URL,
   token: string,
   fetchImpl: typeof fetch = fetch,
-): (input: EdgeQuery) => Promise<EdgeRoute | null> {
+  options: { cacheTtlMs?: number; maxCacheEntries?: number; now?: () => number } = {},
+): EdgeLookup {
   const inFlight = new Map<string, Promise<EdgeRoute | null>>()
+  const cache = new Map<string, { route: EdgeRoute; expiresAt: number }>()
+  const cacheTtlMs = options.cacheTtlMs ?? DEFAULT_ROUTE_CACHE_TTL_MS
+  const maxCacheEntries = options.maxCacheEntries ?? DEFAULT_ROUTE_CACHE_MAX_ENTRIES
+  const now = options.now ?? (() => performance.now())
   const headers = { authorization: `Bearer ${token}`, 'content-type': 'application/json' }
+
+  const isCacheable = (input: EdgeQuery) =>
+    cacheTtlMs > 0 && (input.kind === 'hostname' || input.kind === 'port')
 
   const send = async (input: EdgeQuery): Promise<EdgeRoute | null> => {
     const canRetry = input.kind !== 'publisher'
@@ -44,17 +64,48 @@ export function createEdgeLookup(
     }
   }
 
-  return (input: EdgeQuery) => {
+  const lookupFn = ((input: EdgeQuery) => {
     if (input.kind === 'publisher') return send(input)
     const key = JSON.stringify(input)
+    const cacheable = isCacheable(input)
+    if (cacheable) {
+      const hit = cache.get(key)
+      if (hit) {
+        if (hit.expiresAt > now()) return Promise.resolve(hit.route)
+        cache.delete(key)
+      }
+    }
     const existing = inFlight.get(key)
     if (existing) return existing
-    const promise = send(input).finally(() => {
+    const promise = send(input).then(route => {
+      if (cacheable) {
+        if (route) {
+          if (cache.size >= maxCacheEntries && !cache.has(key)) {
+            const oldest = cache.keys().next().value
+            if (oldest !== undefined) cache.delete(oldest)
+          }
+          cache.set(key, { route, expiresAt: now() + cacheTtlMs })
+        } else {
+          cache.delete(key)
+        }
+      } else if (input.kind === 'check' && !route) {
+        lookupFn.invalidateService(input.value)
+      }
+      return route
+    }).finally(() => {
       if (inFlight.get(key) === promise) inFlight.delete(key)
     })
     inFlight.set(key, promise)
     return promise
+  }) as EdgeLookup
+
+  lookupFn.invalidateService = (serviceId: string) => {
+    for (const [key, entry] of cache) {
+      if (entry.route.id === serviceId) cache.delete(key)
+    }
   }
+
+  return lookupFn
 }
 
 async function main() {

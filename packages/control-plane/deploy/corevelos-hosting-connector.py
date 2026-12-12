@@ -78,11 +78,15 @@ async def relay(websocket, reader, writer):
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
+def is_ready_status(status, path):
+    return 200 <= status < (400 if path == "/" else 300)
+
+
 def http_ready(port, path):
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
     try:
         connection.request("GET", path, headers={"Connection": "close"})
-        if not 200 <= connection.getresponse().status < 300:
+        if not is_ready_status(connection.getresponse().status, path):
             raise ConnectionError("Application is not ready")
     finally:
         connection.close()

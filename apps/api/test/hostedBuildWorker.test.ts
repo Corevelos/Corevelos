@@ -247,3 +247,81 @@ emit((Path(${JSON.stringify(dir)}) / 'build.log').read_text())
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('buildctl command uses compressed OCI archive and local cache flags when enabled, and prefetch_cache always wipes auth', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'corevelos-worker-cache-'))
+  try {
+    const result = await python(`
+from pathlib import Path
+base = Path(${JSON.stringify(dir)})
+worker.root = base
+worker.archive = base / 'image.tar'
+worker.cache_in = base / 'cache-in'
+worker.cache_out = base / 'cache-out'
+worker.temp_auth = base / 'auth'
+worker.temp_auth.mkdir()
+(worker.temp_auth / 'config.json').write_text('{"auths":{"r":{"auth":"secret"}}}')
+worker.spec = {'cacheRef': ''}
+worker.prefetch_cache()
+auth_wiped_when_empty = not worker.temp_auth.exists()
+
+# Valid vs invalid local cache checks
+valid_dir = base / 'valid-cache'
+valid_dir.mkdir()
+(valid_dir / 'index.json').write_text('{}')
+(valid_dir / 'oci-layout').write_text('{"imageLayoutVersion":"1.0.0"}')
+invalid_dir = base / 'invalid-cache'
+invalid_dir.mkdir()
+
+cmd_cold = worker.buildctl_build_command(Path('/src'), ['--frontend', 'dockerfile.v0'], [], use_cache_in=False, export_cache=False)
+cmd_warm = worker.buildctl_build_command(Path('/src'), ['--frontend', 'dockerfile.v0'], [], use_cache_in=True, export_cache=True)
+h_empty = worker.railpack_secrets_hash([], 'repo/a')
+h1 = worker.railpack_secrets_hash([('B', '2'), ('A', '1')], 'repo/a')
+h2 = worker.railpack_secrets_hash([('A', '1'), ('B', '2')], 'repo/a')
+h3 = worker.railpack_secrets_hash([('A', '1'), ('B', '3')], 'repo/a')
+h4 = worker.railpack_secrets_hash([('A', '1'), ('B', '2')], 'repo/b')
+emit({
+  'auth_wiped_when_empty': auth_wiped_when_empty,
+  'valid': worker.has_valid_local_cache(valid_dir),
+  'invalid': worker.has_valid_local_cache(invalid_dir),
+  'dir_size': worker.dir_size(valid_dir),
+  'cmd_cold': cmd_cold,
+  'cmd_warm': cmd_warm,
+  'h_empty': h_empty,
+  'h1': h1,
+  'h2': h2,
+  'h3': h3,
+  'h4': h4,
+})
+`) as {
+      auth_wiped_when_empty: boolean
+      valid: boolean
+      invalid: boolean
+      dir_size: number
+      cmd_cold: string[]
+      cmd_warm: string[]
+      h_empty: string | null
+      h1: string
+      h2: string
+      h3: string
+      h4: string
+    }
+    assert.equal(result.auth_wiped_when_empty, true)
+    assert.equal(result.valid, true)
+    assert.equal(result.invalid, false)
+    assert.ok(result.dir_size > 0)
+    assert.equal(result.h_empty, null)
+    assert.equal(result.h1, result.h2)
+    assert.notEqual(result.h1, result.h3)
+    assert.notEqual(result.h1, result.h4)
+    assert.match(result.h1, /^[a-f0-9]{64}$/)
+    assert.ok(result.cmd_cold.some(arg => arg.startsWith('type=oci,name=corevelos-build:local,') && arg.endsWith(',compression=gzip,compression-level=1')))
+    assert.equal(result.cmd_cold.includes('--import-cache'), false)
+    assert.equal(result.cmd_cold.includes('--export-cache'), false)
+    assert.ok(result.cmd_warm.includes('--import-cache'))
+    assert.ok(result.cmd_warm.includes('--export-cache'))
+    assert.ok(result.cmd_warm.some(arg => arg.startsWith('type=local,dest=') && arg.endsWith(',mode=min,compression=gzip,compression-level=1,ignore-error=true')))
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

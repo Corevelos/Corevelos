@@ -201,8 +201,10 @@ else:
 export class HostedReleaseRunner {
   private timer: NodeJS.Timeout | undefined
   private sweep: Promise<void> | undefined
-  private deployment: Promise<void> | undefined
-  private sourceDeployment: Promise<void> | undefined
+  private readonly activeDeploys = new Set<Promise<void>>()
+  private readonly activeBuilds = new Set<Promise<void>>()
+  private claimingDeploy = false
+  private claimingBuild = false
   private imageSweep: Promise<void> | undefined
   private nextImageSweep = 0
   private readonly stopSignal = new AbortController()
@@ -220,7 +222,7 @@ export class HostedReleaseRunner {
   async close() {
     clearInterval(this.timer)
     this.stopSignal.abort()
-    await Promise.all([this.sweep, this.deployment, this.sourceDeployment, this.imageSweep])
+    await Promise.all([this.sweep, ...this.activeDeploys, ...this.activeBuilds, this.imageSweep])
   }
 
   private tick() {
@@ -232,13 +234,33 @@ export class HostedReleaseRunner {
     this.sweep ??= this.maintain().catch(error => {
       this.log.warn({ err: error }, 'hosting release reconciliation failed')
     }).finally(() => { this.sweep = undefined })
-    this.deployment ??= this.deployNext(this.settings.HOSTING_BUILD_TEMPLATE ? false : undefined).catch(error => {
-      this.log.warn({ err: error }, 'hosting release deployment dispatch failed')
-    }).finally(() => { this.deployment = undefined })
-    if (this.settings.HOSTING_BUILD_TEMPLATE) {
-      this.sourceDeployment ??= this.deployNext(true).catch(error => {
+
+    const maxDeploys = this.settings.HOSTING_MAX_CONCURRENT_DEPLOYS ?? 4
+    if (!this.claimingDeploy && this.activeDeploys.size < maxDeploys) {
+      this.claimingDeploy = true
+      const task = this.deployNext(this.settings.HOSTING_BUILD_TEMPLATE ? false : undefined, () => {
+        this.claimingDeploy = false
+      }).catch(error => {
+        this.claimingDeploy = false
+        this.log.warn({ err: error }, 'hosting release deployment dispatch failed')
+      }).finally(() => {
+        this.activeDeploys.delete(task)
+      })
+      this.activeDeploys.add(task)
+    }
+
+    const maxBuilds = this.settings.HOSTING_MAX_CONCURRENT_BUILDS ?? 1
+    if (this.settings.HOSTING_BUILD_TEMPLATE && !this.claimingBuild && this.activeBuilds.size < maxBuilds) {
+      this.claimingBuild = true
+      const task = this.deployNext(true, () => {
+        this.claimingBuild = false
+      }).catch(error => {
+        this.claimingBuild = false
         this.log.warn({ err: error }, 'hosting source deployment dispatch failed')
-      }).finally(() => { this.sourceDeployment = undefined })
+      }).finally(() => {
+        this.activeBuilds.delete(task)
+      })
+      this.activeBuilds.add(task)
     }
   }
 
@@ -252,9 +274,20 @@ export class HostedReleaseRunner {
     } catch { this.log.warn('hosting image inventory temporarily unavailable') }
   }
 
-  private async deployNext(source: boolean | undefined) {
-    const release = await this.hosting.releases.claim(source)
-    if (release) await this.deploy(release)
+  private async deployNext(source: boolean | undefined, onClaimed: () => void) {
+    let release: ReleaseWork | undefined
+    try {
+      release = await this.hosting.releases.claim(source, {
+        maxConcurrentBuilds: this.settings.HOSTING_MAX_CONCURRENT_BUILDS ?? 1,
+        maxConcurrentBuildsPerWorkspace: this.settings.HOSTING_MAX_CONCURRENT_BUILDS_PER_WORKSPACE ?? 1,
+      })
+    } finally {
+      onClaimed()
+    }
+    if (!release) return
+    // Immediately check for another queued job if concurrency slots remain.
+    if (!this.stopSignal.signal.aborted) setImmediate(() => this.tick())
+    await this.deploy(release)
   }
 
   private async maintain() {
@@ -262,7 +295,7 @@ export class HostedReleaseRunner {
     const builder = await this.hosting.releases.claimBuilderCleanup()
     if (builder?.builder_sandbox_id) {
       try {
-        await this.kill(builder, builder.builder_sandbox_id)
+        await this.kill(builder, builder.builder_sandbox_id, false)
         await this.hosting.releases.forgetBuilder(builder.id, builder.builder_sandbox_id)
       } catch (error) {
         this.log.warn({ releaseId: builder.id, err: error }, 'hosting builder cleanup will retry')
@@ -336,7 +369,7 @@ export class HostedReleaseRunner {
           const subjectId = this.billing?.subjectOf(actor) ?? actor.organizationId ?? actor.sub
           const buildPolicy = await this.billing?.getBuildEntitlements?.(subjectId) ?? null
           const built = await buildHostedSource(this.settings, this.hosting, this.sandboxes,
-            release, actor, this.stopSignal.signal, id => this.kill(release, id), buildPolicy, this.maxSandboxTimeoutSeconds)
+            release, actor, this.stopSignal.signal, id => this.kill(release, id, false), buildPolicy, this.maxSandboxTimeoutSeconds)
           if (built) await this.hosting.releases.queueBuiltRuntime(release)
           return
         }
@@ -387,7 +420,7 @@ export class HostedReleaseRunner {
         ...(volumeId ? { volumeMounts: [{ name: volumeId, path: catalogVolumePath }] } : {}),
       })
       if (!await record(sandboxId)) {
-        await this.kill(release, sandboxId)
+        await this.kill(release, sandboxId, false)
         return
       }
       this.stopSignal.signal.throwIfAborted()
@@ -616,16 +649,19 @@ export class HostedReleaseRunner {
     throw conflict('Worker startup check timed out.')
   }
 
-  private async kill(release: ReleaseWork, sandboxId: string) {
-    if (release.catalog_app) {
-      // Give databases a chance to close before native termination. The normal
-      // release cleanup is still responsible for proving the VM is gone.
+  private async kill(release: ReleaseWork, sandboxId: string, graceful = true) {
+    const isRuntimeSandbox = graceful && sandboxId !== release.builder_sandbox_id
+    const isContainerRuntime = release.spec.source.kind === 'image' ||
+      (release.spec.source.kind === 'github' && Boolean(release.built_image))
+    if (isRuntimeSandbox && (release.catalog_app || isContainerRuntime)) {
+      // Give applications and databases a chance to handle SIGTERM cleanly before
+      // VM termination. Normal release cleanup still proves the VM is gone.
       const command = release.spec.source.kind === 'template'
         ? `spid=$(cat ${runtimePath}/supervisor.pid 2>/dev/null || true); if [ -n "$spid" ]; then kill -TERM "$spid" 2>/dev/null || true; for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$spid" 2>/dev/null || break; sleep 1; done; fi`
         : 'docker --host unix:///run/corevelos-image/docker.sock stop --time 10 corevelos-hosted'
       await this.sandboxes.runCommand(releaseActor(release), sandboxId, {
         command,
-        timeoutMs: 15000, background: false, stdin: false,
+        timeoutMs: 12_000, background: false, stdin: false,
       }, this.stopSignal.signal).catch(() => undefined)
     }
     try {

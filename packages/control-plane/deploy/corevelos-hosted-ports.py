@@ -48,11 +48,17 @@ def listening_ports(proc, inodes):
     return ports
 
 
+def is_ready_status(status, path):
+    # Default `/` probes accept 2xx and 3xx so apps redirecting `/` (e.g. auth/i18n) start cleanly;
+    # explicit health paths (e.g. `/healthz`) require strict 2xx so auth redirects still fail fast.
+    return 200 <= status < (400 if path == '/' else 300)
+
+
 def ready(port, path):
     connection = http.client.HTTPConnection('127.0.0.1', port, timeout=0.8)
     try:
         connection.request('GET', path, headers={'Connection': 'close'})
-        return 200 <= connection.getresponse().status < 300
+        return is_ready_status(connection.getresponse().status, path)
     except (OSError, http.client.HTTPException):
         return False
     finally:
