@@ -36,3 +36,9 @@ Customize tool exposure per client connection:
 - `?profile=sandbox` — Sandbox lifecycle, command/code execution, and file tools only.
 - `?read_only=true` — Removes all mutating and execution tools.
 - `?tools=list_sandboxes,get_sandbox,read_file` — Explicit comma-separated allowlist.
+
+## Agent Skills (`SEP-2640` / `io.modelcontextprotocol/skills`)
+
+The built-in `/mcp` endpoint publishes canonical Corevelos Agent Skills from `skills/` via the official `io.modelcontextprotocol/skills` MCP extension (`skills/list`, `skills/get`, and `resources/read` over `skill://<name>/<path>` with exact byte sizes, SHA-256 digests, and verbatim YAML frontmatter).
+
+For hosts that have not yet adopted `SEP-2640`, `/mcp` also registers read-only fallback tools (`list_skills` and `get_skill`) and standard `skill://` resources backed by the same files. See [Agent Skills](./agent-skills.md).

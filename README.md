@@ -187,6 +187,7 @@ SDK · CLI · MCP Clients · Web Console (:8787)
 - [App Hosting](./docs/hosting.md) — Wildcard DNS, releases, encrypted env vars, and GitHub previews
 - [Velos AI Agent (BYOC)](./docs/velos-agent.md) — Encrypted Bring-Your-Own-Credentials LLM configuration
 - [MCP & API Keys](./docs/mcp-and-api-keys.md) — Scoped API keys (`cv_...`) and connecting coding agents to `/mcp`
+- [Agent Skills](./docs/agent-skills.md) — Portable `agentskills.io` playbooks via `npx skills add`, CLI, and MCP (`SEP-2640`)
 
 ---
 

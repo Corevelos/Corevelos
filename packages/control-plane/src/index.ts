@@ -75,6 +75,7 @@ export * from './otel/service.js'
 export * from './otel/instrument.js'
 export * from './mcp/dispatch.js'
 export * from './mcp/coreServer.js'
+export * from './mcp/skills.js'
 
 // Sandbox & runtime services
 export * from './services/cubeSandbox.js'

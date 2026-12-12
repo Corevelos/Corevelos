@@ -1,0 +1,89 @@
+name: Sync Public Skills Repository
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'skills/**'
+      - 'scripts/validate-skills.mjs'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sync-skills:
+    name: Validate and Mirror skills/ to Corevelos/skills
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+
+      - name: Validate Canonical Agent Skills & OSS Boundary
+        run: |
+          node scripts/check-oss-boundary.mjs
+          node scripts/validate-skills.mjs
+          node scripts/sync-skills.mjs --check
+
+      - name: Skip Mirror When Token Not Configured
+        id: check-token
+        env:
+          SKILLS_REPO_TOKEN: ${{ secrets.SKILLS_REPO_TOKEN }}
+        run: |
+          if [ -z "$SKILLS_REPO_TOKEN" ]; then
+            echo "SKILLS_REPO_TOKEN secret is not configured; skipping external mirror."
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Mirror skills/ to Corevelos/skills
+        if: steps.check-token.outputs.enabled == 'true'
+        env:
+          SKILLS_REPO_TOKEN: ${{ secrets.SKILLS_REPO_TOKEN }}
+          TARGET_REPO: ${{ vars.SKILLS_TARGET_REPO || 'Corevelos/skills' }}
+        run: |
+          set -euo pipefail
+          WORK_DIR="$(mktemp -d)"
+          trap 'rm -rf "$WORK_DIR"' EXIT
+
+          git clone --depth 1 "https://x-access-token:${SKILLS_REPO_TOKEN}@github.com/${TARGET_REPO}.git" "$WORK_DIR/target"
+          rm -rf "$WORK_DIR/target/skills"
+          cp -R skills "$WORK_DIR/target/skills"
+          cp LICENSE "$WORK_DIR/target/LICENSE"
+          sed 's/^          //' > "$WORK_DIR/target/README.md" <<'EOF'
+          # Corevelos Agent Skills
+
+          Official portable [Agent Skills](https://agentskills.io) for the [Corevelos](https://github.com/Corevelos/Corevelos) MicroVM sandbox and cloud PaaS platform.
+
+          ## Install
+
+          ```bash
+          npx skills add Corevelos/skills
+          ```
+
+          Or install via the Corevelos CLI:
+
+          ```bash
+          corevelos skills install
+          ```
+
+          This repository is automatically mirrored from [`Corevelos/Corevelos/skills`](https://github.com/Corevelos/Corevelos/tree/main/skills). Open issues and pull requests in `Corevelos/Corevelos`.
+          EOF
+
+          cd "$WORK_DIR/target"
+          git config user.name "corevelos-bot"
+          git config user.email "bot@corevelos.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "No skill changes to sync."
+            exit 0
+          fi
+          git commit -s -m "chore(skills): sync from Corevelos/Corevelos@${GITHUB_SHA::7}"
+          git push origin HEAD:main

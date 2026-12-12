@@ -21,6 +21,7 @@ const OSS_DIRS = [
   'apps/api',
   'apps/console',
   'templates',
+  'skills',
 ]
 
 const TEXT_EXTS = new Set(['.ts', '.tsx', '.js', '.mjs', '.cjs', '.json', '.sql', '.css', '.html', '.md', '.yaml', '.yml', '.c', '.py'])

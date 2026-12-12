@@ -33,10 +33,11 @@ jobs:
         run: npm install --global pnpm@11.25.0
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
-      - name: Boundary & License Checks
+      - name: Boundary, License & Skills Checks
         run: |
           pnpm run check:boundary
           pnpm run check:licenses
+          pnpm run check:skills
       - name: Typecheck & Build
         run: |
           pnpm run typecheck

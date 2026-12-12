@@ -4,14 +4,14 @@
 
 ## 1. Stage & Launch
 1. Verify prerequisites in the build VM: `bash`, GNU `timeout`, `nohup`, and coreutils (`command -v timeout nohup`).
-2. Read [scripts/run-step.sh](../scripts/run-step.sh) and stage it into the **build VM** with `write_file` (e.g., `/workspace/run-step.sh`) alongside your pinned install script (e.g., `/workspace/install.sh`). Writing to your own agent VM does not stage it in the build VM.
+2. Read [scripts/run-step.sh](../scripts/run-step.sh) and stage it into the **build VM** with `write_file` (e.g., `/workspace/run-step.sh`) alongside your pinned install script (e.g., `/workspace/install.sh`). Writing to your local host or agent VM does not stage it in the build VM.
 3. Ensure the parent directory of the job directory exists, then launch via a short `run_command`:
 
 ```sh
 bash /workspace/run-step.sh /workspace/install-job-1 1200 /workspace/install.sh
 ```
 
-`run-step.sh` creates the job directory atomically (refusing duplicate launches), detaches with redirected I/O, enforces its own timeout (`1200` seconds here), and atomically writes `exit-code` before setting `phase` to `done`.
+`run-step.sh` creates the job directory atomically (refusing duplicate launches with exit code `3`), detaches with redirected I/O, enforces its own timeout (`1200` seconds here), and atomically writes `exit-code` before setting `phase` to `done`. Run `bash /workspace/run-step.sh --help` for usage and exit codes.
 
 ## 2. Poll & Interpret Status
 Poll with short `run_command` or `read_file` calls checking `<job>/phase`, `<job>/exit-code`, and `tail -c 6000 <job>/log` (never print secret log lines):

@@ -74,8 +74,15 @@ def verify_static_layout() -> None:
         actual = hashlib.sha256(path.read_bytes()).hexdigest()
         assert actual == item['sha256'], f'SHA-256 mismatch for {path}'
 
-    skill_files = sorted(Path('/workspace/.opencode/skills').glob('*/SKILL.md'))
-    assert len(skill_files) == 7, f'Expected 7 corevelos skills, got {len(skill_files)}'
+    expected_skills = sorted(
+        item['path']
+        for item in MANIFEST['files']
+        if item['path'].startswith('/workspace/.opencode/skills/') and item['path'].endswith('/SKILL.md')
+    )
+    skill_files = sorted(str(p) for p in Path('/workspace/.opencode/skills').glob('*/SKILL.md'))
+    assert len(expected_skills) >= 7 and skill_files == expected_skills, (
+        f'Expected {len(expected_skills)} baked corevelos skills ({expected_skills}), got {skill_files}'
+    )
 
     # 3. Clean-image security invariants: zero runtime configs or credentials baked
     assert not Path('/workspace/opencode.json').exists(), 'Runtime config must not be baked into /workspace'

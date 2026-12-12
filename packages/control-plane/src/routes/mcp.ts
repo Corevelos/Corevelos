@@ -36,6 +36,8 @@ const methods = new Set([
   'prompts/list',
   'prompts/get',
   'completion/complete',
+  'skills/list',
+  'skills/get',
 ])
 
 export interface ResolveHostedMcpEnv {

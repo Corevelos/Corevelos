@@ -26,7 +26,10 @@
     "test": "pnpm --filter @corevelos/oss-api run test && pnpm --filter @corevelos/oss-console run test",
     "check:boundary": "node scripts/check-oss-boundary.mjs",
     "check:licenses": "node scripts/check-licenses.mjs",
-    "test:ci": "pnpm run check:boundary && pnpm run typecheck && pnpm run test"
+    "sync:skills": "node scripts/sync-skills.mjs",
+    "validate:skills": "node scripts/validate-skills.mjs",
+    "check:skills": "node scripts/validate-skills.mjs && node scripts/sync-skills.mjs --check",
+    "test:ci": "pnpm run check:boundary && pnpm run check:skills && pnpm run typecheck && pnpm run test"
   },
   "devDependencies": {
     "typescript": "7.0.2"
