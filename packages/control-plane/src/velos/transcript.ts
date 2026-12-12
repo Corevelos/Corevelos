@@ -330,7 +330,7 @@ export class VelosTranscriptManager {
     const task = (async () => {
       while (this.mirrors.get(id) === generation && !this.mirrorShutdown.signal.aborted) {
         await backgroundDelay(
-          Math.min(10_000, 1200 * 2 ** Math.min(failures, 4)),
+          Math.min(10_000, 2_000 * 2 ** Math.min(failures, 3)),
           undefined,
           { signal: this.mirrorShutdown.signal },
         )

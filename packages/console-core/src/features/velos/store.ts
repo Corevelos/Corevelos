@@ -12,7 +12,7 @@
  *     and the status chip all read.
  */
 import { create } from 'zustand'
-import { boundedVelosText, isVelosAssistantFinished, isVelosInterruption, velosDisplayPart, VELOS_PARTS_PER_PAGE } from '@corevelos/contract'
+import { boundedVelosText, isVelosAssistantFinished, isVelosInterruption, velosDisplayPart, velosErrorMessage, VELOS_PARTS_PER_PAGE } from '@corevelos/contract'
 
 /** One content part, loosely typed — opencode owns the exact shape. */
 export interface VelosPart {
@@ -302,7 +302,7 @@ export function reconcileTurn(conversationId: string, snapshot: {
   if (last?.role !== 'assistant' || info?.parentID !== turn.messageId) return
   if (info?.error != null) {
     if (isVelosInterruption(info.error)) store.cancelTurn(conversationId)
-    else store.setError(conversationId, 'The agent could not complete this request. Check your model configuration, provider credentials, and account access.')
+    else store.setError(conversationId, velosErrorMessage(info.error))
     return
   }
   if (snapshot.runtime?.status === 'idle' && isVelosAssistantFinished(info, last.parts)) store.endTurn(conversationId, info.time?.completed)

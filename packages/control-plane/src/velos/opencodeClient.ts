@@ -244,8 +244,8 @@ export class OpencodeClient {
    * Uses existing snapshot/SSE activity, with no new timer or retained history.
    * `once` avoids OpenCode's instance-wide remembered-approval rule cache. */
   async approvePendingPermissions(target: OpencodeTarget, rootSessionId: string): Promise<string[]> {
-    const deadline = Date.now() + 4_000
-    const pending = await this.request<OpencodePermission[]>(target, 'GET', '/permission', undefined, 2_000, 128 * 1024)
+    const deadline = Date.now() + 5_500
+    const pending = await this.request<OpencodePermission[]>(target, 'GET', '/permission', undefined, Math.min(this.requestTimeoutMs, 3_500), 128 * 1024)
     if (!Array.isArray(pending)) throw new Error('invalid opencode permissions')
     const approved: string[] = []
     const parents = new Map<string, string | null>([[rootSessionId, null]])
@@ -294,13 +294,13 @@ export class OpencodeClient {
       'GET',
       `/session/${encodeURIComponent(sessionId)}/message`,
       undefined,
-      Math.min(this.requestTimeoutMs, 4_000),
+      Math.min(this.requestTimeoutMs, 5_000),
     )
   }
 
   /** GET /session/status — absent sessions are idle in OpenCode's status map. */
   async sessionStatus(target: OpencodeTarget, sessionId: string): Promise<'idle' | 'busy' | 'retry'> {
-    const statuses = await this.request<Record<string, { type: 'idle' | 'busy' | 'retry' }>>(target, 'GET', '/session/status', undefined, Math.min(this.requestTimeoutMs, 4_000))
+    const statuses = await this.request<Record<string, { type: 'idle' | 'busy' | 'retry' }>>(target, 'GET', '/session/status', undefined, Math.min(this.requestTimeoutMs, 5_000))
     return statuses[sessionId]?.type ?? 'idle'
   }
 

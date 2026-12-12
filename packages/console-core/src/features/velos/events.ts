@@ -1,4 +1,4 @@
-import { isVelosInterruption } from '@corevelos/contract'
+import { isVelosInterruption, velosErrorMessage } from '@corevelos/contract'
 import { useVelosStore, type VelosPart } from './store'
 
 /** Event handling is independent of React and can be exercised with real SSE frames. */
@@ -35,7 +35,7 @@ export function velosEventHandler(conversationId: string, refresh: () => void) {
           // settle this one; REST resolves errors arriving before admission.
           if (turn?.accepted && info.role === 'assistant' && info.parentID === turn.messageId && !turn.baselineIds.includes(info.id ?? '')) {
             if (isVelosInterruption(info.error)) store.cancelTurn(conversationId)
-            else store.setError(conversationId, 'The agent could not complete this request. Check your model configuration, provider credentials, and account access.')
+            else store.setError(conversationId, velosErrorMessage(info.error))
           }
           refresh()
         }

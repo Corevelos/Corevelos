@@ -13,9 +13,85 @@ export function isVelosInterruption(error: unknown): boolean {
   return ['MessageAbortedError', 'AbortError'].includes(String(object(error).name))
 }
 
-/** Preserve only the outcome; upstream error text may contain private details. */
-export function velosDisplayError(error: unknown): { name: string } {
-  return { name: isVelosInterruption(error) ? 'MessageAbortedError' : 'AgentError' }
+export type VelosDisplayErrorName =
+  | 'MessageAbortedError'
+  | 'ProviderUnavailableError'
+  | 'RateLimitError'
+  | 'BillingError'
+  | 'InferenceReviewError'
+  | 'ProviderAuthError'
+  | 'ContextOverflowError'
+  | 'AgentError'
+
+const VELOS_DISPLAY_ERROR_NAMES = new Set<string>([
+  'MessageAbortedError',
+  'ProviderUnavailableError',
+  'RateLimitError',
+  'BillingError',
+  'InferenceReviewError',
+  'ProviderAuthError',
+  'ContextOverflowError',
+  'AgentError',
+])
+
+const numericStatus = (value: unknown): number | undefined =>
+  typeof value === 'number' && Number.isFinite(value) ? value : undefined
+
+/** Classify into a safe allowlisted category; never emit raw upstream error text. */
+export function velosDisplayError(error: unknown): { name: VelosDisplayErrorName } {
+  if (isVelosInterruption(error)) return { name: 'MessageAbortedError' }
+  const err = object(error)
+  const rawName = typeof err.name === 'string' ? err.name : ''
+  if (VELOS_DISPLAY_ERROR_NAMES.has(rawName)) return { name: rawName as VelosDisplayErrorName }
+  const data = object(err.data)
+  const status = numericStatus(data.statusCode) ?? numericStatus(err.statusCode) ?? numericStatus(data.status) ?? numericStatus(err.status)
+  const sample = [err.name, err.code, err.message, data.code, data.message, data.responseBody]
+    .filter((value): value is string => typeof value === 'string')
+    .join(' ')
+    .slice(0, 2048)
+    .toLowerCase()
+
+  if (status === 413 || /context.*(length|window|overflow|limit)|maximum context|too many tokens/.test(sample)) {
+    return { name: 'ContextOverflowError' }
+  }
+  if (status === 402 || /payment_required|insufficient_funds|insufficient_credits|spend_cap|trial.*(token|credit|limit)|billing_required|plan_required/.test(sample)) {
+    return { name: 'BillingError' }
+  }
+  if (status === 429 || /rate_limit|too many requests/.test(sample)) {
+    return { name: 'RateLimitError' }
+  }
+  if (status === 502 || status === 503 || status === 504 || /upstream_unavailable|service unavailable|bad gateway|gateway timeout|overloaded/.test(sample)) {
+    return { name: 'ProviderUnavailableError' }
+  }
+  if (/inference_review_required/.test(sample)) {
+    return { name: 'InferenceReviewError' }
+  }
+  if (status === 401 || status === 403) {
+    return { name: 'ProviderAuthError' }
+  }
+  return { name: 'AgentError' }
+}
+
+/** Safe user-facing copy derived strictly from the normalized error category. */
+export function velosErrorMessage(error: unknown): string {
+  switch (velosDisplayError(error).name) {
+    case 'ProviderUnavailableError':
+      return 'The model provider is temporarily unavailable. Please try again in a moment.'
+    case 'RateLimitError':
+      return 'The model provider rate-limited this request. Wait a moment and try again.'
+    case 'BillingError':
+      return 'This request could not be completed because of an account balance, credit, or usage limit. Check Billing or switch models and try again.'
+    case 'InferenceReviewError':
+      return 'The model response was interrupted before completion. Please retry your request.'
+    case 'ProviderAuthError':
+      return 'Model authentication failed. Check your provider credentials and model configuration.'
+    case 'ContextOverflowError':
+      return 'This conversation exceeded the model context limit. Start a new conversation or send a shorter prompt.'
+    case 'MessageAbortedError':
+      return 'The request was stopped.'
+    default:
+      return 'The agent could not complete this request. Retry, or check your model configuration and provider access.'
+  }
 }
 
 /** An idle session can still be admitting a prompt. Only a final assistant

@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, RouterProvider } from '@tanstack/react-router'
-import type { VelosConversation, VelosProviderInfo } from '@corevelos/contract'
+import { velosDisplayError, velosErrorMessage, type VelosConversation, type VelosProviderInfo } from '@corevelos/contract'
 
 import { TooltipProvider } from '@corevelos/console-core/components/ui/tooltip'
 import { VelosByocCredentialsPanel } from '@corevelos/console-core/features/velos/byoc-credentials-panel'
@@ -353,4 +353,22 @@ test('Velos frontend improvements: Muse Ember 1.1 label, lazy terminal trigger, 
     }
   }, /timed out/i)
   assert.equal(cancelled, true)
+
+  // 8. velosDisplayError & velosErrorMessage classify safe categories without leaking raw upstream text.
+  const secret503 = { name: 'APIError', data: { statusCode: 503, message: 'SECRET_UPSTREAM_HOST overloaded' } }
+  assert.deepEqual(velosDisplayError(secret503), { name: 'ProviderUnavailableError' })
+  assert.match(velosErrorMessage(secret503), /temporarily unavailable/i)
+  assert.ok(!velosErrorMessage(secret503).includes('SECRET_UPSTREAM_HOST'))
+  assert.deepEqual(velosDisplayError({ name: 'APIError', data: { statusCode: 429, message: 'PRIVATE_KEY' } }), { name: 'RateLimitError' })
+  assert.deepEqual(velosDisplayError({ name: 'APIError', data: { statusCode: 402, responseBody: '{"error":{"code":"payment_required"}}' } }), { name: 'BillingError' })
+  assert.deepEqual(velosDisplayError({ name: 'APIError', data: { statusCode: 422, responseBody: '{"error":{"code":"inference_review_required"}}' } }), { name: 'InferenceReviewError' })
+  assert.deepEqual(velosDisplayError({ name: 'MessageAbortedError', data: { message: 'SECRET' } }), { name: 'MessageAbortedError' })
+  assert.deepEqual(velosDisplayError({ name: 'UnknownFailure', message: 'PRIVATE_DETAILS' }), { name: 'AgentError' })
+  const req503 = useVelosStore.getState().beginTurn('conv_503', 'q', [])
+  useVelosStore.getState().acceptTurn('conv_503', req503, 'u_503')
+  const batch503 = createVelosEventBatch('conv_503', () => {}, 5_000)
+  batch503.handle({ type: 'message.updated', properties: { info: { id: 'a_503', parentID: 'u_503', role: 'assistant', error: velosDisplayError(secret503) } } })
+  assert.match(useVelosStore.getState().turns['conv_503']?.error ?? '', /temporarily unavailable/i)
+  batch503.dispose()
+  useVelosStore.getState().reset()
 })
