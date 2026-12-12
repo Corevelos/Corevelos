@@ -144,6 +144,15 @@ test('rootfsSize schema validates 512Mi multiples up to 1Pi and forwards rootfsS
     PUBLIC_API_URL: 'http://localhost:8787',
   }
   const config = parseOssConfig(env)
+  let seenRequestedRootfsMib: number | undefined
+  const policy: ResourcePolicyHooks = {
+    ...noopResourcePolicyHooks,
+    enabled: true,
+    enforcesEntitlements: true,
+    assertCanCreateSandbox: async (_subjectId, options) => {
+      seenRequestedRootfsMib = options?.requestedRootfsSizeMib
+    },
+  }
   const app = await createOssApp({
     config,
     env,
@@ -151,6 +160,7 @@ test('rootfsSize schema validates 512Mi multiples up to 1Pi and forwards rootfsS
     ownsDb: false,
     driver,
     cubeApi: cube.client,
+    serviceOverrides: { billing: policy },
     logger: false,
   })
   try {
@@ -163,6 +173,7 @@ test('rootfsSize schema validates 512Mi multiples up to 1Pi and forwards rootfsS
     })
     assert.equal(res.statusCode, 201, res.body)
     assert.equal(seenRootfsSize, '20Gi')
+    assert.equal(seenRequestedRootfsMib, 20 * 1024)
   } finally {
     await app.close()
     await cube.close()

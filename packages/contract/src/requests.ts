@@ -44,11 +44,16 @@ const ROOTFS_UNIT_MIB: Readonly<Record<string, bigint>> = {
 }
 const MAX_ROOTFS_MIB = 1024n * 1024n * 1024n // 1Pi
 
-function isValidRootfsSize(value: string): boolean {
+export function parseRootfsSizeMib(value: string): number | undefined {
   const match = /^([1-9]\d*)(Mi|Gi|Ti|Pi)$/.exec(value)
-  if (!match) return false
+  if (!match) return undefined
   const mib = BigInt(match[1]!) * ROOTFS_UNIT_MIB[match[2]!]!
-  return mib >= 512n && mib <= MAX_ROOTFS_MIB && mib % 512n === 0n
+  if (mib < 512n || mib > MAX_ROOTFS_MIB || mib % 512n !== 0n) return undefined
+  return Number(mib)
+}
+
+function isValidRootfsSize(value: string): boolean {
+  return parseRootfsSizeMib(value) !== undefined
 }
 
 export function createRequestSchemas(limits: ContractLimits) {

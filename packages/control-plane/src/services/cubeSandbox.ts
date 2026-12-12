@@ -43,7 +43,7 @@ import type {
   SandboxStateDto,
 } from '@corevelos/contract'
 
-import { DEFAULT_LIMITS, DEFAULT_LOG_LIMIT } from '@corevelos/contract'
+import { DEFAULT_LIMITS, DEFAULT_LOG_LIMIT, parseRootfsSizeMib } from '@corevelos/contract'
 
 import { HARD_MAX_LIFETIME_METADATA_KEY, OWNER_METADATA_KEY, SUBJECT_METADATA_KEY, PROJECT_METADATA_KEY, noopResourcePolicyHooks, type ResourcePolicyHooks } from '../ports/policy.js'
 import { AppError, badRequest, conflict, forbidden, notFound, quotaExceeded, sandboxNotFound, upstreamUnavailable } from '../errors.js'
@@ -1067,6 +1067,7 @@ export class CubeSandboxService {
       isReplacement?: boolean
       requestedCpuMilli?: number
       requestedMemoryMib?: number
+      requestedRootfsSizeMib?: number
     } = {},
   ): Promise<void> {
     try {
@@ -1590,6 +1591,7 @@ export class CubeSandboxService {
     }
     let requestedCpuMilli: number | undefined = body.cpu
     let requestedMemoryMib: number | undefined = body.memory
+    const requestedRootfsSizeMib = body.rootfsSize !== undefined ? parseRootfsSizeMib(body.rootfsSize) : undefined
     if (this.templateKind(template) !== 'snapshot' && (this.billing.enforcesEntitlements || this.startAdmission)) {
       const tplDetail = await this.getCachedTemplateDetail(template)
       requestedCpuMilli = body.cpu ?? templateCpuMilli(tplDetail?.createRequest)
@@ -1617,6 +1619,7 @@ export class CubeSandboxService {
         isReplacement,
         ...(requestedCpuMilli !== undefined ? { requestedCpuMilli } : {}),
         ...(requestedMemoryMib !== undefined ? { requestedMemoryMib } : {}),
+        ...(requestedRootfsSizeMib !== undefined ? { requestedRootfsSizeMib } : {}),
       })
       await this.assertProjectCapacity(subject, projectId, 'creating')
       if (tenantId !== null && projectId !== null && this.tenantQuotas) {

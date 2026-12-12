@@ -19,6 +19,8 @@ import { TooltipProvider } from '@corevelos/console-core/components/ui/tooltip'
 import { ApplicationWorkspace } from '@corevelos/console-core/features/networking/applications'
 import { hostingKeys } from '@corevelos/console-core/features/networking/api'
 import { ReleasesPanel, releaseStatusMeta } from '@corevelos/console-core/features/networking/releases-panel'
+import { ApiError, describeError } from '@corevelos/console-core/lib/api/errors'
+import { summarizeReleaseFailure } from '@corevelos/console-core/lib/hosting-display'
 import { SettingsPage } from '@corevelos/console-core/features/settings/settings-page'
 import { WorkspaceHeader } from '@corevelos/console-core/features/velos/workspace-header'
 import { queryKeys } from '@corevelos/console-core/lib/api/core-keys'
@@ -330,4 +332,64 @@ test('Theme defaults to dark on all systems regardless of OS light mode, and Bet
   } finally {
     queryClient.clear()
   }
+})
+
+test('Free Trial cleanup, deadline, and disk-cap messages render calm guidance and distinct badges', () => {
+  const deadline = summarizeReleaseFailure('The free app reached its runtime deadline.')
+  assert.equal(deadline.tone, 'warn')
+  assert.equal(deadline.badgeLabel, 'Expired')
+  assert.equal(deadline.showBillingCta, true)
+  assert.match(deadline.headline, /Free Trial runtime window ended/i)
+  assert.match(deadline.guidance ?? '', /1 hour/i)
+
+  const trialEnd = summarizeReleaseFailure('The deployment was stopped because the free trial expired.')
+  assert.equal(trialEnd.tone, 'warn')
+  assert.equal(trialEnd.badgeLabel, 'Trial ended')
+  assert.equal(trialEnd.showBillingCta, true)
+
+  const imgExpired = summarizeReleaseFailure('This release image has expired. Build the source again to deploy it.')
+  assert.equal(imgExpired.tone, 'warn')
+  assert.equal(imgExpired.badgeLabel, 'Image expired')
+  assert.equal(imgExpired.showBillingCta, false)
+
+  assert.deepEqual(
+    releaseStatusMeta({ status: 'retired', failure: 'The free app reached its runtime deadline.' }),
+    { label: 'Expired', tone: 'paused' },
+  )
+  assert.deepEqual(
+    releaseStatusMeta({ status: 'retired', failure: null }),
+    { label: 'Previous', tone: 'neutral' },
+  )
+
+  const rootfsErr = describeError(
+    new ApiError({
+      status: 402,
+      code: 'payment_required',
+      message: 'Requested disk size (20 GiB) exceeds your Free Trial tier limit (10 GiB).',
+      details: { entitlement: 'maxRootfsSize', tierId: 'trial' },
+    }),
+  )
+  assert.match(rootfsErr.title, /10 GiB/)
+  assert.match(rootfsErr.hint ?? '', /smaller machine disk size/i)
+
+  const pauseLockedErr = describeError(
+    new ApiError({
+      status: 402,
+      code: 'payment_required',
+      message: 'Workspace is pause-locked.',
+      details: { enforcementState: 'pause_locked' },
+    }),
+  )
+  assert.match(pauseLockedErr.title, /pause-locked/i)
+  assert.match(pauseLockedErr.hint ?? '', /grace window/i)
+
+  const pausedCapErr = describeError(
+    new ApiError({
+      status: 429,
+      code: 'quota_exceeded',
+      message: 'Your Free Trial tier allows up to 2 paused workspaces.',
+      details: { entitlement: 'maxPausedMachines' },
+    }),
+  )
+  assert.match(pausedCapErr.hint ?? '', /automatic cleanup/i)
 })

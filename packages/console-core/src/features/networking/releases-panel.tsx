@@ -29,6 +29,8 @@ import { Switch } from '../../components/ui/switch'
 import { useHostedCatalog, type CatalogApp } from '../catalog/hosted-apps'
 import { apiRequest } from '../../lib/api/client'
 import { describeError } from '../../lib/api/errors'
+import { useConsoleFeatures } from '../../runtime/console-context'
+import { ConsoleLink } from '../../runtime/console-link'
 import { useConsoleSessionStore } from '../../runtime/session-bridge'
 import { formatAbsolute, formatRelative, truncateId } from '../../lib/format'
 import {
@@ -63,7 +65,7 @@ function formatBuildStage(phase?: string | null): string {
   }
 }
 
-export function releaseStatusMeta(release: Pick<HostedRelease, 'status' | 'buildPhase'>): {
+export function releaseStatusMeta(release: Pick<HostedRelease, 'status' | 'buildPhase'> & { failure?: string | null }): {
   label: string
   tone: QuietStatusTone
 } {
@@ -80,8 +82,13 @@ export function releaseStatusMeta(release: Pick<HostedRelease, 'status' | 'build
       return { label: 'Failed', tone: 'error' }
     case 'cancelled':
       return { label: 'Cancelled', tone: 'outline' }
-    case 'retired':
+    case 'retired': {
+      const summary = release.failure ? summarizeReleaseFailure(release.failure) : undefined
+      if (summary?.badgeLabel) {
+        return { label: summary.badgeLabel, tone: 'paused' }
+      }
       return { label: 'Previous', tone: 'neutral' }
+    }
     default:
       return { label: release.status, tone: 'neutral' }
   }
@@ -528,6 +535,7 @@ function ReleaseRow({
   onCancelPending: () => void
 }) {
   const status = releaseStatusMeta(release)
+  const failurePreview = release.failure && !expanded ? summarizeReleaseFailure(release.failure) : undefined
   const heading = formatReleaseHeading(release, { catalogApp, catalogAppId })
   const relativeTime = formatRelative(release.createdAt)
   const port = release.resolvedPort ?? release.targetPort
@@ -571,6 +579,13 @@ function ReleaseRow({
               </span>
             ) : null}
           </div>
+
+          {failurePreview?.tone === 'warn' ? (
+            <p className="text-xs text-tone-warning">
+              {failurePreview.headline}
+              {failurePreview.guidance ? <span className="text-text-muted"> — {failurePreview.guidance}</span> : null}
+            </p>
+          ) : null}
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
@@ -743,6 +758,7 @@ function ReleaseInspector({
     retry: false,
   })
 
+  const features = useConsoleFeatures()
   const failure = release.failure ? summarizeReleaseFailure(release.failure) : undefined
   const activeOutput = tab === 'runtime' ? runtimeQuery.data?.output : buildQuery.data?.output
   const activeLoading = tab === 'runtime' ? runtimeQuery.isPending : buildQuery.isPending
@@ -752,20 +768,30 @@ function ReleaseInspector({
   return (
     <div className="space-y-3 border-t border-border-subtle bg-surface-sunken/60 px-4 py-3">
       {failure ? (
-        <div className="rounded-md border border-state-error/25 bg-state-error-bg/40 px-3 py-2.5 text-xs">
-          <p className="font-medium text-text-primary">{failure.headline}</p>
-          {failure.guidance ? <p className="mt-1 text-text-secondary">{failure.guidance}</p> : null}
-          {failure.raw !== failure.headline ? (
-            <details className="mt-2">
-              <summary className="cursor-pointer text-[11px] font-medium text-text-muted hover:text-text-secondary">
-                Raw error message
-              </summary>
-              <code className="mt-1 block break-all font-mono text-[11px] text-text-muted">
-                {failure.raw}
-              </code>
-            </details>
-          ) : null}
-        </div>
+        <Alert
+          variant={failure.tone === 'warn' ? 'warn' : 'danger'}
+          title={failure.headline}
+          className="text-xs"
+        >
+          {failure.guidance ? <p>{failure.guidance}</p> : null}
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            {failure.showBillingCta && features.billing ? (
+              <Button variant="secondary" size="xs" asChild>
+                <ConsoleLink to="/billing">Add credits in Billing</ConsoleLink>
+              </Button>
+            ) : null}
+            {failure.raw !== failure.headline ? (
+              <details>
+                <summary className="cursor-pointer text-[11px] font-medium text-text-muted hover:text-text-secondary">
+                  Technical details
+                </summary>
+                <code className="mt-1 block break-all font-mono text-[11px] text-text-muted">
+                  {failure.raw}
+                </code>
+              </details>
+            ) : null}
+          </div>
+        </Alert>
       ) : null}
 
       {/* Inline view tabs */}

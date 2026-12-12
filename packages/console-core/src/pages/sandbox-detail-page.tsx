@@ -1,4 +1,5 @@
 import { PageShell } from '../components/layout/page'
+import { useConsoleFeatures } from '../runtime/console-context'
 import { ConsoleLink as Link, useConsoleNavigate } from '../runtime/console-link'
 import {
   Activity,
@@ -162,6 +163,7 @@ export function SandboxDetailPage({
 }) {
   const { tab, file } = search
   const navigate = useConsoleNavigate()
+  const features = useConsoleFeatures()
   const query = useSandbox(sandboxId)
   const [terminalFor, setTerminalFor] = useState<string | undefined>(tab === 'terminal' ? sandboxId : undefined)
   useEffect(() => { if (tab === 'terminal') setTerminalFor(sandboxId) }, [tab, sandboxId])
@@ -195,21 +197,38 @@ export function SandboxDetailPage({
         <EmptyState
           className="h-full"
           icon={PackageX}
-          title="This machine is unavailable"
+          title="This machine was cleaned up or removed"
           description={
-            <>
-              <span className="font-mono">{sandboxId}</span> is unavailable in this workspace.
-              It may have been deleted or expired. Disappearing immediately after creation
-              is unexpected; contact support if it happens again.
-            </>
+            features.billing ? (
+              <>
+                <span className="font-mono text-text-secondary">{sandboxId}</span> is no longer
+                active in this workspace. Temporary Free Trial machines automatically stop after 1
+                hour, auto-pause after 5 minutes idle, and are deleted after 4 hours paused to keep
+                shared capacity fast. Add credits in Billing for unlimited uptime and persistent
+                storage.
+              </>
+            ) : (
+              <>
+                <span className="font-mono text-text-secondary">{sandboxId}</span> is no longer
+                available in this workspace. It may have been deleted or reclaimed at the end of
+                its lifetime or idle pause window.
+              </>
+            )
           }
           action={
-            <Button variant="secondary" size="sm" asChild>
-              <Link to="/machines">
-                <ArrowLeft />
-                Back to the fleet
-              </Link>
-            </Button>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              {features.billing ? (
+                <Button variant="primary" size="sm" asChild>
+                  <Link to="/billing">Add credits in Billing</Link>
+                </Button>
+              ) : null}
+              <Button variant="secondary" size="sm" asChild>
+                <Link to="/machines">
+                  <ArrowLeft />
+                  Back to machines
+                </Link>
+              </Button>
+            </div>
           }
         />
       )

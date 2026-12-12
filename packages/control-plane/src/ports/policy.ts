@@ -95,6 +95,7 @@ export interface SandboxEntitlementCheck {
   activeSandboxes?: number
   requestedCpuMilli?: number | undefined
   requestedMemoryMib?: number | undefined
+  requestedRootfsSizeMib?: number | undefined
 }
 
 export interface BuildEntitlementsPolicy {

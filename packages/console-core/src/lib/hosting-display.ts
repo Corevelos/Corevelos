@@ -162,17 +162,71 @@ export interface ReleaseFailureSummary {
   headline: string
   guidance?: string
   raw: string
+  tone?: 'warn' | 'danger'
+  showBillingCta?: boolean
+  badgeLabel?: string
 }
 
 /** Translates low-level release errors into plain guidance while keeping exact technical detail accessible. */
 export function summarizeReleaseFailure(failure: string): ReleaseFailureSummary {
   const trimmed = failure.trim()
   const lower = trimmed.toLowerCase()
+  if (lower.includes('free app reached its runtime deadline')) {
+    return {
+      headline: 'Free Trial runtime window ended',
+      guidance:
+        'Free Trial apps automatically stop and clean up after 1 hour. Redeploy to start a fresh session, or add credits in Billing for uninterrupted uptime.',
+      raw: trimmed,
+      tone: 'warn',
+      showBillingCta: true,
+      badgeLabel: 'Expired',
+    }
+  }
+  if (lower.includes('free trial expired')) {
+    return {
+      headline: 'Free Trial has ended',
+      guidance:
+        'Your 14-day Free Trial ended and temporary trial workloads were cleaned up. Add credits in Billing to redeploy and keep apps running.',
+      raw: trimmed,
+      tone: 'warn',
+      showBillingCta: true,
+      badgeLabel: 'Trial ended',
+    }
+  }
+  if (lower.includes('release image has expired')) {
+    return {
+      headline: 'Saved build image was cleaned up',
+      guidance:
+        'Inactive release images are automatically removed to free registry storage. Deploy again from your source repository to rebuild and launch.',
+      raw: trimmed,
+      tone: 'warn',
+      showBillingCta: false,
+      badgeLabel: 'Image expired',
+    }
+  }
+  if (
+    lower.includes('pause-locked') ||
+    lower.includes('workspace was suspended') ||
+    lower.includes('credit balance is exhausted') ||
+    lower.includes('billing enforcement') ||
+    lower.includes('spend cap')
+  ) {
+    return {
+      headline: 'Stopped due to workspace billing status',
+      guidance:
+        'Add credits or adjust your spend cap in Billing, then redeploy to bring this application back online.',
+      raw: trimmed,
+      tone: 'warn',
+      showBillingCta: true,
+      badgeLabel: 'Stopped',
+    }
+  }
   if (lower.includes('could not reach the hosting gateway') || lower.includes('sandbox egress')) {
     return {
       headline: 'The app started, but its secure network connector could not reach the hosting gateway.',
       guidance: 'Check outbound network reachability from this environment, then retry deployment.',
       raw: trimmed,
+      tone: 'danger',
     }
   }
   if (lower.includes('timed out') || lower.includes('readiness')) {
@@ -180,6 +234,7 @@ export function summarizeReleaseFailure(failure: string): ReleaseFailureSummary 
       headline: 'The app did not respond in time on its health check port.',
       guidance: 'Review the runtime logs below to confirm the app is listening on the configured port.',
       raw: trimmed,
+      tone: 'danger',
     }
   }
   if (lower.includes('image') && (lower.includes('pull') || lower.includes('denied') || lower.includes('unauthorized'))) {
@@ -187,11 +242,13 @@ export function summarizeReleaseFailure(failure: string): ReleaseFailureSummary 
       headline: 'Could not download the application container image.',
       guidance: 'Verify image access or add registry credentials in Settings.',
       raw: trimmed,
+      tone: 'danger',
     }
   }
   return {
     headline: trimmed,
     raw: trimmed,
+    tone: 'danger',
   }
 }
 

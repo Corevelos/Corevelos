@@ -170,7 +170,40 @@ export function describeError(error: unknown): { title: string; hint?: string } 
       hint: 'Use fewer resources or adjust workspace capacity.',
     }
   }
-  if ((error.code as string) === 'payment_required') return { title: fallback, hint: 'Check your workspace spend cap and billing status on the Billing page.' }
+  if ((error.code as string) === 'payment_required') {
+    const details = error.details && typeof error.details === 'object' ? (error.details as Record<string, unknown>) : undefined
+    if (details?.entitlement === 'maxRootfsSize') {
+      return {
+        title: fallback,
+        hint: 'Choose a smaller machine disk size, or add credits in Billing to unlock larger disks.',
+      }
+    }
+    if (details?.entitlement === 'allowPersistentVolumes') {
+      return {
+        title: fallback,
+        hint: 'Free Trial workspaces use temporary disk only. Add credits in Billing to unlock persistent volumes and snapshots.',
+      }
+    }
+    if (details?.trialExpired === true) {
+      return {
+        title: 'Your Free Trial has ended.',
+        hint: 'Temporary trial machines are automatically cleaned up after expiry. Purchase a credit pack in Billing to keep building.',
+      }
+    }
+    if (details?.enforcementState === 'pause_locked') {
+      return {
+        title: 'Workspace pause-locked.',
+        hint: 'Your balance reached $0.00. Add credits in Billing before the grace window ends to resume your machines cleanly.',
+      }
+    }
+    if (details?.enforcementState === 'suspended') {
+      return {
+        title: 'Workspace suspended — temporary workloads cleaned up.',
+        hint: 'Add credits in Billing to reactivate your workspace and launch new machines immediately.',
+      }
+    }
+    return { title: fallback, hint: 'Check your balance, plan limits, and spend cap on the Billing page.' }
+  }
 
   switch (error.code) {
     case 'network_unreachable':
@@ -193,16 +226,24 @@ export function describeError(error: unknown): { title: string; hint?: string } 
       return { title: 'The access token has expired.', hint: 'Sign in again to continue.' }
     case 'sandbox_not_found':
       return {
-        title: 'That machine does not exist.',
-        hint: 'It may have been reclaimed at the end of its lifetime, or it belongs to another account.',
+        title: 'This machine is no longer available.',
+        hint: 'It may have been deleted or automatically cleaned up after its lifetime or idle pause window ended.',
       }
     case 'file_not_found':
       return { title: fallback, hint: 'Check the path — it must be absolute inside the guest.' }
-    case 'quota_exceeded':
+    case 'quota_exceeded': {
+      const details = error.details && typeof error.details === 'object' ? (error.details as Record<string, unknown>) : undefined
+      if (details?.entitlement === 'maxPausedMachines') {
+        return {
+          title: fallback,
+          hint: 'Delete an idle paused machine, wait for automatic cleanup, or add credits in Billing for more paused slots.',
+        }
+      }
       return {
         title: fallback,
-        hint: 'Review your active machines or resource limits on the Billing page.',
+        hint: 'Review your active machines or plan limits on the Billing page.',
       }
+    }
     case 'upstream_rate_limited':
       return {
         title: 'The machine gateway is temporarily throttled.',
