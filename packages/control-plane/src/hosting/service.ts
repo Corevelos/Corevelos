@@ -3,7 +3,7 @@ import { Resolver } from 'node:dns/promises'
 import { z } from 'zod'
 import {
   HostedHostnameSchema, HostedServiceIdSchema, HostingPortSchema,
-  type CreateHostedService, type DeployCatalogApp, type HostedDomain, type HostedPortSuggestionRequest, type HostedReleaseSpec, type HostedRuntimeTemplateBounds, type HostedService, type HostingConnector, type ResizeHostedService,
+  type CreateHostedService, type DeployCatalogApp, type HostedDomain, type HostedPortSuggestionRequest, type HostedReleaseSpec, type HostedRuntimeTemplateBounds, type HostedService, type HostingConnector, type ResizeHostedService, type ResolveHostedImageRequest,
 } from '@corevelos/contract'
 import type { Db, Queryable } from '../db/pool.js'
 import { noopResourcePolicyHooks, type ResourcePolicyHooks } from '../ports/policy.js'
@@ -13,7 +13,8 @@ import type { AuthActor } from '../ports/auth.js'
 import { WildcardEdgeDnsAdapter, type HostingDnsConnectAdapter, type HostingEdgeDnsAdapter } from '../ports/hosting.js'
 import { AppError, badRequest, conflict, forbidden, notFound } from '../errors.js'
 import type { HostingConfig } from './config.js'
-import { GitHubAppClient, listGitHubSourceDirectory, readGitHubSourceFile, type SourceDirectoryEntry } from './github.js'
+import { GitHubAppClient, listGitHubSourceDirectory, readGitHubSourceFile, readPublicGitHubRepository, type SourceDirectoryEntry } from './github.js'
+import { resolveOciImageDigest } from './imageResolve.js'
 import { HostedReleaseStore, type ReleaseWork } from './releases.js'
 import { HostedRegistryCredentials } from './registry.js'
 import { HostedEnvironmentStore } from './environment.js'
@@ -1164,6 +1165,19 @@ export class HostingService {
       detectSource(source, read, listDirectory).catch(() => undefined),
     ])
     return detection ? { ...suggestion, detection } : suggestion
+  }
+
+  async inspectPublicGitHubRepo(actor: ProjectActor, projectId: string, repository: string) {
+    await this.projects.getAccessible(actor, projectId)
+    return readPublicGitHubRepository(repository, { signal: AbortSignal.timeout(4_000) })
+  }
+
+  async resolveImage(actor: ProjectActor, input: ResolveHostedImageRequest) {
+    await this.projects.getAccessible(actor, input.projectId)
+    return resolveOciImageDigest({
+      image: input.image,
+      ...(input.username && input.password ? { username: input.username, password: input.password } : {}),
+    })
   }
 
   async setServiceCompute(serviceId: string, cpu: number | null, memory: number | null) {

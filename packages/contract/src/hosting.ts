@@ -37,6 +37,25 @@ export const HostedReleaseTriggerSchema = z.enum(['manual', 'push', 'pull_reques
 const ReleaseCommandSchema = z.array(z.string().min(1).max(2048).regex(/^[^\u0000]*$/)).min(1).max(32)
 export const HostedImageReferenceSchema = z.string().max(512)
   .regex(/^[a-z0-9][a-z0-9._:/-]*@sha256:[a-f0-9]{64}$/, 'Use an OCI image pinned by SHA-256 digest.')
+export const ResolveHostedImageRequestSchema = z.strictObject({
+  projectId: ProjectIdSchema,
+  image: z.string().trim().min(1, 'Enter a container image reference.').max(512),
+  username: z.string().min(1).max(255).regex(/^[^:\x00-\x20\x7f]+$/, 'Enter a valid registry username.').optional(),
+  password: z.string().min(1).max(4096).optional(),
+}).refine(body => (body.username === undefined) === (body.password === undefined), {
+  path: ['username'],
+  message: 'Enter both the registry username and password or token.',
+})
+export const ResolveHostedImageResponseSchema = z.object({
+  image: HostedImageReferenceSchema,
+  registry: z.string().min(1).max(259),
+  repository: z.string().min(1).max(255),
+  tag: z.string().min(1).max(128).optional(),
+  digest: z.string().regex(/^sha256:[a-f0-9]{64}$/),
+  alreadyPinned: z.boolean(),
+})
+export type ResolveHostedImageRequest = z.output<typeof ResolveHostedImageRequestSchema>
+export type ResolveHostedImageResponse = z.output<typeof ResolveHostedImageResponseSchema>
 const gitCommit = z.string().regex(/^[a-f0-9]{40}$/)
 const gitRef = z.string().max(255).regex(/^[A-Za-z0-9_][A-Za-z0-9_./-]*$/)
   .refine(ref => !ref.includes('..') && !ref.endsWith('.') && ref.split('/').every(part =>
@@ -44,6 +63,11 @@ const gitRef = z.string().max(255).regex(/^[A-Za-z0-9_][A-Za-z0-9_./-]*$/)
 export const HostedGitHubRepositoryNameSchema = z.string().trim().toLowerCase().max(140)
   .regex(/^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9_.-]{1,100}$/)
   .refine(repository => !/\/(?:\.|\.\.)$/.test(repository) && !repository.endsWith('.git'), 'Enter the GitHub repository as owner/name.')
+export const HostedPublicGitHubRepoSchema = z.object({
+  repository: HostedGitHubRepositoryNameSchema,
+  defaultBranch: gitRef,
+})
+export type HostedPublicGitHubRepo = z.output<typeof HostedPublicGitHubRepoSchema>
 export const GitHubInstallationIdSchema = z.number().int().positive()
 export const HostedGitHubSourceSchema = z.strictObject({
   kind: z.literal('github'),

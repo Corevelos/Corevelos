@@ -1,6 +1,6 @@
 import { createHmac, createSign, timingSafeEqual } from 'node:crypto'
 import { z } from 'zod'
-import { GitHubBranchSchema, GitHubRepositorySchema } from '@corevelos/contract'
+import { GitHubBranchSchema, GitHubRepositorySchema, HostedPublicGitHubRepoSchema, type HostedPublicGitHubRepo } from '@corevelos/contract'
 import { AppError } from '../errors.js'
 
 const installationAccountSchema = z.object({
@@ -208,6 +208,71 @@ export async function listGitHubSourceDirectory(repository: string, path: string
     if (!data.success) throw unavailable()
     return data.data.map(({ name, type }) => ({ name, type }))
   } catch {
+    throw unavailable()
+  } finally {
+    await reader.cancel().catch(() => {})
+  }
+}
+
+const publicRepoMetadataLimit = 128 * 1024
+const publicRepoMetadataSchema = z.object({
+  full_name: z.string().min(1),
+  default_branch: z.string().min(1),
+  private: z.boolean(),
+})
+
+/**
+ * Fetches minimal metadata for a public GitHub repository so callers can use
+ * its true default branch (e.g. `master` vs `main`) and surface a clear 404
+ * when a repository is missing or private.
+ */
+export async function readPublicGitHubRepository(repository: string, options: {
+  signal: AbortSignal
+  apiBase?: string
+  fetchImpl?: typeof fetch
+}): Promise<HostedPublicGitHubRepo> {
+  const segments = repository.split('/').map(encodeURIComponent).join('/')
+  const url = (options.apiBase ?? 'https://api.github.com') + '/repos/' + segments
+  const unavailable = () => new AppError(502, 'upstream_error', 'Could not inspect the repository on GitHub.')
+  const response = await (options.fetchImpl ?? fetch)(url, {
+    headers: {
+      accept: 'application/vnd.github+json',
+      'x-github-api-version': '2022-11-28',
+      'user-agent': 'corevelos',
+    },
+    redirect: 'error',
+    signal: options.signal,
+  }).catch(() => { throw unavailable() })
+  if (!response.ok || !response.body) {
+    await response.body?.cancel().catch(() => {})
+    if (response.status === 404) {
+      throw new AppError(404, 'not_found', 'Public GitHub repository was not found. If it is private, connect GitHub to import it.')
+    }
+    throw unavailable()
+  }
+  const reader = response.body.getReader()
+  const chunks: Buffer[] = []
+  let bytes = 0
+  try {
+    for (;;) {
+      const { value, done } = await reader.read()
+      if (done) break
+      bytes += value.byteLength
+      if (bytes > publicRepoMetadataLimit) throw unavailable()
+      chunks.push(Buffer.from(value))
+    }
+    const raw = publicRepoMetadataSchema.safeParse(JSON.parse(Buffer.concat(chunks).toString('utf8')))
+    if (!raw.success || raw.data.private) {
+      throw new AppError(404, 'not_found', 'Public GitHub repository was not found. If it is private, connect GitHub to import it.')
+    }
+    const parsed = HostedPublicGitHubRepoSchema.safeParse({
+      repository: raw.data.full_name,
+      defaultBranch: raw.data.default_branch,
+    })
+    if (!parsed.success) throw unavailable()
+    return parsed.data
+  } catch (error) {
+    if (error instanceof AppError) throw error
     throw unavailable()
   } finally {
     await reader.cancel().catch(() => {})

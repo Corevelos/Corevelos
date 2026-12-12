@@ -5,14 +5,17 @@ import {
   GitHubRepositoriesResponseSchema,
   HostedReleaseSchema,
   HostedPortSuggestionSchema,
+  HostedPublicGitHubRepoSchema,
   HostedServiceSchema,
   HostedServiceSourceSchema,
   HostingConnectorSchema,
   HostingListSchema,
   ResizeHostedServiceResponseSchema,
+  ResolveHostedImageResponseSchema,
   type CreateHostedService,
   type HostedPortSuggestionRequest,
   type ResizeHostedService,
+  type ResolveHostedImageRequest,
 } from '@corevelos/contract'
 import { useQuery } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
@@ -139,6 +142,21 @@ export function useGitHubPortSuggestion(request: HostedPortSuggestionRequest | u
 
 export const startGitHubConnect = (body: { projectId?: string, serviceId?: string }) =>
   apiRequest(GitHubConnectUrlSchema, { method: 'POST', path: `${githubHostingPath}/connect`, body })
+
+export const inspectPublicGitHubRepo = (projectId: string, repository: string, signal?: AbortSignal) =>
+  apiRequest(HostedPublicGitHubRepoSchema, {
+    path: `${githubHostingPath}/public-repo`,
+    query: { projectId, repository },
+    signal,
+  })
+
+export const resolveHostedImage = (body: ResolveHostedImageRequest, signal?: AbortSignal) =>
+  apiRequest(ResolveHostedImageResponseSchema, {
+    method: 'POST',
+    path: '/hosting/images/resolve',
+    body,
+    signal,
+  })
 
 export const disconnectGitHubInstallation = (installationId: number) =>
   apiRequestVoid({ method: 'DELETE', path: `${githubHostingPath}/installations/${installationId}` })

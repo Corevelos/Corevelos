@@ -59,11 +59,11 @@ function formatBuildStage(phase?: string | null): string {
     case 'failed':
       return 'Failed'
     default:
-      return phase ? phase.charAt(0).toUpperCase() + phase.slice(1) : 'In progress'
+      return phase ? phase.charAt(0).toUpperCase() + phase.slice(1) : 'Deploying'
   }
 }
 
-function releaseStatusMeta(release: Pick<HostedRelease, 'status' | 'buildPhase'>): {
+export function releaseStatusMeta(release: Pick<HostedRelease, 'status' | 'buildPhase'>): {
   label: string
   tone: QuietStatusTone
 } {
@@ -71,9 +71,11 @@ function releaseStatusMeta(release: Pick<HostedRelease, 'status' | 'buildPhase'>
     case 'active':
       return { label: 'Active', tone: 'running' }
     case 'queued':
-      return { label: 'Waiting to start', tone: 'info' }
+      return { label: 'Queued', tone: 'info' }
     case 'deploying':
-      return { label: formatBuildStage(release.buildPhase), tone: 'info' }
+      return release.buildPhase === 'failed'
+        ? { label: 'Failed', tone: 'error' }
+        : { label: formatBuildStage(release.buildPhase), tone: 'info' }
     case 'failed':
       return { label: 'Failed', tone: 'error' }
     case 'cancelled':

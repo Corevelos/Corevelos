@@ -11,7 +11,11 @@ import {
 import { createElement, type ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 
-import { DeployCatalogView } from '@corevelos/console-core/features/catalog/hosted-apps'
+import {
+  DeployCatalogView,
+  hostedCatalogQueryKey,
+  type CatalogApp,
+} from '@corevelos/console-core/features/catalog/hosted-apps'
 import {
   DeployApplicationView,
   defaultServiceName,
@@ -25,7 +29,13 @@ import {
   parseDotenv,
 } from '@corevelos/console-core/features/networking/deploy/env-editor'
 import { formatStartCommand, parseStartCommand } from '@corevelos/console-core/features/networking/deploy/shell-command'
-import { parseGitHubUrl } from '@corevelos/console-core/features/networking/deploy/source-picker'
+import {
+  getAvailableSourceTabs,
+  parseContainerImageInput,
+  parseGitHubUrl,
+  resolveInitialSourceTab,
+  sourceTabForPick,
+} from '@corevelos/console-core/features/networking/deploy/source-picker'
 import { evaluateAppSizing, formatCompactCompute, matchVmSizeChoice } from '@corevelos/console-core/lib/vm-creation'
 
 async function renderWithRouter(node: () => ReactNode): Promise<string> {
@@ -44,8 +54,9 @@ async function renderWithRouter(node: () => ReactNode): Promise<string> {
 
 const PROJECT = `proj_${'b'.repeat(32)}`
 
-function render(props: Partial<DeployApplicationViewProps>) {
+function render(props: Partial<DeployApplicationViewProps>, seed?: (queryClient: QueryClient) => void) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  seed?.(queryClient)
   return renderWithRouter(() =>
     createElement(
       QueryClientProvider,
@@ -112,25 +123,147 @@ test('GitHub URLs, dotenv paste, env validation, and default names behave for re
 
   assert.equal(defaultServiceName('acme/My_Cool.App'), 'my-cool-app')
   assert.equal(defaultServiceName('ghcr.io/acme/api@sha256:abc'), 'api')
+
+  // Container image input parser handles tags, Docker Hub short names, docker pull, and pinned digests.
+  const ghcrTag = parseContainerImageInput('docker pull --platform linux/amd64 ghcr.io/Acme/API:v1.2')
+  assert.deepEqual(ghcrTag, {
+    ok: true,
+    normalized: 'ghcr.io/acme/api:v1.2',
+    registry: 'ghcr.io',
+    repository: 'acme/api',
+    tag: 'v1.2',
+    pinned: false,
+  })
+  const dockerShort = parseContainerImageInput('nginx:1.27')
+  assert.deepEqual(dockerShort, {
+    ok: true,
+    normalized: 'docker.io/library/nginx:1.27',
+    registry: 'docker.io',
+    repository: 'library/nginx',
+    tag: '1.27',
+    pinned: false,
+  })
+  const untagged = parseContainerImageInput('ghcr.io/acme/web')
+  assert.equal(untagged?.ok && untagged.tag, 'latest')
+  const pinnedDigest = `sha256:${'d'.repeat(64)}`
+  const pinned = parseContainerImageInput(`ghcr.io/acme/api:1.0@${pinnedDigest}`)
+  assert.deepEqual(pinned, {
+    ok: true,
+    normalized: `ghcr.io/acme/api@${pinnedDigest}`,
+    registry: 'ghcr.io',
+    repository: 'acme/api',
+    tag: '1.0',
+    digest: pinnedDigest,
+    pinned: true,
+  })
+  assert.equal(parseContainerImageInput('localhost:5000/app:v1')?.ok, false)
+  assert.equal(parseContainerImageInput('http://ghcr.io/acme/api:v1')?.ok, false)
+  assert.equal(parseContainerImageInput('   '), undefined)
 })
 
-test('Import step leads with the source choice and a step indicator', async () => {
+test('Import step places 3 source tabs (GitHub, Container image, Apps) above the deploy steps UI', async () => {
   const html = await render({ initialPreset: { id: 'github', title: 'Deploy app from GitHub', defaultSource: 'github' } })
   assert.doesNotMatch(html, /role="dialog"/)
   assert.match(html, />Deploy app from GitHub</)
+  assert.match(html, />Deploy from</)
+  assert.match(html, /aria-label="Deployment source"/)
   assert.match(html, /aria-label="Deploy steps"/)
   assert.match(html, /aria-current="step"[^>]*>.*?Import</s)
-  // Without the GitHub App only public URLs, images and templates are offered.
-  assert.match(html, /role="tab"[^>]*aria-selected="true"[^>]*>.*?Public Git URL</s)
+  // Without the GitHub App, the GitHub tab renders Public Git URL directly alongside Container image and Apps.
+  const tabButtons = html.match(/<button\b[^>]*role="tab"[^>]*>.*?<\/button>/gs) ?? []
+  assert.equal(tabButtons.length, 3)
+  assert.match(tabButtons[0]!, /aria-selected="true"[^>]*>.*?GitHub/s)
+  assert.equal(tabButtons.some((tab) => tab.includes('Public Git URL')), false)
+  assert.match(html, />Public Git URL</)
   assert.match(html, />Container image</)
-  assert.match(html, />Machine template</)
+  assert.match(html, />Apps</)
+  assert.doesNotMatch(html, />Machine template</)
   assert.doesNotMatch(html, />Connect GitHub</)
   assert.match(html, /placeholder="https:\/\/github.com\/owner\/repo"/)
+  assert.match(html, /Railpack or your Dockerfile/)
+  assert.match(html, />Deploy any public GitHub repository</)
+  assert.doesNotMatch(html, /bg-surface-raised/)
+  assert.match(html, /bg-secondary-bg/)
+
+  // Source tabs sit above the steps indicator, which sits above the active source panel.
+  const tablistIdx = html.indexOf('role="tablist"')
+  const stepsIdx = html.indexOf('aria-label="Deploy steps"')
+  const panelIdx = html.indexOf('role="tabpanel"')
+  assert.ok(tablistIdx >= 0 && stepsIdx > tablistIdx && panelIdx > stepsIdx, JSON.stringify({ tablistIdx, stepsIdx, panelIdx }))
+
+  // With the GitHub App enabled, there are still 3 orthogonal tabs; Public Git URL lives inside the GitHub tab.
+  const threeTabHtml = await render({ githubAppAvailable: true })
+  assert.equal((threeTabHtml.match(/role="tab"/g) ?? []).length, 3)
+  assert.match(threeTabHtml, /role="tab"[^>]*aria-selected="true"[^>]*>.*?GitHub</s)
+  assert.match(threeTabHtml, />Public Git URL</)
+  assert.match(threeTabHtml, />No connection needed</)
+  assert.match(threeTabHtml, />Container image</)
+  assert.match(threeTabHtml, />Apps</)
+  assert.doesNotMatch(threeTabHtml, />Machine template</)
+  assert.match(threeTabHtml, />Import a connected or public repository</)
+  assert.match(threeTabHtml, /Don’t have a repository ready\?/)
+
+  // Defaulting to a container image activates the image tab and advertises tag-to-digest auto-resolution.
+  const imageTabHtml = await render({
+    githubAppAvailable: true,
+    initialPreset: { id: 'image', defaultSource: 'image' },
+  })
+  assert.match(imageTabHtml, /role="tab"[^>]*aria-selected="true"[^>]*>.*?Container image</s)
+  assert.match(imageTabHtml, />Paste a tagged image or SHA-256 digest</)
+  assert.match(imageTabHtml, /placeholder="ghcr\.io\/acme\/api:latest"/)
+  assert.match(imageTabHtml, />Private registry\? Add sign-in</)
+
+  // Helper round-trips picks back to their exact source tab when returning from Configure.
+  const allTabs = getAvailableSourceTabs({ githubAvailable: true, githubAppAvailable: true, imageAvailable: true })
+  const noAppTabs = getAvailableSourceTabs({ githubAvailable: true, githubAppAvailable: false, imageAvailable: true })
+  const redeployTabs = getAvailableSourceTabs({
+    githubAvailable: true,
+    githubAppAvailable: true,
+    imageAvailable: true,
+    appsAvailable: false,
+  })
+  assert.deepEqual(allTabs.map((item) => item.id), ['github', 'image', 'apps'])
+  assert.deepEqual(noAppTabs.map((item) => item.id), ['github', 'image', 'apps'])
+  assert.deepEqual(redeployTabs.map((item) => item.id), ['github', 'image'])
+  assert.equal(resolveInitialSourceTab(allTabs, 'github'), 'github')
+  assert.equal(resolveInitialSourceTab(noAppTabs, 'github'), 'github')
+  assert.equal(resolveInitialSourceTab(allTabs, 'image'), 'image')
+  assert.equal(resolveInitialSourceTab(allTabs, 'apps'), 'apps')
+  assert.equal(
+    sourceTabForPick({ kind: 'github', repository: 'acme/web', branch: 'main', installationId: 7 }, allTabs),
+    'github',
+  )
+  assert.equal(
+    sourceTabForPick({ kind: 'github', repository: 'acme/web', branch: 'main', installationId: 7 }, noAppTabs),
+    'github',
+  )
+  assert.equal(sourceTabForPick({ kind: 'github', repository: 'acme/web', branch: 'main' }, allTabs), 'github')
+  assert.equal(sourceTabForPick({ kind: 'image', image: 'ghcr.io/acme/api@sha256:' + 'a'.repeat(64) }, allTabs), 'image')
+  assert.equal(
+    sourceTabForPick(
+      {
+        kind: 'catalog',
+        app: {
+          id: 'grafana',
+          name: 'Grafana',
+          description: 'Dashboards.',
+          version: '13.3.2',
+          access: 'https',
+          port: 3000,
+          enabled: true,
+        },
+      },
+      allTabs,
+    ),
+    'apps',
+  )
 })
 
 test('Configure step shows source, plain-language access, env editor, collapsed settings and a deploy rail', async () => {
   const html = await render({ initialSource: { kind: 'github', repository: 'acme/storefront', branch: 'main' } })
   assert.match(html, /aria-current="step"[^>]*>.*?Configure</s)
+  assert.match(html, /<button[^>]*>.*?<span>Import<\/span><\/button>/s)
+  assert.doesNotMatch(html, /bg-surface-raised/)
   assert.match(html, />acme\/storefront</)
   assert.match(html, />Public repository</)
   assert.match(html, /aria-label="Inspecting repository"/)
@@ -166,7 +299,8 @@ test('Configure step shows source, plain-language access, env editor, collapsed 
   for (const step of ['Clone', 'Build', 'Start &amp; check', 'Go live']) assert.match(html, new RegExp(`>${step}<`))
   assert.match(html, />acme\/storefront@main</)
   assert.match(html, />Ready to deploy</)
-  assert.match(html, />Deploy</)
+  assert.match(html, /<button[^>]*type="submit"[^>]*>Deploy<\/button>/)
+  assert.doesNotMatch(html, /⌘↵/)
   assert.match(html, />Deploy with the API</)
   assert.match(html, />Paste \.env</)
 })
@@ -211,15 +345,27 @@ test('Configure step degrades cleanly when encrypted environment storage is disa
   assert.doesNotMatch(html, />Add variable</)
 })
 
-test('Configure step for a container image skips build steps and asks for registry sign-in only when relevant', async () => {
+test('Configure step for a container image skips build steps, auto-detects HTTPS port, shows pinned source tag, and carries registry sign-in', async () => {
   const image = `ghcr.io/acme/api@sha256:${'c'.repeat(64)}`
-  const html = await render({ initialSource: { kind: 'image', image } })
-  assert.match(html, />Container image</)
+  const html = await render({
+    initialSource: {
+      kind: 'image',
+      image,
+      sourceTag: 'ghcr.io/acme/api:v1.2',
+      registryCredentials: { username: 'octocat', password: 'ghp_secret_value' },
+    },
+  })
+  assert.match(html, />Container image/)
+  assert.match(html, /pinned from/)
+  assert.match(html, />ghcr\.io\/acme\/api:v1\.2</)
   assert.match(html, />Pull image</)
   assert.doesNotMatch(html, />Clone</)
+  assert.match(html, /Port auto-detected · Health check \//)
+  assert.match(html, />Ready to deploy</)
   assert.match(html, />Private registry credentials</)
   assert.match(html, /Only needed if ghcr.io requires sign-in/)
   assert.match(html, /value="api"/)
+  assert.match(html, /value="octocat"/)
 })
 
 test('Deploy App respects runtimeTemplateBounds and Catalog Apps enforce minimum required compute', async () => {
@@ -271,4 +417,84 @@ test('Deploy App respects runtimeTemplateBounds and Catalog Apps enforce minimum
   assert.match(catalogHtml, /aria-label="Machine size"/)
   assert.match(catalogHtml, /Medium · 2 vCPU · 4 GB/)
   assert.equal((catalogHtml.match(/data-unavailable="true"/g) ?? []).length, 1)
+})
+
+test('Apps source tab renders live pre-configured catalog apps and launches DeployCatalogView in step 2', async () => {
+  const apps: CatalogApp[] = [
+    {
+      id: 'openclaw',
+      name: 'OpenClaw',
+      description: 'Run a private personal AI assistant.',
+      version: '2026.11.3',
+      access: 'private',
+      port: 8080,
+      enabled: false,
+      requiredVcpu: 2,
+      requiredMemoryMib: 4096,
+      defaultAdminUsername: 'admin',
+      usernameVariable: 'AUTH_USERNAME',
+    },
+    {
+      id: 'grafana',
+      name: 'Grafana',
+      description: 'Build dashboards for metrics, logs, and traces.',
+      version: '13.3.2',
+      access: 'https',
+      port: 3000,
+      enabled: true,
+      defaultAdminUsername: 'admin',
+      usernameVariable: 'GF_SECURITY_ADMIN_USER',
+    },
+    {
+      id: 'n8n',
+      name: 'n8n',
+      description: 'Build private workflow automations.',
+      version: '2.47.7',
+      access: 'private',
+      port: 5678,
+      enabled: true,
+      defaultAdminUsername: 'admin@corevelos.local',
+      usernameVariable: 'N8N_INITIAL_OWNER_EMAIL',
+    },
+  ]
+
+  const html = await render(
+    {
+      githubAppAvailable: true,
+      initialPreset: { id: 'apps', defaultSource: 'apps' },
+    },
+    (queryClient) => {
+      queryClient.setQueryData(hostedCatalogQueryKey, apps)
+    },
+  )
+
+  assert.match(html, /role="tab"[^>]*aria-selected="true"[^>]*>.*?Apps</s)
+  assert.match(html, />Pre-configured apps</)
+  assert.match(html, /role="radiogroup"[^>]*aria-label="Pre-configured apps"/)
+  assert.equal((html.match(/data-catalog-app-card=/g) ?? []).length, 3)
+  // Enabled apps come before unavailable apps and the first enabled app (Grafana) is pre-selected.
+  assert.ok(html.indexOf('data-catalog-app-card="grafana"') < html.indexOf('data-catalog-app-card="openclaw"'))
+  const grafanaRadio = html.match(/<input\b[^>]*value="grafana"[^>]*>/)?.[0] ?? ''
+  assert.match(grafanaRadio, /\bchecked(?:="")?\b/)
+  const openclawRadio = html.match(/<input\b[^>]*value="openclaw"[^>]*>/)?.[0] ?? ''
+  assert.match(openclawRadio, /\bdisabled(?:="")?\b/)
+  assert.match(html, />Port 3000</)
+  assert.match(html, />Port 5678</)
+  assert.match(html, />Unavailable</)
+  assert.match(html, />Continue with Grafana</)
+  assert.doesNotMatch(html, /Machine template ID/)
+  assert.doesNotMatch(html, /placeholder="tpl-/)
+  // Bottom catalog callout is hidden while already on the Apps tab.
+  assert.doesNotMatch(html, /Browse apps/)
+
+  // Step 2 renders DeployCatalogView directly with the Deploy steps bar and Change app action.
+  const step2Html = await render({
+    initialSource: { kind: 'catalog', app: apps[1]! },
+  })
+  assert.match(step2Html, />Deploy Grafana</)
+  assert.match(step2Html, /aria-label="Deploy steps"/)
+  assert.match(step2Html, /aria-current="step"[^>]*>.*?Configure</s)
+  assert.match(step2Html, />Change app</)
+  assert.match(step2Html, />Application &amp; Credentials</)
+  assert.match(step2Html, />App Data &amp; Persistence</)
 })

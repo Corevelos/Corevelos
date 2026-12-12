@@ -3,12 +3,13 @@ import {
   DeployCatalogAppSchema,
   HostedCatalogSchema,
   type HostedCatalogAppSchema,
+  type HostedService,
 } from '@corevelos/contract'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useConsoleNavigate } from '../../runtime/console-link'
 import { useConsoleSlots } from '../../runtime/console-context'
 import { ArrowLeft, Globe, HardDrive, LockKeyhole, ShieldCheck, Zap } from 'lucide-react'
-import { useEffect, useId, useMemo, useState } from 'react'
+import { useEffect, useId, useMemo, useState, type ReactNode } from 'react'
 import { z } from 'zod'
 import { PageBody, PageHeader, PageShell } from '../../components/layout/page'
 import { Alert } from '../../components/ui/alert'
@@ -55,10 +56,16 @@ export function DeployCatalogView({
   app,
   project,
   onClose,
+  backLabel = 'Templates',
+  topBanner,
+  onDeployed,
 }: {
   app: CatalogApp
   project: { id: string; name: string }
   onClose: () => void
+  backLabel?: string
+  topBanner?: ReactNode
+  onDeployed?: (service: HostedService) => void
 }) {
   const formId = useId()
   const navigate = useConsoleNavigate()
@@ -126,6 +133,10 @@ export function DeployCatalogView({
     onSuccess: ({ service }) => {
       markCurrentUserGraduated()
       void client.invalidateQueries({ queryKey: queryKeys.onboarding.root })
+      if (onDeployed) {
+        onDeployed(service)
+        return
+      }
       void navigate({
         to: '/machines',
         search: { project: service.projectId, service: service.id, section: 'deployments' },
@@ -173,7 +184,7 @@ export function DeployCatalogView({
             className="mb-1 inline-flex items-center gap-1.5 text-xs text-text-muted transition-colors hover:text-text-primary disabled:opacity-50"
           >
             <ArrowLeft className="size-3.5" aria-hidden />
-            <span>Templates</span>
+            <span>{backLabel}</span>
           </button>
           <div className="flex flex-wrap items-center gap-2">
             <h1>Deploy {app.name}</h1>
@@ -192,6 +203,7 @@ export function DeployCatalogView({
       </PageHeader>
 
       <PageBody contentClassName="max-w-5xl">
+        {topBanner}
         <form
           id={formId}
           className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_17.5rem] lg:items-start"

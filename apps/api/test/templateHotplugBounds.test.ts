@@ -7,11 +7,13 @@ import {
   templateMaxMemoryMib,
   templateMemoryMib,
 } from '@corevelos/control-plane/services/sandboxStartAdmission.js'
+import { MemoryTemplateStore } from '@corevelos/control-plane/templates/store.js'
+import type { CubeApiClient, CubeTemplateSummary } from '@corevelos/control-plane/services/cubeApiClient.js'
 import { parseOssConfig } from '../src/config.js'
 import { createOssApp } from '../src/app.js'
 import { runOssBootstrap } from '../src/bootstrap.js'
 import { createOssSchemaDb } from '../src/migrate.js'
-import { deriveOssTemplateMetadata } from '../src/templatesSync.js'
+import { deriveOssTemplateMetadata, syncOssHostTemplates } from '../src/templatesSync.js'
 import { InMemorySandboxDriver, startInMemoryCubeDouble } from './helpers/inMemoryRuntime.js'
 
 const TEST_DB_URL = process.env.DATABASE_URL ?? 'postgres://corevelos:devpassword@127.0.0.1:5432/corevelos_dev'
@@ -221,4 +223,154 @@ test('deriveOssTemplateMetadata recognizes codex-cli and desktop-cua templates',
     }),
     { name: 'RLVR Verifiable Code Judge', alias: 'corevelos-rlvr-code', isBase: false },
   )
+})
+
+test('syncOssHostTemplates publishes only the newest canonical build per alias and reconciles legacy duplicates', async () => {
+  const hostItems: CubeTemplateSummary[] = [
+    {
+      templateID: 'tpl-baseold001',
+      status: 'READY',
+      public: true,
+      aliases: [],
+      imageInfo: '127.0.0.1:15000/corevelos-local/base:clean@sha256:aaa',
+      createdAt: '2026-11-24T21:26:30Z',
+    },
+    {
+      templateID: 'tpl-basenew002',
+      status: 'READY',
+      public: true,
+      aliases: [],
+      imageInfo: '127.0.0.1:15000/corevelos-local/base:clean@sha256:bbb',
+      createdAt: '2026-12-09T22:25:27Z',
+    },
+    {
+      templateID: 'tpl-dockold001',
+      status: 'READY',
+      public: true,
+      aliases: [],
+      imageInfo: '127.0.0.1:15000/corevelos-local/docker:clean@sha256:ccc',
+      createdAt: '2026-11-24T21:30:59Z',
+    },
+    {
+      templateID: 'tpl-docknew002',
+      status: 'READY',
+      public: true,
+      aliases: [],
+      imageInfo: '127.0.0.1:15000/corevelos-local/docker:clean@sha256:ddd',
+      createdAt: '2026-12-09T22:28:02Z',
+    },
+    {
+      templateID: 'tpl-rawcustom1',
+      status: 'READY',
+      public: true,
+      aliases: [],
+      createdAt: '2026-12-01T00:00:00Z',
+    },
+  ]
+  const fakeCubeApi = {
+    listTemplates: async () => hostItems,
+  } as unknown as CubeApiClient
+
+  // 1. Fresh sync: only newest Base & Docker are published; superseded builds stay unpublished.
+  const store = new MemoryTemplateStore()
+  const first = await syncOssHostTemplates({
+    cubeApi: fakeCubeApi,
+    templateStore: store,
+    configuredDefault: 'base',
+  })
+  assert.equal(first.defaultTemplateId, 'tpl-basenew002')
+  const publishedAfterFresh = (await store.all()).filter((record) => record.published)
+  assert.deepEqual(
+    publishedAfterFresh.map((record) => [record.templateId, record.name, record.alias]).sort(),
+    [
+      ['tpl-basenew002', 'Base', 'corevelos-base'],
+      ['tpl-docknew002', 'Docker', 'corevelos-docker'],
+      ['tpl-rawcustom1', 'tpl-rawcustom1', null],
+    ],
+  )
+  assert.equal((await store.get('tpl-baseold001'))?.published, false)
+  assert.equal((await store.get('tpl-dockold001'))?.published, false)
+
+  // 2. Legacy DB reconciliation: pre-existing published unaliased duplicate is unpublished cleanly,
+  //    while user-owned private templates are never modified.
+  const legacyStore = new MemoryTemplateStore()
+  await legacyStore.insert({
+    templateId: 'tpl-basenew002',
+    source: 'platform',
+    ownerSub: '',
+    organizationId: null,
+    projectId: null,
+    createdAt: '2026-12-09T22:25:27Z',
+    image: '127.0.0.1:15000/corevelos-local/base:clean@sha256:bbb',
+    buildId: '',
+    name: 'Base',
+    alias: 'corevelos-base',
+    published: true,
+  })
+  await legacyStore.insert({
+    templateId: 'tpl-baseold001',
+    source: 'platform',
+    ownerSub: '',
+    organizationId: null,
+    projectId: null,
+    createdAt: '2026-11-24T21:26:30Z',
+    image: '127.0.0.1:15000/corevelos-local/base:clean@sha256:aaa',
+    buildId: '',
+    name: 'Base',
+    alias: null,
+    published: true,
+  })
+  await legacyStore.insert({
+    templateId: 'tpl-userowned1',
+    source: 'user',
+    ownerSub: 'user_local',
+    organizationId: null,
+    projectId: null,
+    createdAt: '2026-12-08T00:00:00Z',
+    image: '127.0.0.1:15000/corevelos-local/base:clean@sha256:eee',
+    buildId: '',
+    name: 'Base',
+    alias: null,
+    published: false,
+  })
+
+  await syncOssHostTemplates({
+    cubeApi: fakeCubeApi,
+    templateStore: legacyStore,
+    configuredDefault: 'base',
+  })
+  assert.equal((await legacyStore.get('tpl-basenew002'))?.published, true)
+  assert.equal((await legacyStore.get('tpl-baseold001'))?.published, false)
+  assert.equal((await legacyStore.get('tpl-userowned1'))?.source, 'user')
+
+  // 3. Rebuilding a newer Base promotes it and unpublishes the previous holder without duplicating.
+  hostItems.push({
+    templateID: 'tpl-basev30003',
+    status: 'READY',
+    public: true,
+    aliases: [],
+    imageInfo: '127.0.0.1:15000/corevelos-local/base:clean@sha256:fff',
+    createdAt: '2026-12-12T01:00:00Z',
+  })
+  const promoted = await syncOssHostTemplates({
+    cubeApi: fakeCubeApi,
+    templateStore: store,
+    configuredDefault: 'base',
+  })
+  assert.equal(promoted.defaultTemplateId, 'tpl-basev30003')
+  assert.equal((await store.get('tpl-basev30003'))?.published, true)
+  assert.equal((await store.get('tpl-basev30003'))?.alias, 'corevelos-base')
+  assert.equal((await store.get('tpl-basenew002'))?.published, false)
+  assert.equal((await store.get('tpl-basenew002'))?.alias, null)
+
+  // 4. Explicitly pinning configuredDefault preserves that template and never steals its alias.
+  const pinnedStore = new MemoryTemplateStore()
+  await syncOssHostTemplates({
+    cubeApi: fakeCubeApi,
+    templateStore: pinnedStore,
+    configuredDefault: 'tpl-baseold001',
+  })
+  assert.equal((await pinnedStore.get('tpl-baseold001'))?.published, true)
+  assert.equal((await pinnedStore.get('tpl-baseold001'))?.alias, 'corevelos-base')
+  assert.equal((await pinnedStore.get('tpl-basev30003'))?.published, false)
 })

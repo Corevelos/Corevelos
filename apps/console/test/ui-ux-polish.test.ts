@@ -18,7 +18,7 @@ import { TableContainer } from '@corevelos/console-core/components/ui/table'
 import { TooltipProvider } from '@corevelos/console-core/components/ui/tooltip'
 import { ApplicationWorkspace } from '@corevelos/console-core/features/networking/applications'
 import { hostingKeys } from '@corevelos/console-core/features/networking/api'
-import { ReleasesPanel } from '@corevelos/console-core/features/networking/releases-panel'
+import { ReleasesPanel, releaseStatusMeta } from '@corevelos/console-core/features/networking/releases-panel'
 import { SettingsPage } from '@corevelos/console-core/features/settings/settings-page'
 import { WorkspaceHeader } from '@corevelos/console-core/features/velos/workspace-header'
 import { queryKeys } from '@corevelos/console-core/lib/api/core-keys'
@@ -102,7 +102,7 @@ test('LiveQuotaHeader never uses yellow/amber highlight even when at capacity', 
   }
 })
 
-test('ApplicationWorkspace with an active deploying release shows the word Deploying strictly once', async () => {
+test('ApplicationWorkspace omits status next to the main title and shows the accurate status only inside the deployments list', async () => {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const projectId = `proj_${'a'.repeat(32)}`
   const serviceId = `svc_${'b'.repeat(32)}`
@@ -186,12 +186,28 @@ test('ApplicationWorkspace with an active deploying release shows the word Deplo
       ),
     )
 
-    const combined = `${workspaceHtml}\n${panelHtml}`
-    const deployingMatches = combined.match(/\bDeploying\b/gi) ?? []
-    assert.equal(deployingMatches.length, 1, `Expected "Deploying" strictly once, found ${deployingMatches.length}`)
-    assert.match(panelHtml, />Building</)
-    assert.doesNotMatch(panelHtml, /\bDeploying\b/i)
+    // Header must not display a status badge next to the main app title.
+    assert.match(workspaceHtml, /<h1[^>]*>acme-web<\/h1>/)
+    assert.doesNotMatch(workspaceHtml, /\bDeploying\b/i)
+    assert.doesNotMatch(workspaceHtml, /\bDeploy failed\b/i)
     assert.doesNotMatch(workspaceHtml, />Open application</)
+
+    // Status lives inside the Deployments container on the left side of owner/repo.
+    assert.match(panelHtml, />Building<\/span><\/span><span[^>]*>acme\/web<\/span>/)
+    assert.doesNotMatch(panelHtml, /\bDeploying\b/i)
+
+    // Verify all release status mappings are accurate.
+    assert.deepEqual(releaseStatusMeta({ status: 'queued' }), { label: 'Queued', tone: 'info' })
+    assert.deepEqual(releaseStatusMeta({ status: 'deploying' }), { label: 'Deploying', tone: 'info' })
+    assert.deepEqual(releaseStatusMeta({ status: 'deploying', buildPhase: 'checkout' }), { label: 'Checking out', tone: 'info' })
+    assert.deepEqual(releaseStatusMeta({ status: 'deploying', buildPhase: 'build' }), { label: 'Building', tone: 'info' })
+    assert.deepEqual(releaseStatusMeta({ status: 'deploying', buildPhase: 'publish' }), { label: 'Publishing', tone: 'info' })
+    assert.deepEqual(releaseStatusMeta({ status: 'deploying', buildPhase: 'complete' }), { label: 'Starting runtime', tone: 'info' })
+    assert.deepEqual(releaseStatusMeta({ status: 'deploying', buildPhase: 'failed' }), { label: 'Failed', tone: 'error' })
+    assert.deepEqual(releaseStatusMeta({ status: 'active' }), { label: 'Active', tone: 'running' })
+    assert.deepEqual(releaseStatusMeta({ status: 'failed' }), { label: 'Failed', tone: 'error' })
+    assert.deepEqual(releaseStatusMeta({ status: 'cancelled' }), { label: 'Cancelled', tone: 'outline' })
+    assert.deepEqual(releaseStatusMeta({ status: 'retired' }), { label: 'Previous', tone: 'neutral' })
   } finally {
     queryClient.clear()
   }

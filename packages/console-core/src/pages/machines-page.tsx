@@ -390,7 +390,7 @@ function ProjectResources({ search }: { search: MachinesPageSearch }) {
                         })
                       }}
                     >
-                      Deploy Docker image or template
+                      Deploy container image or app
                     </Button>
                     <Button asChild size="sm" variant="secondary">
                       <Link to="/templates" search={{ type: 'apps' }}>Browse app templates</Link>

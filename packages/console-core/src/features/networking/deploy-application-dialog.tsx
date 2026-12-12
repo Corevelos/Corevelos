@@ -40,11 +40,11 @@ import { Badge } from '../../components/ui/badge'
 import { Button } from '../../components/ui/button'
 import { Field } from '../../components/ui/field'
 import { Input } from '../../components/ui/input'
-import { Kbd } from '../../components/ui/kbd'
 import { Skeleton } from '../../components/ui/skeleton'
 import { Switch } from '../../components/ui/switch'
-import { ConsoleLink } from '../../runtime/console-link'
+import { Tabs } from '../../components/ui/tabs'
 import { useConsoleSlots } from '../../runtime/console-context'
+import { DeployCatalogView } from '../catalog/hosted-apps'
 import { apiRequest, apiRequestVoid } from '../../lib/api/client'
 import { useTemplate } from '../../lib/api/core-hooks'
 import { coreQueryKeys as queryKeys } from '../../lib/api/core-keys'
@@ -76,7 +76,16 @@ import { DeployCodePanel, type DeploySnippetInput } from './deploy/deploy-code-p
 import { EnvironmentEditor, envDraftError, type EnvDraft } from './deploy/env-editor'
 import { GitHubMark } from './deploy/github-mark'
 import { formatStartCommand, parseStartCommand } from './deploy/shell-command'
-import { SourcePicker, type SourceKind, type SourcePick } from './deploy/source-picker'
+import {
+  SourceTabPanels,
+  SourceTabsBar,
+  getAvailableSourceTabs,
+  resolveInitialSourceTab,
+  sourceTabForPick,
+  type SourceKind,
+  type SourcePick,
+  type SourceTab,
+} from './deploy/source-picker'
 import { networkSelectClass } from './service-dialogs'
 
 const ACCESS_ICONS = { https: Globe, private: LockKeyhole, tcp: Waypoints, worker: Workflow } as const
@@ -144,15 +153,42 @@ function initialPick(service: HostedService | undefined): SourcePick | undefined
   return { kind: 'github', repository: source.repository, branch: source.branch, installationId: source.installationId }
 }
 
+/** Stable React key for ConfigureDeployment that never serializes credentials. */
+function configurePickKey(pick: Exclude<SourcePick, { kind: 'catalog' }>): string {
+  if (pick.kind === 'github') return `github:${pick.installationId ?? ''}:${pick.repository}:${pick.branch}`
+  if (pick.kind === 'image') return `image:${pick.image}`
+  return `template:${pick.templateId}`
+}
+
 /**
- * Deploy an app: Import (choose a repository, image or template) → Configure
- * (one page with detected defaults and plain-language choices) → Deploy.
- * Every choice still maps 1:1 onto the hosted service, environment and release
- * APIs, so nothing here is UI-only state.
+ * Deploy an app: Import (choose a repository, container image, or pre-configured
+ * app) → Configure (one page with detected defaults and plain-language choices)
+ * → Deploy. Every choice maps 1:1 onto the hosted service, catalog, environment,
+ * and release APIs, so nothing here is UI-only state.
  */
 export function DeployApplicationView(props: DeployApplicationViewProps) {
   const { service, initialPreset, backLabel, onClose, projectName } = props
+  const tabs = useMemo(
+    () =>
+      getAvailableSourceTabs({
+        githubAvailable: props.githubAvailable,
+        githubAppAvailable: Boolean(props.githubAppAvailable),
+        imageAvailable: props.imageAvailable,
+        appsAvailable: !service,
+      }),
+    [props.githubAvailable, props.githubAppAvailable, props.imageAvailable, service],
+  )
+  const defaultTab = resolveInitialSourceTab(tabs, initialPreset?.defaultSource)
   const [pick, setPick] = useState<SourcePick | undefined>(() => props.initialSource ?? initialPick(service))
+  const [selectedTab, setSelectedTab] = useState<SourceTab | undefined>(() => {
+    const initial = props.initialSource ?? initialPick(service)
+    return initial ? sourceTabForPick(initial, tabs) : defaultTab
+  })
+  const [lastAppId, setLastAppId] = useState<string | undefined>(() =>
+    props.initialSource?.kind === 'catalog' ? props.initialSource.app.id : undefined,
+  )
+  const activeTab = selectedTab && tabs.some((item) => item.id === selectedTab) ? selectedTab : defaultTab
+  const activeTabMeta = activeTab ? tabs.find((item) => item.id === activeTab) ?? tabs[0] : undefined
   const [connectError, setConnectError] = useState('')
   const connectGitHub = useMutation({
     mutationFn: () => startGitHubConnect({ projectId: props.projectId, ...(service ? { serviceId: service.id } : {}) }),
@@ -164,6 +200,7 @@ export function DeployApplicationView(props: DeployApplicationViewProps) {
 
   if (!pick) {
     const title = service ? `Deploy ${service.name}` : initialPreset?.title ?? 'Deploy an app'
+    const hasAppsTab = tabs.some((item) => item.id === 'apps')
     return (
       <PageShell>
         <PageHeader className="py-3.5">
@@ -175,50 +212,100 @@ export function DeployApplicationView(props: DeployApplicationViewProps) {
             </div>
             <p className="mt-0.5 text-xs text-text-muted">
               {(!service && initialPreset?.description) ||
-                'Import a repository and we’ll detect how to build it, or run a container image or machine template.'}
+                'Import a repository and we’ll detect how to build it, run a container image, or launch a pre-configured app.'}
             </p>
           </div>
         </PageHeader>
-        <PageBody contentClassName="max-w-3xl">
-          <ImportSteps current="import" />
-          <SourcePicker
-            githubAppAvailable={Boolean(props.githubAppAvailable)}
-            githubAvailable={props.githubAvailable}
-            imageAvailable={props.imageAvailable}
-            defaultSource={initialPreset?.defaultSource}
-            connecting={connectGitHub.isPending}
-            onConnectGitHub={() => connectGitHub.mutate()}
-            onPick={setPick}
-          />
-          {connectError || connectGitHub.error ? (
-            <Alert variant="danger" role="alert">
-              {connectError || describeError(connectGitHub.error).title}
-            </Alert>
-          ) : null}
-          {!service && !initialPreset ? (
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border-default bg-surface-base px-5 py-4">
-              <div className="min-w-0">
-                <p className="text-sm font-medium text-text-primary">Don’t have a repository ready?</p>
-                <p className="mt-0.5 text-xs text-text-muted">
-                  Start with a pre-configured app from the catalog and launch in one click.
-                </p>
+        {activeTab && activeTabMeta ? (
+          <Tabs
+            value={activeTab}
+            onValueChange={(next) => setSelectedTab(next as SourceTab)}
+            className="flex min-h-0 flex-1 flex-col"
+          >
+            <SourceTabsBar tabs={tabs} value={activeTab} />
+            <PageBody contentClassName="max-w-3xl">
+              <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5">
+                <ImportSteps current="import" />
+                <p className="text-xs text-text-muted">{activeTabMeta.stepHint}</p>
               </div>
-              <Button asChild size="sm" variant="secondary">
-                <ConsoleLink to="/templates" search={{ type: 'apps' }}>
-                  Browse app templates
-                  <ChevronRight className="size-3.5" aria-hidden />
-                </ConsoleLink>
-              </Button>
-            </div>
-          ) : null}
-        </PageBody>
+              <SourceTabPanels
+                tabs={tabs}
+                projectId={props.projectId}
+                githubAppAvailable={Boolean(props.githubAppAvailable)}
+                connecting={connectGitHub.isPending}
+                initialAppId={lastAppId}
+                onConnectGitHub={() => connectGitHub.mutate()}
+                onPick={(next) => {
+                  setSelectedTab(sourceTabForPick(next, tabs))
+                  if (next.kind === 'catalog') setLastAppId(next.app.id)
+                  setPick(next)
+                }}
+              />
+              {connectError || connectGitHub.error ? (
+                <Alert variant="danger" role="alert">
+                  {connectError || describeError(connectGitHub.error).title}
+                </Alert>
+              ) : null}
+              {!service && !initialPreset && hasAppsTab && activeTab !== 'apps' ? (
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border-default bg-surface-base px-5 py-4">
+                  <div className="min-w-0">
+                    <p className="text-sm font-medium text-text-primary">
+                      {activeTab === 'github'
+                        ? 'Don’t have a repository ready?'
+                        : 'Want a pre-configured app instead?'}
+                    </p>
+                    <p className="mt-0.5 text-xs text-text-muted">
+                      Launch a ready-made app with start command, port, and storage pre-configured.
+                    </p>
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => setSelectedTab('apps')}
+                  >
+                    Browse apps
+                    <ChevronRight className="size-3.5" aria-hidden />
+                  </Button>
+                </div>
+              ) : null}
+            </PageBody>
+          </Tabs>
+        ) : (
+          <PageBody contentClassName="max-w-3xl">
+            <Alert variant="neutral" title="No deployment sources enabled">
+              Enable GitHub builds or container image releases on this deployment to create a new release.
+            </Alert>
+          </PageBody>
+        )}
       </PageShell>
+    )
+  }
+
+  if (pick.kind === 'catalog') {
+    return (
+      <DeployCatalogView
+        key={pick.app.id}
+        app={pick.app}
+        project={{ id: props.projectId, name: projectName ?? 'Project' }}
+        backLabel={backLabel ?? 'Machines'}
+        onClose={() => onClose()}
+        onDeployed={props.onDeployed}
+        topBanner={
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <ImportSteps current="configure" onBackToImport={() => setPick(undefined)} />
+            <Button type="button" size="xs" variant="ghost" onClick={() => setPick(undefined)}>
+              Change app
+            </Button>
+          </div>
+        }
+      />
     )
   }
 
   return (
     <ConfigureDeployment
-      key={JSON.stringify(pick)}
+      key={configurePickKey(pick)}
       {...props}
       pick={pick}
       onChangeSource={() => setPick(undefined)}
@@ -240,8 +327,14 @@ function BackButton({ label, onClick, disabled }: { label: string; onClick: () =
   )
 }
 
-/** Import → Configure → Deploy breadcrumb, so first-time users always know where they are. */
-function ImportSteps({ current }: { current: 'import' | 'configure' }) {
+/** Import → Configure → Deploy progress indicator, placed below the source switcher. */
+function ImportSteps({
+  current,
+  onBackToImport,
+}: {
+  current: 'import' | 'configure'
+  onBackToImport?: () => void
+}) {
   const steps = [
     { id: 'import', label: 'Import' },
     { id: 'configure', label: 'Configure' },
@@ -249,34 +342,52 @@ function ImportSteps({ current }: { current: 'import' | 'configure' }) {
   ] as const
   const index = steps.findIndex((step) => step.id === current)
   return (
-    <ol aria-label="Deploy steps" className="flex items-center gap-2 text-xs">
-      {steps.map((step, position) => (
-        <li key={step.id} className="flex items-center gap-2">
+    <ol aria-label="Deploy steps" className="flex flex-wrap items-center gap-2 text-xs">
+      {steps.map((step, position) => {
+        const completed = position < index
+        const active = position === index
+        const badge = (
           <span
-            aria-current={position === index ? 'step' : undefined}
+            aria-hidden
             className={cn(
-              'inline-flex items-center gap-1.5 font-medium',
-              position === index ? 'text-text-primary' : position < index ? 'text-text-secondary' : 'text-text-faint',
+              'flex size-5 items-center justify-center rounded-full text-[0.6875rem] tabular-nums ring-1 ring-inset',
+              completed
+                ? 'bg-primary text-text-on-brand ring-primary'
+                : active
+                  ? 'bg-surface-selected font-semibold text-tone-brand ring-border-brand'
+                  : 'text-text-faint ring-border-default',
             )}
           >
-            <span
-              aria-hidden
-              className={cn(
-                'flex size-4.5 items-center justify-center rounded-full text-[0.625rem] tabular-nums ring-1 ring-inset',
-                position < index
-                  ? 'bg-primary text-text-on-brand ring-primary'
-                  : position === index
-                    ? 'bg-surface-raised text-text-primary ring-border-strong'
-                    : 'text-text-faint ring-border-default',
-              )}
-            >
-              {position < index ? <Check className="size-2.5 stroke-[3]" /> : position + 1}
-            </span>
-            {step.label}
+            {completed ? <Check className="size-2.5 stroke-[3]" /> : position + 1}
           </span>
-          {position < steps.length - 1 ? <ChevronRight className="size-3 text-text-faint" aria-hidden /> : null}
-        </li>
-      ))}
+        )
+        return (
+          <li key={step.id} className="flex items-center gap-2">
+            {completed && step.id === 'import' && onBackToImport ? (
+              <button
+                type="button"
+                onClick={onBackToImport}
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-sm font-medium text-text-secondary transition-colors hover:text-text-primary"
+              >
+                {badge}
+                <span>{step.label}</span>
+              </button>
+            ) : (
+              <span
+                aria-current={active ? 'step' : undefined}
+                className={cn(
+                  'inline-flex items-center gap-1.5 font-medium',
+                  active ? 'text-text-primary' : completed ? 'text-text-secondary' : 'text-text-faint',
+                )}
+              >
+                {badge}
+                <span>{step.label}</span>
+              </span>
+            )}
+            {position < steps.length - 1 ? <ChevronRight className="size-3 text-text-faint" aria-hidden /> : null}
+          </li>
+        )
+      })}
     </ol>
   )
 }
@@ -334,7 +445,10 @@ function ConfigureDeployment({
   onDeployed,
   pick,
   onChangeSource,
-}: DeployApplicationViewProps & { pick: SourcePick; onChangeSource: () => void }) {
+}: DeployApplicationViewProps & {
+  pick: Exclude<SourcePick, { kind: 'catalog' }>
+  onChangeSource: () => void
+}) {
   const formId = useId()
   const ids = { name: useId(), access: useId(), size: useId(), env: useId(), build: useId() }
   const slots = useConsoleSlots()
@@ -347,7 +461,11 @@ function ConfigureDeployment({
   const kind = pick.kind
   const reference = pick.kind === 'github' ? pick.repository : pick.kind === 'image' ? pick.image : pick.templateId
 
-  const [name, setName] = useState(() => (service ? service.name : defaultServiceName(reference)))
+  const [name, setName] = useState(() =>
+    service
+      ? service.name
+      : defaultServiceName(pick.kind === 'template' && pick.templateName ? pick.templateName : reference),
+  )
   const [mode, setMode] = useState<HostedService['mode']>(service?.mode ?? initialPreset?.mode ?? 'https')
   const existingServiceCpu = service?.cpu ?? saved?.cpu
   const existingServiceMemory = service?.memory ?? saved?.memory
@@ -373,8 +491,12 @@ function ConfigureDeployment({
   const [autoDeploy, setAutoDeploy] = useState(saved?.autoDeploy ?? true)
   const [prPreviews, setPrPreviews] = useState(saved?.prPreviews ?? initialPreset?.prPreviews ?? false)
   const [envDrafts, setEnvDrafts] = useState<EnvDraft[]>([])
-  const [registryUser, setRegistryUser] = useState('')
-  const [registryPassword, setRegistryPassword] = useState('')
+  const [registryUser, setRegistryUser] = useState(() =>
+    pick.kind === 'image' ? pick.registryCredentials?.username ?? '' : '',
+  )
+  const [registryPassword, setRegistryPassword] = useState(() =>
+    pick.kind === 'image' ? pick.registryCredentials?.password ?? '' : '',
+  )
   // Templates have no default process, so their required start command must be visible.
   const [advancedOpen, setAdvancedOpen] = useState(kind === 'template')
   const [error, setError] = useState('')
@@ -382,6 +504,8 @@ function ConfigureDeployment({
   const templateDetail = useTemplate(kind === 'template' ? reference : null, {
     enabled: kind === 'template',
   })
+  const sourceTitle =
+    pick.kind === 'template' ? (pick.templateName || templateDetail.data?.name || reference) : reference
   const activeBounds = kind === 'template' ? templateDetail.data : runtimeTemplateBounds
   const sizing = useMemo(() => evaluateTemplateSizing(activeBounds), [activeBounds])
   const effectiveSizeChoice = resolveSizeChoiceForTemplate(sizeChoice, sizing, {
@@ -421,7 +545,7 @@ function ConfigureDeployment({
   const parsedCommand = parseStartCommand(startCommand)
   const argv = parsedCommand.ok ? parsedCommand.argv : undefined
 
-  const canAutoPort = Boolean(releaseTargetPortsAvailable) && kind === 'github' && mode === 'https'
+  const canAutoPort = Boolean(releaseTargetPortsAvailable) && (kind === 'github' || kind === 'image') && mode === 'https'
   const autoPort = canAutoPort && portMode === 'auto'
   const portRequest = useMemo(() => {
     if (!githubSource || !githubSource.ref) return undefined
@@ -637,7 +761,7 @@ function ConfigureDeployment({
           { icon: Rocket, label: 'Go live', detail: SERVICE_ACCESS[mode].label },
         ]
       : [
-          { icon: kind === 'image' ? Box : Layers, label: kind === 'image' ? 'Pull image' : 'Boot template', detail: reference },
+          { icon: kind === 'image' ? Box : Layers, label: kind === 'image' ? 'Pull image' : 'Boot template', detail: sourceTitle },
           { icon: HeartPulse, label: 'Start & check', detail: mode === 'https' ? `Waits for ${readiness.trim() || '/'} to respond` : 'Waits for the process to start' },
           { icon: Rocket, label: 'Go live', detail: SERVICE_ACCESS[mode].label },
         ]
@@ -662,7 +786,10 @@ function ConfigureDeployment({
       </PageHeader>
 
       <PageBody contentClassName="max-w-6xl">
-        <ImportSteps current="configure" />
+        <ImportSteps
+          current="configure"
+          onBackToImport={!(created.current && !service) && !busy ? onChangeSource : undefined}
+        />
         <form
           id={formId}
           ref={formRef}
@@ -694,8 +821,14 @@ function ConfigureDeployment({
                   </span>
                   <div className="min-w-0 flex-1">
                     <p className="flex min-w-0 items-center gap-1.5">
-                      <span className="truncate font-mono text-sm font-medium text-text-primary" title={reference}>
-                        {reference}
+                      <span
+                        className={cn(
+                          'truncate text-sm font-medium text-text-primary',
+                          sourceTitle === reference && 'font-mono',
+                        )}
+                        title={sourceTitle}
+                      >
+                        {sourceTitle}
                       </span>
                       {pick.kind === 'github' && pick.private ? <Lock className="size-3.5 shrink-0 text-text-faint" aria-label="Private repository" /> : null}
                       {kind === 'github' ? (
@@ -711,9 +844,26 @@ function ConfigureDeployment({
                       ) : null}
                     </p>
                     <p className="text-xs text-text-muted">
-                      {kind === 'github'
-                        ? connected ? 'Connected repository' : 'Public repository'
-                        : kind === 'image' ? 'Container image' : 'Machine template'}
+                      {kind === 'github' ? (
+                        connected ? 'Connected repository' : 'Public repository'
+                      ) : kind === 'image' ? (
+                        <>
+                          Container image
+                          {pick.kind === 'image' && pick.sourceTag ? (
+                            <>
+                              {' · pinned from '}
+                              <span className="font-mono text-text-secondary">{pick.sourceTag}</span>
+                            </>
+                          ) : null}
+                        </>
+                      ) : (
+                        <>
+                          Machine template
+                          {sourceTitle !== reference ? (
+                            <span className="ml-1.5 font-mono text-text-faint">{reference}</span>
+                          ) : null}
+                        </>
+                      )}
                     </p>
                   </div>
                   {!(created.current && !service) ? (
@@ -1036,6 +1186,8 @@ function ConfigureDeployment({
                           <span className="font-mono">Runs as {JSON.stringify(argv)}</span>
                         ) : detection?.startCommand ? (
                           `Detected: ${detection.startCommand}`
+                        ) : kind === 'image' ? (
+                          'Leave empty to use the container image’s default entrypoint and CMD.'
                         ) : (
                           'Leave empty to use the detected or image default.'
                         )
@@ -1085,7 +1237,9 @@ function ConfigureDeployment({
                         {autoPort
                           ? suggestedPort
                             ? `Expected ${suggestedPort}; confirmed after the app starts.`
-                            : 'Detected after the app starts.'
+                            : kind === 'image'
+                              ? 'Detected automatically after the container starts.'
+                              : 'Detected after the app starts.'
                           : kind !== 'github'
                             ? 'Enter the port your app binds to.'
                             : checking
@@ -1228,15 +1382,7 @@ function ConfigureDeployment({
                   </Alert>
                 ) : null}
                 <Button type="submit" variant="primary" size="lg" className="w-full justify-center" loading={busy}>
-                  {busy ? (
-                    'Deploying…'
-                  ) : (
-                    <>
-                      <Rocket className="size-4" aria-hidden />
-                      <span>Deploy</span>
-                      <Kbd className="ml-1 hidden bg-text-on-brand/12 text-text-on-brand ring-text-on-brand/20 sm:inline-flex">⌘↵</Kbd>
-                    </>
-                  )}
+                  {busy ? 'Deploying…' : 'Deploy'}
                 </Button>
                 <Button
                   type="button"

@@ -186,6 +186,8 @@ export async function syncOssHostTemplates(opts: {
       return true
     })
     .sort((left, right) => {
+      if (left.templateID === configuredDefault && right.templateID !== configuredDefault) return -1
+      if (right.templateID === configuredDefault && left.templateID !== configuredDefault) return 1
       const leftTime = left.createdAt ? Date.parse(left.createdAt) : 0
       const rightTime = right.createdAt ? Date.parse(right.createdAt) : 0
       if (Number.isFinite(leftTime) && Number.isFinite(rightTime) && rightTime !== leftTime) {
@@ -194,21 +196,126 @@ export async function syncOssHostTemplates(opts: {
       return left.templateID.localeCompare(right.templateID)
     })
 
+  const readyById = new Map(readyTemplates.map((item) => [item.templateID, item]))
+
   const existingRecords = await templateStore.all()
   const recordsById = new Map<string, TemplateRecord>(
     existingRecords.map((record) => [record.templateId, record]),
   )
-  const takenPlatformAliases = new Set<string>(
-    existingRecords
-      .filter((record) => record.source === 'platform' && record.alias !== null)
-      .map((record) => record.alias!),
-  )
+  const platformByAlias = new Map<string, TemplateRecord>()
+  for (const record of existingRecords) {
+    if (record.source === 'platform' && record.alias !== null) {
+      platformByAlias.set(record.alias, record)
+    }
+  }
 
   let syncedCount = 0
   for (const item of readyTemplates) {
-    if (recordsById.has(item.templateID)) continue
     const meta = deriveOssTemplateMetadata(item)
-    const alias = meta.alias && !takenPlatformAliases.has(meta.alias) ? meta.alias : null
+    const existing = recordsById.get(item.templateID)
+
+    if (existing) {
+      // Reconcile older unaliased duplicate platform builds left published by earlier sync runs.
+      if (
+        existing.source === 'platform' &&
+        existing.published &&
+        existing.alias === null &&
+        existing.templateId !== configuredDefault &&
+        meta.alias !== null
+      ) {
+        const canonical = platformByAlias.get(meta.alias)
+        if (
+          canonical &&
+          canonical.published &&
+          canonical.templateId !== existing.templateId &&
+          readyById.has(canonical.templateId)
+        ) {
+          const existingTime = Date.parse(item.createdAt ?? existing.createdAt)
+          const canonicalTime = Date.parse(
+            readyById.get(canonical.templateId)?.createdAt ?? canonical.createdAt,
+          )
+          const existingIsNewer =
+            canonical.templateId !== configuredDefault &&
+            Number.isFinite(existingTime) &&
+            Number.isFinite(canonicalTime) &&
+            existingTime > canonicalTime
+          try {
+            if (existingIsNewer) {
+              const promoted: TemplateRecord = {
+                ...existing,
+                name: meta.name,
+                alias: meta.alias,
+                published: true,
+              }
+              await templateStore.publishPlatform(promoted, configuredDefault)
+              recordsById.set(canonical.templateId, { ...canonical, alias: null, published: false })
+              recordsById.set(promoted.templateId, promoted)
+              platformByAlias.set(meta.alias, promoted)
+            } else {
+              await templateStore.update(existing.templateId, { published: false })
+              recordsById.set(existing.templateId, { ...existing, published: false })
+            }
+          } catch (err) {
+            logger?.warn(
+              { err, templateId: existing.templateId, canonicalTemplateId: canonical.templateId },
+              'Could not reconcile duplicate host template visibility',
+            )
+          }
+        }
+      }
+      continue
+    }
+
+    const holder = meta.alias ? platformByAlias.get(meta.alias) : undefined
+    const itemTime = item.createdAt ? Date.parse(item.createdAt) : Number.NaN
+    const holderTime = holder
+      ? Date.parse(readyById.get(holder.templateId)?.createdAt ?? holder.createdAt)
+      : Number.NaN
+    const holderStillReady = holder ? readyById.has(holder.templateId) : false
+    const supersedesHolder = Boolean(
+      meta.alias &&
+      holder &&
+      holder.published &&
+      holder.templateId !== configuredDefault &&
+      (!holderStillReady ||
+        (Number.isFinite(itemTime) && Number.isFinite(holderTime) && itemTime > holderTime)),
+    )
+
+    if (supersedesHolder && holder && meta.alias) {
+      const promoted: TemplateRecord = {
+        templateId: item.templateID,
+        source: 'platform',
+        ownerSub: '',
+        organizationId: null,
+        projectId: null,
+        createdAt: item.createdAt ?? new Date().toISOString(),
+        image: item.imageInfo ?? '',
+        buildId: item.jobID ?? '',
+        name: meta.name,
+        alias: meta.alias,
+        published: true,
+      }
+      try {
+        await templateStore.publishPlatform(promoted, configuredDefault)
+        recordsById.set(holder.templateId, { ...holder, alias: null, published: false })
+        recordsById.set(promoted.templateId, promoted)
+        platformByAlias.set(meta.alias, promoted)
+        syncedCount += 1
+        continue
+      } catch (err) {
+        logger?.warn(
+          { err, templateId: item.templateID, alias: meta.alias },
+          'Could not promote newer host template; keeping existing alias holder',
+        )
+      }
+    }
+
+    const aliasTaken = Boolean(meta.alias && platformByAlias.has(meta.alias))
+    const alias = meta.alias && !aliasTaken ? meta.alias : null
+    // When another canonical platform build already holds this alias, keep the
+    // superseded build registered in the DB but unpublished so the catalog does
+    // not show duplicate entries (e.g. two "Base" templates).
+    const published = !aliasTaken || item.templateID === configuredDefault
     const record: TemplateRecord = {
       templateId: item.templateID,
       source: 'platform',
@@ -220,21 +327,25 @@ export async function syncOssHostTemplates(opts: {
       buildId: item.jobID ?? '',
       name: meta.name,
       alias,
-      published: true,
+      published,
     }
     try {
       await templateStore.insert(record)
       recordsById.set(record.templateId, record)
-      if (alias) takenPlatformAliases.add(alias)
+      if (alias) platformByAlias.set(alias, record)
       syncedCount += 1
     } catch (err) {
       // Another replica or concurrent sync may have inserted the same template or alias.
-      const existing = await templateStore.get(item.templateID)
-      if (existing) {
-        recordsById.set(existing.templateId, existing)
+      const existingAfterConflict = await templateStore.get(item.templateID)
+      if (existingAfterConflict) {
+        recordsById.set(existingAfterConflict.templateId, existingAfterConflict)
       } else if (alias !== null) {
         try {
-          const withoutAlias: TemplateRecord = { ...record, alias: null }
+          const withoutAlias: TemplateRecord = {
+            ...record,
+            alias: null,
+            published: item.templateID === configuredDefault,
+          }
           await templateStore.insert(withoutAlias)
           recordsById.set(withoutAlias.templateId, withoutAlias)
           syncedCount += 1
@@ -254,7 +365,6 @@ export async function syncOssHostTemplates(opts: {
   }
 
   // Resolve the effective default template against actual READY host templates.
-  const readyById = new Map(readyTemplates.map((item) => [item.templateID, item]))
 
   let defaultTemplateId = configuredDefault
   let defaultResolvedFromHost = false

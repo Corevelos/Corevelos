@@ -11,7 +11,8 @@ import {
   GitHubBranchesResponseSchema, GitHubConnectCallbackSchema, GitHubConnectResultSchema, GitHubConnectStartSchema,
   GitHubConnectUrlSchema, GitHubInstallationIdSchema, GitHubInstallationSchema, GitHubRepositoriesResponseSchema,
   HostedServiceSourceSchema, RedeployHostedServiceSchema, ResizeHostedServiceResponseSchema, ResizeHostedServiceSchema, RetryHostedReleaseSchema, UpdateHostedServiceSourceSchema,
-  HostedPortSuggestionRequestSchema, HostedPortSuggestionSchema,
+  HostedGitHubRepositoryNameSchema, HostedPortSuggestionRequestSchema, HostedPortSuggestionSchema, HostedPublicGitHubRepoSchema,
+  ResolveHostedImageRequestSchema, ResolveHostedImageResponseSchema,
   CatalogAppIdSchema, CatalogDeploymentSchema, DeployCatalogAppSchema, HostedCatalogSchema,
 } from '@corevelos/contract'
 import { requireUser, type AuthActor } from '../ports/auth.js'
@@ -419,6 +420,31 @@ export const hostingRoutes: FastifyPluginAsyncZod<{
     }, request => {
       if (!enabled || !hosting.HOSTING_BUILD_TEMPLATE) throw conflict('GitHub source builds are disabled.')
       return services.suggestGitHubPort(requireUser(request), request.body)
+    })
+    routes.get('/github/public-repo', {
+      config: { rateLimit: { max: 30, timeWindow: '1 minute' } },
+      schema: {
+        tags,
+        security,
+        querystring: z.strictObject({ projectId: ProjectIdSchema, repository: HostedGitHubRepositoryNameSchema }),
+        response: { 200: HostedPublicGitHubRepoSchema },
+      },
+    }, request => {
+      if (!enabled || !hosting.HOSTING_BUILD_TEMPLATE) throw conflict('GitHub source builds are disabled.')
+      return services.inspectPublicGitHubRepo(requireUser(request), request.query.projectId, request.query.repository)
+    })
+    routes.post('/images/resolve', {
+      bodyLimit: 16 * 1024,
+      config: { rateLimit: { max: 30, timeWindow: '1 minute' } },
+      schema: {
+        tags,
+        security,
+        body: ResolveHostedImageRequestSchema,
+        response: { 200: ResolveHostedImageResponseSchema },
+      },
+    }, request => {
+      if (!enabled || !hosting.HOSTING_RELEASE_DOCKER_TEMPLATE) throw conflict('OCI deployments are disabled.')
+      return services.resolveImage(requireUser(request), request.body)
     })
     routes.post('/services/:id/releases/:releaseId/rollback', {
       schema: { tags, security, params: releaseParams, body: z.strictObject({ requestId: z.uuid(), useCurrentEnvironment: z.boolean().default(false) }), response: { 202: HostedReleaseSchema } },

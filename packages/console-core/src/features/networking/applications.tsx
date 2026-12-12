@@ -25,12 +25,11 @@ import { useActiveProject } from '../workspace/workspace-state'
 import { describeError, isNotFound } from '../../lib/api/errors'
 import { formatCompactCompute } from '../../lib/vm-creation'
 import { truncateId } from '../../lib/format'
-import { applicationStatus, SERVICE_ACCESS } from '../../lib/hosting'
+import { SERVICE_ACCESS } from '../../lib/hosting'
 import type { ApplicationSection, FleetSearch } from '../../lib/core-url-state'
 import { cn } from '../../lib/utils'
 import { useHostedService, useHosting } from './api'
 import { DeployApplicationView } from './deploy-application-dialog'
-import { QuietStatus } from './status-dot'
 
 const ApplicationDetails = lazy(() =>
   import('./application-details').then((m) => ({ default: m.ApplicationDetails })),
@@ -121,7 +120,6 @@ export function ApplicationWorkspace({ id, search }: { id: string; search: Fleet
   const showEnvironment = Boolean(capabilities?.environmentAvailable)
   const defaultSection =
     capabilities?.managedReleasesAvailable && service?.latestDeployment ? 'deployments' : 'access'
-  const status = service ? applicationStatus(service) : undefined
   const appPort =
     service?.activePort ?? (service?.latestDeployment && !service.sandboxId ? null : service?.port)
   const section: ApplicationSection =
@@ -178,7 +176,6 @@ export function ApplicationWorkspace({ id, search }: { id: string; search: Fleet
               <Icon className="size-3.5" />
             </span>
             <h1 className="truncate">{service?.name ?? 'Application'}</h1>
-            {status ? <QuietStatus tone={status.variant}>{status.label}</QuietStatus> : null}
           </div>
 
           {service ? (
