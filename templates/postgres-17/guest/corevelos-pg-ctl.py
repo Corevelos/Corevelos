@@ -345,10 +345,21 @@ def write_pg_configs(
     )
     write_owned_file(PGDATA / "postgresql.conf", pg_conf, mode=0o600)
 
+    ident_conf = "\n".join(
+        [
+            "# Corevelos Managed PostgreSQL pg_ident.conf",
+            "# Allow only local root (corevelos-pg-ctl) and postgres OS users over Unix socket",
+            "corevelos_local   root       postgres",
+            "corevelos_local   postgres   postgres",
+            "",
+        ]
+    )
+    write_owned_file(PGDATA / "pg_ident.conf", ident_conf, mode=0o600)
+
     hba_conf = "\n".join(
         [
             "# Corevelos Managed PostgreSQL pg_hba.conf",
-            "local   all             postgres                                peer",
+            "local   all             postgres                                peer map=corevelos_local",
             "local   all             all                                     scram-sha-256",
             "host    all             postgres        127.0.0.1/32            reject",
             "host    all             postgres        ::1/128                 reject",
