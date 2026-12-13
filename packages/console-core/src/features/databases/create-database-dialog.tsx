@@ -325,6 +325,7 @@ export function CreateDatabaseView({
             <div className="flex flex-wrap items-center gap-2">
               <h1>{createdDb.name}</h1>
               <Badge variant="outline">PostgreSQL {createdDb.version}</Badge>
+              <span className="shrink-0 text-xs font-medium tracking-wide text-tone-brand">Beta</span>
               <DatabaseStateBadge state={createdDb.state} />
               {projectName ? <Badge variant="outline">{projectName}</Badge> : null}
             </div>
@@ -523,6 +524,7 @@ export function CreateDatabaseView({
           <BackButton label={backLabel} disabled={busy} onClick={onClose} />
           <div className="flex flex-wrap items-center gap-2">
             <h1>Create a database</h1>
+            <span className="shrink-0 text-xs font-medium tracking-wide text-tone-brand">Beta</span>
             {projectName ? <Badge variant="outline">{projectName}</Badge> : null}
             {policy?.tierName ? <Badge variant="outline">{policy.tierName}</Badge> : null}
           </div>

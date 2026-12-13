@@ -304,6 +304,7 @@ export function DatabaseDetailPage({
             </span>
             <h1>{db.name}</h1>
             <Badge variant="outline">PostgreSQL {db.version}</Badge>
+            <span className="shrink-0 text-xs font-medium tracking-wide text-tone-brand">Beta</span>
             <DatabaseStateBadge state={db.state} />
             {db.parentDatabaseId ? (
               <Badge variant="info">

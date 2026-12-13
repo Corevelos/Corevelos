@@ -154,6 +154,7 @@ export function DatabasesPage({
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
             <h1>Databases</h1>
+            <span className="shrink-0 text-xs font-medium tracking-wide text-tone-brand">Beta</span>
             {activeProject ? <Badge variant="outline">{activeProject.name}</Badge> : null}
           </div>
           <p className="max-w-[70ch]">

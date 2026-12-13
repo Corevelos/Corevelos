@@ -136,6 +136,9 @@ test('DatabasesPage renders fleet table with auto-pause metadata and Studio acti
       createElement(QueryClientProvider, { client: queryClient }, createElement(DatabasesPage)),
     )
     assert.ok(html.includes('Databases'))
+    const listBetaMatch = html.match(/<h1>Databases<\/h1><span class="([^"]+)">Beta<\/span>/)
+    assert.ok(listBetaMatch, 'Expected plain Beta text beside Databases page heading')
+    assert.doesNotMatch(listBetaMatch[1]!, /\bbg-/, 'Databases Beta label must not have a background')
     assert.ok(html.includes('prod-app'))
     assert.ok(html.includes('PG 17'))
     assert.ok(html.includes('Running'))
@@ -176,6 +179,10 @@ test('DatabaseDetailPage renders all Studio tabs, metrics, and masked connection
     ]) {
       assert.ok(html.includes(expected), `Expected Studio UI to contain: ${expected}`)
     }
+
+    const detailBetaMatch = html.match(/PostgreSQL 17<\/span><span class="([^"]+)">Beta<\/span>/)
+    assert.ok(detailBetaMatch, 'Expected plain Beta text in DatabaseDetailPage header')
+    assert.doesNotMatch(detailBetaMatch[1]!, /\bbg-/, 'DatabaseDetailPage Beta label must not have a background')
 
     const settingsHtml = await renderWithRouter(
       () =>
@@ -298,6 +305,9 @@ test('CreateDatabaseView renders guided full-page launchpad matching Create VM &
     ]) {
       assert.ok(html.includes(expected), `Expected CreateDatabaseView to contain: ${expected}`)
     }
+    const createBetaMatch = html.match(/<h1>Create a database<\/h1><span class="([^"]+)">Beta<\/span>/)
+    assert.ok(createBetaMatch, 'Expected plain Beta text beside Create a database heading')
+    assert.doesNotMatch(createBetaMatch[1]!, /\bbg-/, 'CreateDatabaseView Beta label must not have a background')
     assert.ok(!html.includes('surface-raised'))
   } finally {
     queryClient.clear()
