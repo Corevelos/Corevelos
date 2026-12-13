@@ -135,18 +135,24 @@ test('template-builder resolves modes, filters eligible capture VMs, validates a
   const parsedSearch = TemplatesSearchSchema.parse({ create: 'image' })
   assert.equal(parsedSearch.create, 'image')
 
-  // Build VM sizing matches Railpack (up to 2 vCPU / 6 GiB) when hotplug is supported,
-  // and safely omits overrides on fixed-size templates.
+  // Build VM sizing defaults to base template size (so captured templates stay
+  // bootable on Free Trial 1 vCPU / 2 GiB and keep snapshot storage minimal),
+  // and scales up to Railpack size (2 vCPU / 6 GiB) under 'performance' when
+  // hotplug ceilings permit, safely omitting overrides on fixed-size templates.
   assert.equal(TEMPLATE_BUILD_MAX_TIMEOUT_SECONDS, 1200)
   assert.deepEqual(
     resolveTemplateBuildSizing({ cpu: 1000, memory: 2048, maxCpu: 8000, maxMemory: 16384 }),
+    {},
+  )
+  assert.deepEqual(
+    resolveTemplateBuildSizing({ cpu: 1000, memory: 2048, maxCpu: 8000, maxMemory: 16384 }, 'performance'),
     { cpu: 2000, memory: 6144 },
   )
   assert.deepEqual(
-    resolveTemplateBuildSizing({ cpu: 1000, memory: 2048, maxCpu: 2000, maxMemory: 4096 }),
+    resolveTemplateBuildSizing({ cpu: 1000, memory: 2048, maxCpu: 2000, maxMemory: 4096 }, 'performance'),
     { cpu: 2000, memory: 4096 },
   )
-  assert.deepEqual(resolveTemplateBuildSizing({ cpu: 1000, memory: 2048 }), {})
+  assert.deepEqual(resolveTemplateBuildSizing({ cpu: 1000, memory: 2048 }, 'performance'), {})
   assert.deepEqual(
     parseBuildQueueBusyError({ status: 429, retryAfterSeconds: 7, details: { reason: 'template_build_queue', scope: 'node' } }),
     { retryAfterSeconds: 7, scope: 'node' },

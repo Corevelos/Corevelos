@@ -68,6 +68,7 @@ import {
   resolveTemplateBuildSizing,
   validateOptionalAlias,
   type TemplateBuildMode,
+  type TemplateBuildSizingProfile,
 } from '../../lib/template-builder'
 import { sandboxDefaultTemplate, templateName } from '../../lib/templates'
 import { cn } from '../../lib/utils'
@@ -197,6 +198,7 @@ export function BuildImageView({
   const [templateNameInput, setTemplateNameInput] = useState(dockerRecovery?.name ?? '')
   const [aliasInput, setAliasInput] = useState(dockerRecovery?.alias ?? '')
   const [autoCleanup, setAutoCleanup] = useState(true)
+  const [buildSizeProfile, setBuildSizeProfile] = useState<TemplateBuildSizingProfile>('base')
 
   // ── Recipe mode (Base + Setup Script) ────────────────────────────────────
   const [recipeBaseId, setRecipeBaseId] = useState('')
@@ -457,10 +459,12 @@ export function BuildImageView({
   }
 
   /**
-   * Allocates a temporary template-build VM sized like hosted source builds
-   * (up to 2 vCPU / 6 GiB RAM when the base template supports hotplug, 20 min
-   * bounded lifetime). Automatically waits and retries when the build queue
-   * reports a retryable `429` queue slot wait.
+   * Allocates a temporary template-build VM (20-minute bounded lifetime).
+   * Defaults to the base template's native size so captured snapshots stay
+   * bootable on Free Trial (1 vCPU / 2 GiB) and can scale up via hotplug at
+   * launch; when `buildSizeProfile === 'performance'`, scales up to Railpack's
+   * 2 vCPU / 6 GiB build size on hotplug-enabled templates. Automatically waits
+   * and retries when the build queue reports a retryable `429` queue slot wait.
    */
   const createBuildVmWithQueue = async (
     params: {
@@ -472,8 +476,11 @@ export function BuildImageView({
       onQueued?: (attempt: number, retryAfterSeconds: number, scope: 'workspace' | 'node') => void
     },
   ) => {
-    const detail = await api.getTemplate(params.template, params.signal).catch(() => undefined)
-    const sizing = resolveTemplateBuildSizing(detail)
+    const detail =
+      buildSizeProfile === 'performance'
+        ? await api.getTemplate(params.template, params.signal).catch(() => undefined)
+        : undefined
+    const sizing = resolveTemplateBuildSizing(detail, buildSizeProfile)
     const maxAttempts = 24
     for (let attempt = 1; ; attempt++) {
       try {
@@ -531,7 +538,10 @@ export function BuildImageView({
         mode: 'recipe',
         stage: 'creating-vm',
         summary: 'Starting isolated temporary build VM…',
-        log: '==> Allocating temporary build VM (corevelos.templateBuild=true, up to 2 vCPU / 6 GiB)\n',
+        log:
+          buildSizeProfile === 'performance'
+            ? '==> Allocating temporary build VM (corevelos.templateBuild=true, build boost up to 2 vCPU / 6 GiB)\n'
+            : '==> Allocating temporary build VM (corevelos.templateBuild=true, base template size)\n',
       })
       const created = await createBuildVmWithQueue({
         template: recipeBaseId,
@@ -729,7 +739,10 @@ export function BuildImageView({
           mode: 'docker',
           stage: 'creating-vm',
           summary: 'Starting temporary Docker build VM…',
-          log: '==> Allocating temporary Docker build VM (up to 2 vCPU / 6 GiB)…\n',
+          log:
+            buildSizeProfile === 'performance'
+              ? '==> Allocating temporary Docker build VM (build boost up to 2 vCPU / 6 GiB)…\n'
+              : '==> Allocating temporary Docker build VM (base template size)…\n',
         })
         const sandbox = await createBuildVmWithQueue({
           template: record.templateId ?? dockerBase.templateId,
@@ -1319,6 +1332,64 @@ export function BuildImageView({
                   )}
                 </Field>
               </div>
+              {mode !== 'oci' ? (
+                <div className="mt-4 space-y-2 border-t border-border-subtle pt-4">
+                  <div className="flex flex-wrap items-baseline justify-between gap-2">
+                    <span className="text-xs font-medium text-text-primary">
+                      Build VM &amp; template minimum size
+                    </span>
+                    <span className="text-[0.7rem] text-text-muted">
+                      Snapshots preserve this size as the minimum boot floor (can scale up later).
+                    </span>
+                  </div>
+                  <div
+                    role="radiogroup"
+                    aria-label="Build VM size profile"
+                    className="grid gap-2.5 sm:grid-cols-2"
+                  >
+                    <button
+                      type="button"
+                      disabled={busy || Boolean(mode === 'docker' && dockerRecovery?.sandboxId)}
+                      aria-pressed={buildSizeProfile === 'base'}
+                      onClick={() => setBuildSizeProfile('base')}
+                      className={cn(
+                        'flex cursor-pointer flex-col gap-1 rounded-lg border px-3 py-2.5 text-left text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-60',
+                        buildSizeProfile === 'base'
+                          ? 'border-border-brand bg-surface-selected text-text-primary'
+                          : 'border-border-default bg-surface-base text-text-secondary hover:bg-secondary-bg-hover hover:text-text-primary',
+                      )}
+                    >
+                      <span className="flex items-center justify-between gap-2 font-medium text-text-primary">
+                        <span>Base size (1 vCPU / 2 GiB)</span>
+                        <Badge variant="brand" size="sm">Recommended</Badge>
+                      </span>
+                      <span className="text-[0.72rem] leading-snug text-text-muted">
+                        Bootable on Free Trial &amp; all plans. Scale up to 16 vCPU / 32 GiB at launch with lowest snapshot storage.
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy || Boolean(mode === 'docker' && dockerRecovery?.sandboxId)}
+                      aria-pressed={buildSizeProfile === 'performance'}
+                      onClick={() => setBuildSizeProfile('performance')}
+                      className={cn(
+                        'flex cursor-pointer flex-col gap-1 rounded-lg border px-3 py-2.5 text-left text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-60',
+                        buildSizeProfile === 'performance'
+                          ? 'border-border-brand bg-surface-selected text-text-primary'
+                          : 'border-border-default bg-surface-base text-text-secondary hover:bg-secondary-bg-hover hover:text-text-primary',
+                      )}
+                    >
+                      <span className="flex items-center justify-between gap-2 font-medium text-text-primary">
+                        <span>Build boost (2 vCPU / 6 GiB)</span>
+                        <Badge variant="neutral" size="sm">Paid launch</Badge>
+                      </span>
+                      <span className="text-[0.72rem] leading-snug text-text-muted">
+                        Faster heavy builds &amp; compiles. Permanently sets 2 vCPU / 6 GiB as the template’s minimum size.
+                      </span>
+                    </button>
+                  </div>
+                </div>
+              ) : null}
             </FormSection>
 
             {/* Step 3: Mode-specific source configuration */}

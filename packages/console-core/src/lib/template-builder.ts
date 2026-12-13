@@ -207,16 +207,28 @@ export function buildRecipeExecutionCommand(setupScript: string, verifyCommand?:
   return `bash -lc ${"'" + payload.replaceAll("'", "'\\''") + "'"}`
 }
 
+export type TemplateBuildSizingProfile = 'base' | 'performance'
+
 /**
- * Resolves safe CPU/memory overrides for a temporary template-build VM matching
- * hosted source builds (up to 2 vCPU / 6 GiB RAM). Only emits hotplug overrides
- * when the selected base template advertises `maxCpu`/`maxMemory` ceilings
- * above its baseline, aligned to whole vCPUs and 128 MiB memory steps.
+ * Resolves safe CPU/memory overrides for a temporary template-build VM.
+ *
+ * Cloud Hypervisor VM snapshots preserve the build VM's live CPU and memory as
+ * the captured template's permanent minimum boot floor (later launches can
+ * hotplug UP, never down). The default `'base'` profile therefore keeps the
+ * base template's native size (e.g. 1 vCPU / 2 GiB on corevelos-base and
+ * corevelos-docker) so Free Trial workspaces can immediately boot their
+ * captured template and retained snapshot storage stays minimal.
+ *
+ * Callers that want Railpack-sized build performance (up to 2 vCPU / 6 GiB RAM)
+ * can select `'performance'`, which emits hotplug overrides only when the base
+ * template advertises `maxCpu`/`maxMemory` ceilings above its baseline, aligned
+ * to whole vCPUs and 128 MiB memory steps.
  */
 export function resolveTemplateBuildSizing(
   detail?: Pick<TemplateDetail, 'cpu' | 'memory' | 'maxCpu' | 'maxMemory'>,
+  profile: TemplateBuildSizingProfile = 'base',
 ): { cpu?: number; memory?: number } {
-  if (!detail) return {}
+  if (!detail || profile === 'base') return {}
   const result: { cpu?: number; memory?: number } = {}
   if (
     detail.cpu !== undefined &&
