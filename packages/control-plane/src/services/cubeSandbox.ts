@@ -14,7 +14,6 @@ import type { FastifyBaseLogger } from 'fastify'
 import { randomUUID } from 'node:crypto'
 import {
   templateCpuMilli,
-  templateDiskMib,
   templateMaxCpuMilli,
   templateMaxMemoryMib,
   templateMemoryMib,
@@ -981,14 +980,7 @@ export class CubeSandboxService {
     const memory = templateMemoryMib(detail.createRequest)
     const maxCpu = templateMaxCpuMilli(detail.createRequest)
     const maxMemory = templateMaxMemoryMib(detail.createRequest)
-    const diskMib = templateDiskMib(detail.createRequest)
-    if (
-      cpu === undefined &&
-      memory === undefined &&
-      maxCpu === undefined &&
-      maxMemory === undefined &&
-      diskMib === undefined
-    ) {
+    if (cpu === undefined && memory === undefined && maxCpu === undefined && maxMemory === undefined) {
       return undefined
     }
     return {
@@ -996,7 +988,6 @@ export class CubeSandboxService {
       ...(memory === undefined ? {} : { memory }),
       ...(maxCpu === undefined ? {} : { maxCpu }),
       ...(maxMemory === undefined ? {} : { maxMemory }),
-      ...(diskMib === undefined ? {} : { diskMib }),
     }
   }
 
@@ -1011,14 +1002,11 @@ export class CubeSandboxService {
       template?: string
       cpu?: number
       memory?: number
-      rootfsSize?: string
       isReplacement?: boolean
     },
   ): Promise<void> {
-    const requestedRootfsSizeMib =
-      options.rootfsSize !== undefined ? parseRootfsSizeMib(options.rootfsSize) : undefined
     const bounds = options.template ? await this.getTemplateBounds(options.template) : undefined
-    if (bounds && (options.cpu !== undefined || options.memory !== undefined || requestedRootfsSizeMib !== undefined)) {
+    if (bounds && (options.cpu !== undefined || options.memory !== undefined)) {
       const baseCpu = bounds.cpu
       const baseMem = bounds.memory
       const bootCpuCeil = baseCpu === undefined ? undefined : Math.ceil(baseCpu / 1_000) * 1_000
@@ -1060,23 +1048,9 @@ export class CubeSandboxService {
           )
         }
       }
-      if (
-        requestedRootfsSizeMib !== undefined &&
-        bounds.diskMib !== undefined &&
-        requestedRootfsSizeMib < bounds.diskMib
-      ) {
-        const reqLabel = requestedRootfsSizeMib % 1024 === 0 ? `${requestedRootfsSizeMib / 1024} GiB` : `${requestedRootfsSizeMib} MiB`
-        const baseLabel = bounds.diskMib % 1024 === 0 ? `${bounds.diskMib / 1024} GiB` : `${bounds.diskMib} MiB`
-        throw badRequest(
-          `Requested disk size (${reqLabel}) is below the runtime template baseline (${baseLabel}). Root disk resize is scale-up only.`,
-        )
-      }
     }
 
-    if (
-      this.billing.enforcesEntitlements &&
-      (options.cpu !== undefined || options.memory !== undefined || requestedRootfsSizeMib !== undefined)
-    ) {
+    if (this.billing.enforcesEntitlements && (options.cpu !== undefined || options.memory !== undefined)) {
       const subject = this.billing.subjectOf(user)
       const requestedCpuMilli = options.cpu ?? bounds?.cpu
       const requestedMemoryMib = options.memory ?? bounds?.memory
@@ -1084,7 +1058,6 @@ export class CubeSandboxService {
         isReplacement: options.isReplacement ?? true,
         ...(requestedCpuMilli !== undefined ? { requestedCpuMilli } : {}),
         ...(requestedMemoryMib !== undefined ? { requestedMemoryMib } : {}),
-        ...(requestedRootfsSizeMib !== undefined ? { requestedRootfsSizeMib } : {}),
       })
     }
   }
@@ -1731,33 +1704,12 @@ export class CubeSandboxService {
     }
     let requestedCpuMilli: number | undefined = body.cpu
     let requestedMemoryMib: number | undefined = body.memory
-    let baseDiskMib: number | undefined
     const requestedRootfsSizeMib = body.rootfsSize !== undefined ? parseRootfsSizeMib(body.rootfsSize) : undefined
-    if (
-      this.templateKind(template) !== 'snapshot' &&
-      (this.billing.enforcesEntitlements || this.startAdmission || body.rootfsSize !== undefined)
-    ) {
+    if (this.templateKind(template) !== 'snapshot' && (this.billing.enforcesEntitlements || this.startAdmission)) {
       const tplDetail = await this.getCachedTemplateDetail(template)
       requestedCpuMilli = body.cpu ?? templateCpuMilli(tplDetail?.createRequest)
       requestedMemoryMib = body.memory ?? templateMemoryMib(tplDetail?.createRequest)
-      baseDiskMib = templateDiskMib(tplDetail?.createRequest)
     }
-    if (
-      baseDiskMib !== undefined &&
-      requestedRootfsSizeMib !== undefined &&
-      requestedRootfsSizeMib < baseDiskMib
-    ) {
-      const reqLabel = requestedRootfsSizeMib % 1024 === 0 ? `${requestedRootfsSizeMib / 1024} GiB` : `${requestedRootfsSizeMib} MiB`
-      const baseLabel = baseDiskMib % 1024 === 0 ? `${baseDiskMib / 1024} GiB` : `${baseDiskMib} MiB`
-      throw badRequest(
-        `Requested disk size (${reqLabel}) is below the template baseline (${baseLabel}). Root disk resize is scale-up only.`,
-      )
-    }
-    const upstreamRootfsSize =
-      body.rootfsSize !== undefined &&
-      (baseDiskMib === undefined || requestedRootfsSizeMib === undefined || requestedRootfsSizeMib > baseDiskMib)
-        ? body.rootfsSize
-        : undefined
     const timeoutSeconds = body.timeoutSeconds ?? this.defaultSandboxTimeoutSeconds
     const isTemplateBuilder =
       !isBuilder &&
@@ -1859,7 +1811,7 @@ export class CubeSandboxService {
           template,
           ...(body.cpu === undefined ? {} : { cpu: body.cpu }),
           ...(body.memory === undefined ? {} : { memory: body.memory }),
-          ...(upstreamRootfsSize === undefined ? {} : { rootfsSize: upstreamRootfsSize }),
+          ...(body.rootfsSize === undefined ? {} : { rootfsSize: body.rootfsSize }),
           timeoutMs: timeoutSeconds * 1000,
           // Stamp the owner and the billed subject upstream too, so an operator
           // reading CubeAPI directly can attribute a MicroVM without this process's
@@ -5209,12 +5161,10 @@ export class CubeSandboxService {
     const memory = templateMemoryMib(detail.createRequest)
     const maxCpu = templateMaxCpuMilli(detail.createRequest)
     const maxMemory = templateMaxMemoryMib(detail.createRequest)
-    const diskMib = templateDiskMib(detail.createRequest)
     if (cpu !== undefined) mapped.cpu = cpu
     if (memory !== undefined) mapped.memory = memory
     if (maxCpu !== undefined) mapped.maxCpu = maxCpu
     if (maxMemory !== undefined) mapped.maxMemory = maxMemory
-    if (diskMib !== undefined) mapped.diskMib = diskMib
     const annotations = detail.createRequest?.annotations
     if (annotations && Object.keys(annotations).length > 0) mapped.annotations = annotations
     return mapped
