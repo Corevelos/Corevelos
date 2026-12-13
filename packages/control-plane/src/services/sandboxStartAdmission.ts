@@ -111,6 +111,80 @@ export function templateMaxMemoryMib(request: { [key: string]: unknown } | null 
   return match[2] === 'Gi' ? value * 1024 : value
 }
 
+/**
+ * Extracts a template's baseline writable rootfs size (in MiB) from CubeMaster's
+ * persisted `createRequest`:
+ *   1. `annotations['cube.master.rootfs.writable_layer_size']` (e.g. `"6Gi"`, `"1G"`, `"2560Mi"`)
+ *   2. `annotations['cube.master.system_disk_size']` (whole GiB integer string, e.g. `"20"`)
+ *   3. `volumes[].volumeSource.emptyDir.sizeLimit` (fallback when annotations are absent)
+ */
+export function templateDiskMib(request: { [key: string]: unknown } | null | undefined): number | undefined {
+  if (!request || typeof request !== 'object') return undefined
+  const parseDiskQuantityMib = (quantity: unknown): number | undefined => {
+    if (typeof quantity !== 'string') return undefined
+    const trimmed = quantity.trim()
+    const match = /^(\d+(?:\.\d+)?)(Ki|Mi|Gi|Ti|K|M|G|T)?$/.exec(trimmed)
+    if (!match) return undefined
+    const amount = Number(match[1])
+    if (!Number.isFinite(amount) || amount <= 0) return undefined
+    const unit = match[2] ?? ''
+    const bytesByUnit: Record<string, number> = {
+      '': 1,
+      Ki: 1024,
+      Mi: MiB,
+      Gi: 1024 * MiB,
+      Ti: 1024 * 1024 * MiB,
+      K: 1000,
+      M: 1e6,
+      G: 1e9,
+      T: 1e12,
+    }
+    const bytes = amount * bytesByUnit[unit]!
+    if (!Number.isFinite(bytes) || bytes <= 0) return undefined
+    // Decimal `G`/`M` quantities in CubeMaster (e.g. "1G", "6G") map to whole
+    // GiB/MiB floors on ext4 images; keep exact MiB for binary units.
+    if (unit === 'G') return Math.round(amount * 1024)
+    if (unit === 'M') return Math.round(amount)
+    if (unit === 'T') return Math.round(amount * 1024 * 1024)
+    const mib = Math.ceil(bytes / MiB)
+    return Number.isSafeInteger(mib) && mib > 0 ? mib : undefined
+  }
+
+  const annotations = request.annotations
+  if (annotations && typeof annotations === 'object') {
+    const map = annotations as Record<string, unknown>
+    const writable = parseDiskQuantityMib(map['cube.master.rootfs.writable_layer_size'])
+    if (writable !== undefined) return writable
+    const rawSystemDisk = map['cube.master.system_disk_size']
+    if (typeof rawSystemDisk === 'number' && Number.isInteger(rawSystemDisk) && rawSystemDisk > 0) {
+      return rawSystemDisk * 1024
+    }
+    if (typeof rawSystemDisk === 'string') {
+      const trimmed = rawSystemDisk.trim()
+      if (/^[1-9]\d*$/.test(trimmed)) {
+        const gib = Number(trimmed)
+        if (Number.isSafeInteger(gib) && gib > 0) return gib * 1024
+      }
+      const parsedSys = parseDiskQuantityMib(trimmed)
+      if (parsedSys !== undefined) return parsedSys
+    }
+  }
+
+  const volumes = request.volumes
+  if (Array.isArray(volumes)) {
+    for (const entry of volumes) {
+      if (!entry || typeof entry !== 'object') continue
+      const vol = entry as Record<string, unknown>
+      const source = (vol.volumeSource ?? vol.volume_source) as Record<string, unknown> | undefined
+      const emptyDir = (source?.emptyDir ?? source?.empty_dir) as Record<string, unknown> | undefined
+      const sizeLimit = emptyDir?.sizeLimit ?? emptyDir?.size_limit
+      const parsed = parseDiskQuantityMib(sizeLimit)
+      if (parsed !== undefined) return parsed
+    }
+  }
+  return undefined
+}
+
 function busy(tier: SandboxStartClass, reason: WaitReason, saturateStatus: 429 | 503 = 503): AppError {
   const messages: Record<WaitReason, string> = {
     start_queue: 'Other machines are starting right now. Please try again in a few seconds.',

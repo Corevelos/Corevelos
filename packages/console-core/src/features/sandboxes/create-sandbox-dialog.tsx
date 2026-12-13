@@ -3,7 +3,7 @@ import {
   VolumeMountListSchema,
   createRequestSchemas,
 } from '@corevelos/contract'
-import { useConsoleSlots } from '../../runtime/console-context'
+import { useConsoleFeatures, useConsoleSlots } from '../../runtime/console-context'
 import { useConsoleNavigate } from '../../runtime/console-link'
 import {
   ArrowLeft,
@@ -43,20 +43,25 @@ import {
   buildDurationPresets,
   convertDurationUnit,
   describeLifetime,
+  effectiveTierDiskMib,
   evaluateTemplateSizing,
   formatCompactDuration,
-  formatSizeSpec,
+  formatDiskMibLabel,
+  formatFullSizeSpec,
   formatTemplateBaseSpec,
   generateMachineName,
   getVmSize,
   initialDurationState,
   parseDurationToSeconds,
+  resolveEffectiveDiskMib,
+  resolveRootfsSizeForPayload,
   resolveSizeChoiceForTemplate,
   type DurationUnit,
   type VmSizeChoice,
 } from '../../lib/vm-creation'
 import { ChoiceCard, FormSection, SegmentedControl, SelectionDot, SettingRow } from './create-vm/form-primitives'
 import { LaunchCodePanel } from './create-vm/launch-code-panel'
+import { RootDiskPicker } from './create-vm/root-disk-picker'
 import { SizePicker } from './create-vm/size-picker'
 import { TemplateGallery, templateCardModel } from './create-vm/template-gallery'
 import { TemplateIconTile } from '../templates/template-icons'
@@ -123,6 +128,7 @@ const ERROR_TOPIC: Readonly<Record<string, string>> = {
   probePort: 'health check',
   probePath: 'health check',
   volumeMounts: 'storage',
+  rootfsSize: 'storage',
 }
 
 /**
@@ -156,6 +162,7 @@ export function CreateSandboxView({
     envs: useId(),
   }
   const navigate = useConsoleNavigate()
+  const features = useConsoleFeatures()
   const slots = useConsoleSlots()
   const formRef = useRef<HTMLFormElement>(null)
   const { limits } = useLimits()
@@ -180,6 +187,7 @@ export function CreateSandboxView({
   const [userChoseTemplateDefault, setUserChoseTemplateDefault] = useState(
     initialPreset?.size === 'template',
   )
+  const [customDiskMib, setCustomDiskMib] = useState<number | undefined>(undefined)
   const [durationDraft, setDurationDraft] = useState(initialDuration.value)
   const [durationUnit, setDurationUnit] = useState<DurationUnit>(initialDuration.unit)
   const [runMode, setRunMode] = useState<MachineRunMode | undefined>(initialPreset?.runMode)
@@ -222,6 +230,19 @@ export function CreateSandboxView({
     effectiveSizeChoice === 'template' ? undefined : getVmSize(effectiveSizeChoice)
   const effectiveCpuMilli = selectedSize?.cpuMilli ?? sizing.baseCpuMilli
   const effectiveMemoryMib = selectedSize?.memoryMib ?? sizing.baseMemoryMib
+  const sizeDefaultDiskMib = selectedSize
+    ? effectiveTierDiskMib(selectedSize, sizing.baseDiskMib)
+    : sizing.baseDiskMib
+  const effectiveDiskMib = resolveEffectiveDiskMib({
+    selectedSize,
+    customDiskMib,
+    baseDiskMib: sizing.baseDiskMib,
+  })
+  const resolvedRootfsSize = resolveRootfsSizeForPayload(effectiveDiskMib, sizing.baseDiskMib)
+  const isCustomDisk =
+    customDiskMib !== undefined &&
+    effectiveDiskMib !== undefined &&
+    effectiveDiskMib !== sizeDefaultDiskMib
   const templateBaseSpec = formatTemplateBaseSpec(templateDetail.data)
   const templateCard = matchedTemplate
     ? templateCardModel(matchedTemplate, defaultTemplate?.templateId)
@@ -254,6 +275,7 @@ export function CreateSandboxView({
     setTemplate(initialPreset?.template ?? '')
     setSizeChoice(initialPreset?.size ?? DEFAULT_VM_SIZE_ID)
     setUserChoseTemplateDefault(initialPreset?.size === 'template')
+    setCustomDiskMib(undefined)
     setDurationDraft(nextDuration.value)
     setDurationUnit(nextDuration.unit)
     setRunMode(initialPreset?.runMode)
@@ -297,6 +319,7 @@ export function CreateSandboxView({
         name,
         template,
         sizeChoice: effectiveSizeChoice,
+        rootfsSize: resolvedRootfsSize ?? null,
         unlimited,
         timeoutSeconds: effectiveTimeoutValue,
         projectId: creationProjectId,
@@ -314,6 +337,7 @@ export function CreateSandboxView({
       name,
       template,
       effectiveSizeChoice,
+      resolvedRootfsSize,
       unlimited,
       effectiveTimeoutValue,
       creationProjectId,
@@ -412,13 +436,18 @@ export function CreateSandboxView({
     ? `${probeKind === 'http' ? 'HTTP' : 'TCP'}${probePort.trim() ? ` :${probePort.trim()}` : ''}${probeKind === 'http' && probePath.trim() ? probePath.trim() : ''}`
     : undefined
 
+  const rootDiskSummary =
+    effectiveDiskMib !== undefined ? `${formatDiskMibLabel(effectiveDiskMib)} root disk` : 'Template disk'
   const summaryRows: readonly { label: string; value: string; mono?: boolean }[] = [
     { label: 'Name', value: name.trim() || '—', mono: true },
     ...(projectName ? [{ label: 'Project', value: projectName }] : []),
     { label: 'Lifetime', value: lifetimeText },
     { label: 'Access', value: publicExposure ? 'Public preview links' : 'Private, token required' },
     { label: 'Restarts', value: `${restartOption.summary}${probeSummary ? ` · ${probeSummary}` : ''}` },
-    { label: 'Storage', value: mounts.length > 0 ? pluralize(mounts.length, 'volume') : 'Machine disk only' },
+    {
+      label: 'Storage',
+      value: mounts.length > 0 ? `${rootDiskSummary} + ${pluralize(mounts.length, 'volume')}` : rootDiskSummary,
+    },
     ...(environmentCount > 0 ? [{ label: 'Environment', value: pluralize(environmentCount, 'variable') }] : []),
   ]
 
@@ -570,7 +599,7 @@ export function CreateSandboxView({
                 step={2}
                 labelledBy={ids.size}
                 title="How much power does it need?"
-                description="CPU and memory reserved for this machine."
+                description="CPU, memory, and root disk reserved for this machine."
                 action={
                   sizing.known && sizing.supportsHotplug && effectiveSizeChoice !== 'template' ? (
                     <button
@@ -578,7 +607,8 @@ export function CreateSandboxView({
                       onClick={() => {
                         setSizeChoice('template')
                         setUserChoseTemplateDefault(true)
-                        clearFieldError('cpu', 'memory')
+                        setCustomDiskMib(undefined)
+                        clearFieldError('cpu', 'memory', 'rootfsSize')
                       }}
                       className="cursor-pointer rounded-sm px-1.5 py-0.5 text-xs text-text-muted transition-colors hover:bg-surface-hover hover:text-text-primary"
                     >
@@ -596,7 +626,26 @@ export function CreateSandboxView({
                   onChange={(id) => {
                     setSizeChoice(id)
                     setUserChoseTemplateDefault(false)
-                    clearFieldError('cpu', 'memory')
+                    setCustomDiskMib(undefined)
+                    clearFieldError('cpu', 'memory', 'rootfsSize')
+                  }}
+                />
+                <RootDiskPicker
+                  effectiveDiskMib={effectiveDiskMib}
+                  sizeDefaultDiskMib={sizeDefaultDiskMib}
+                  sizeName={selectedSize?.name}
+                  baseDiskMib={sizing.baseDiskMib}
+                  isCustom={isCustomDisk}
+                  disabled={pending}
+                  error={errors.rootfsSize}
+                  note={
+                    features.billing
+                      ? 'Thin-provisioned NVMe root disk — billed only on actual space used. Files persist across pauses; attach a persistent volume under Advanced settings to keep data after deletion.'
+                      : 'Thin-provisioned root disk. Files persist across pauses; attach a persistent volume under Advanced settings to keep data after deletion.'
+                  }
+                  onChange={(diskMib) => {
+                    setCustomDiskMib(diskMib)
+                    clearFieldError('rootfsSize')
                   }}
                 />
                 {sizeContext ? (
@@ -1046,7 +1095,7 @@ export function CreateSandboxView({
                     </p>
                     <p data-numeric className="truncate text-xs text-text-muted">
                       {selectedSize
-                        ? `${selectedSize.name} · ${formatSizeSpec(selectedSize)}`
+                        ? `${selectedSize.name} · ${formatFullSizeSpec(selectedSize, effectiveDiskMib)}`
                         : `Template default${templateBaseSpec ? ` · ${templateBaseSpec}` : ''}`}
                     </p>
                   </div>
@@ -1072,6 +1121,7 @@ export function CreateSandboxView({
               {slots.createVmCostSummary?.({
                 cpuMilli: effectiveCpuMilli,
                 memoryMib: effectiveMemoryMib,
+                diskMib: effectiveDiskMib,
                 unlimited,
                 timeoutSeconds: resolvedSeconds,
               })}

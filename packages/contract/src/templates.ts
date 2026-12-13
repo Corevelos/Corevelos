@@ -125,6 +125,12 @@ export const TemplateDetailSchema = TemplateSummarySchema.extend({
     .positive()
     .optional()
     .describe('Maximum hotplug memory ceiling in MiB when built with dynamic resize.'),
+  diskMib: z
+    .number()
+    .int()
+    .positive()
+    .optional()
+    .describe('Baseline writable rootfs size in MiB built into this template.'),
   /**
    * Upstream stores build provenance as free-form annotations on the create
    * request — kernel build, envd version, CoW backend, writable-layer size. They

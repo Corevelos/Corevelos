@@ -133,7 +133,26 @@ test('rootfsSize schema validates 512Mi multiples up to 1Pi and forwards rootfsS
     seenRootfsSize = options.rootfsSize
     return origCreate(options)
   }
-  const cube = await startInMemoryCubeDouble(driver)
+  const cube = await startInMemoryCubeDouble(driver, [
+    {
+      templateID: 'tpl-default',
+      status: 'READY',
+      public: true,
+      aliases: ['base'],
+      createdAt: '2026-12-10T00:00:00Z',
+    },
+  ])
+  cube.templateDetails.set('tpl-default', {
+    templateID: 'tpl-default',
+    status: 'READY',
+    public: true,
+    aliases: ['base'],
+    createdAt: '2026-12-10T00:00:00Z',
+    createRequest: {
+      annotations: { 'cube.master.rootfs.writable_layer_size': '6Gi' },
+      containers: [{ resources: { cpu: '1000m', mem: '2048Mi' } }],
+    },
+  })
   const env: NodeJS.ProcessEnv = {
     NODE_ENV: 'test',
     COREVELOS_AUTH_MODE: 'local',
@@ -142,6 +161,7 @@ test('rootfsSize schema validates 512Mi multiples up to 1Pi and forwards rootfsS
     E2B_API_URL: cube.baseUrl,
     E2B_API_KEY: 'oss-test-cube-key',
     PUBLIC_API_URL: 'http://localhost:8787',
+    CUBE_TEMPLATE_ID: 'tpl-default',
   }
   const config = parseOssConfig(env)
   let seenRequestedRootfsMib: number | undefined
@@ -165,10 +185,36 @@ test('rootfsSize schema validates 512Mi multiples up to 1Pi and forwards rootfsS
   })
   try {
     const boot = await runOssBootstrap({ db: schema.db, keys: app.keys, projects: app.projects, config })
+    const headers = { authorization: `Bearer ${boot.bootstrapApiKey}` }
+    await app.inject({ method: 'POST', url: '/api/v1/templates/sync', headers })
+
+    // Scale-down below template baseline (4Gi < 6Gi) is rejected with 400.
+    const shrinkRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/sandboxes',
+      headers,
+      payload: { rootfsSize: '4Gi' },
+    })
+    assert.equal(shrinkRes.statusCode, 400, shrinkRes.body)
+    assert.match(shrinkRes.body, /scale-up only/i)
+
+    // Matching baseline (6Gi === 6Gi) succeeds and omits redundant upstream rootfsSize.
+    seenRootfsSize = 'sentinel'
+    const sameRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/sandboxes',
+      headers,
+      payload: { rootfsSize: '6Gi' },
+    })
+    assert.equal(sameRes.statusCode, 201, sameRes.body)
+    assert.equal(seenRootfsSize, undefined)
+    assert.equal(seenRequestedRootfsMib, 6 * 1024)
+
+    // Scale-up above baseline (20Gi > 6Gi) forwards rootfsSize upstream.
     const res = await app.inject({
       method: 'POST',
       url: '/api/v1/sandboxes',
-      headers: { authorization: `Bearer ${boot.bootstrapApiKey}` },
+      headers,
       payload: { rootfsSize: '20Gi' },
     })
     assert.equal(res.statusCode, 201, res.body)

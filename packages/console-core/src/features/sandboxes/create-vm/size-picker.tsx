@@ -3,6 +3,8 @@ import { useId } from 'react'
 import { cn } from '../../../lib/utils'
 import {
   VM_SIZES,
+  effectiveTierDiskMib,
+  formatDiskSpec,
   formatSizeSpec,
   type TemplateSizingEvaluation,
   type VmSizeChoice,
@@ -11,7 +13,7 @@ import {
 import { SelectionDot, choiceCardClassName } from './form-primitives'
 
 /**
- * Five fixed sizes with a human name, the exact spec, and what each is good for.
+ * Five fixed sizes with a human name and exact compute + packed root disk spec.
  * Sizes the selected template cannot boot at stay visible (so the scale is
  * learnable) but are disabled with the reason on hover.
  */
@@ -33,6 +35,7 @@ export function SizePicker({
         const status = sizing.tiers[tier.id]
         const unavailable = !status.supported
         const checked = value === tier.id && !unavailable
+        const diskMib = effectiveTierDiskMib(tier, sizing.baseDiskMib)
         return (
           <label
             key={tier.id}
@@ -65,7 +68,17 @@ export function SizePicker({
             </span>
             {unavailable ? (
               <span className="mt-0.5 text-xs text-text-muted">Not available</span>
-            ) : null}
+            ) : (
+              <span
+                data-numeric
+                className={cn(
+                  'mt-0.5 text-[0.7rem] whitespace-nowrap tabular-nums',
+                  checked ? 'text-text-secondary' : 'text-text-muted',
+                )}
+              >
+                {formatDiskSpec(diskMib)}
+              </span>
+            )}
           </label>
         )
       })}

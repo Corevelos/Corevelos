@@ -52,9 +52,23 @@ export function parseRootfsSizeMib(value: string): number | undefined {
   return Number(mib)
 }
 
+/** Formats a valid positive MiB multiple into its canonical Kubernetes binary quantity (e.g. `10240 -> "10Gi"`, `2560 -> "2560Mi"`). */
+export function formatRootfsSizeMib(mib: number): string {
+  const whole = Math.round(mib)
+  if (whole >= 1024 && whole % 1024 === 0) return `${whole / 1024}Gi`
+  return `${whole}Mi`
+}
+
 function isValidRootfsSize(value: string): boolean {
   return parseRootfsSizeMib(value) !== undefined
 }
+
+export const RootfsSizeSchema = z
+  .string()
+  .min(3)
+  .max(24)
+  .refine(isValidRootfsSize, 'rootfsSize must be a Kubernetes quantity multiple of 512Mi up to 1Pi (e.g. "2560Mi", "4Gi", "20Gi")')
+  .describe('Optional writable rootfs target size (scale-up only, 512Mi step, max 1Pi, e.g. "10Gi", "20Gi").')
 
 export function createRequestSchemas(limits: ContractLimits) {
   const sandboxLifetime = z.coerce.number().int().pipe(z.union([
@@ -104,13 +118,7 @@ export function createRequestSchemas(limits: ContractLimits) {
         .refine((v) => v % 128 === 0, 'memory must be a 128 MiB multiple (ACPI DIMM hotplug step)')
         .optional()
         .describe('Optional post-restore memory override in MiB (within template [memory, maxMemory], 128 MiB step).'),
-      rootfsSize: z
-        .string()
-        .min(3)
-        .max(24)
-        .refine(isValidRootfsSize, 'rootfsSize must be a Kubernetes quantity multiple of 512Mi up to 1Pi (e.g. "2560Mi", "4Gi", "20Gi")')
-        .optional()
-        .describe('Optional writable rootfs target size (scale-up only, 512Mi step, max 1Pi, e.g. "4Gi", "20Gi").'),
+      rootfsSize: RootfsSizeSchema.optional(),
       backend: StorageBackendSchema.optional().describe('Inherit the template backend when omitted. jfs requires a configured JuiceFS COW backend.'),
       restartPolicy: RestartPolicySchema.optional(),
       restartBackoff: RestartBackoffSchema.optional(),

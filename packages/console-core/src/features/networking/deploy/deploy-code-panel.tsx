@@ -43,6 +43,7 @@ export interface DeploySnippetInput {
     readonly port?: number
     readonly cpu?: number
     readonly memory?: number
+    readonly rootfsSize?: string
   }
   readonly environment: readonly {
     readonly op: 'set'

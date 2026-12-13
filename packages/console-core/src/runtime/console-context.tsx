@@ -57,6 +57,7 @@ export interface ConsoleSlots {
   createVmCostSummary?: (props: {
     cpuMilli: number | undefined
     memoryMib: number | undefined
+    diskMib?: number | undefined
     unlimited: boolean
     timeoutSeconds: number | undefined
   }) => ReactNode
@@ -64,6 +65,7 @@ export interface ConsoleSlots {
   deployAppCostSummary?: (props: {
     cpuMilli: number | undefined
     memoryMib: number | undefined
+    diskMib?: number | undefined
     isGitHub?: boolean
     compact?: boolean
   }) => ReactNode

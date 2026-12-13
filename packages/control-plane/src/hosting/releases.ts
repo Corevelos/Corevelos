@@ -187,7 +187,7 @@ export class HostedReleaseStore {
       supersedeQueued?: boolean
       retryPublished?: boolean
       retryTargetPort?: number
-      resizeCompute?: { cpu: number | null; memory: number | null }
+      resizeCompute?: { cpu: number | null; memory: number | null; rootfsSize: string | null }
       catalogTransaction?: Queryable
       catalogRedeploy?: boolean
     },
@@ -199,8 +199,9 @@ export class HostedReleaseStore {
         catalog_app?: string
         cpu: number | null
         memory: number | null
+        rootfs_size: string | null
       }>(`
-        SELECT s.mode, s.candidate_sandbox_id, s.catalog_app, s.cpu, s.memory FROM hosted_services s JOIN projects p ON p.id=s.project_id
+        SELECT s.mode, s.candidate_sandbox_id, s.catalog_app, s.cpu, s.memory, s.rootfs_size FROM hosted_services s JOIN projects p ON p.id=s.project_id
         WHERE s.id=$1 AND s.deleted_at IS NULL AND p.archived_at IS NULL FOR UPDATE OF s`, [serviceId])
       if (!service) throw notFound('Hosted service not found.')
       if (service.catalog_app && (options?.retryPublished || (typeof input !== 'string' && !options?.catalogTransaction))) {
@@ -228,21 +229,23 @@ export class HostedReleaseStore {
         [serviceId, input, Boolean(retryFrom), Boolean(service.catalog_app && options?.catalogRedeploy), isResize])
         if (!previous) throw notFound(retryFrom ? 'No published image is available for this release.' : 'Previously active release not found.')
         if (isResize && options?.resizeCompute) {
-          const { cpu: _prevCpu, memory: _prevMem, ...baseSpec } = previous.spec
+          const { cpu: _prevCpu, memory: _prevMem, rootfsSize: _prevDisk, ...baseSpec } = previous.spec
           spec = {
             ...baseSpec,
             ...(options.resizeCompute.cpu !== null ? { cpu: options.resizeCompute.cpu } : {}),
             ...(options.resizeCompute.memory !== null ? { memory: options.resizeCompute.memory } : {}),
+            ...(options.resizeCompute.rootfsSize !== null ? { rootfsSize: options.resizeCompute.rootfsSize } : {}),
           }
         } else if (retryFrom) {
           spec = options?.retryTargetPort !== undefined
             ? { ...previous.spec, targetPort: options.retryTargetPort } : previous.spec
         } else {
-          const { cpu: _prevCpu, memory: _prevMem, ...baseSpec } = previous.spec
+          const { cpu: _prevCpu, memory: _prevMem, rootfsSize: _prevDisk, ...baseSpec } = previous.spec
           spec = {
             ...baseSpec,
             ...(service.cpu !== null ? { cpu: service.cpu } : {}),
             ...(service.memory !== null ? { memory: service.memory } : {}),
+            ...(service.rootfs_size !== null ? { rootfsSize: service.rootfs_size } : {}),
           }
         }
         builtImage = previous.built_image

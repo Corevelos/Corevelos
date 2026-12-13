@@ -285,10 +285,16 @@ export const hostingRoutes: FastifyPluginAsyncZod<{
         ...(runtimeTemplate ? { template: runtimeTemplate } : {}),
         ...(request.body.spec.cpu !== undefined ? { cpu: request.body.spec.cpu } : {}),
         ...(request.body.spec.memory !== undefined ? { memory: request.body.spec.memory } : {}),
+        ...(request.body.spec.rootfsSize !== undefined ? { rootfsSize: request.body.spec.rootfsSize } : {}),
         isReplacement: Boolean(service.sandboxId),
       })
       const release = await services.releases.enqueue(actor, service.id, request.body.requestId, request.body.spec)
-      await services.setServiceCompute(service.id, request.body.spec.cpu ?? null, request.body.spec.memory ?? null)
+      await services.setServiceCompute(
+        service.id,
+        request.body.spec.cpu ?? null,
+        request.body.spec.memory ?? null,
+        request.body.spec.rootfsSize ?? null,
+      )
       if (request.body.spec.source.kind === 'github' && request.body.spec.source.installationId &&
           !/^[a-f0-9]{40}$/.test(request.body.spec.source.ref)) {
         await services.saveServiceSource(actor, service.id, {
@@ -303,6 +309,7 @@ export const hostingRoutes: FastifyPluginAsyncZod<{
           command: request.body.spec.command ?? null,
           cpu: request.body.spec.cpu ?? null,
           memory: request.body.spec.memory ?? null,
+          rootfsSize: request.body.spec.rootfsSize ?? null,
           autoDeploy: request.body.autoDeploy ?? true,
           ...(request.body.prPreviews !== undefined ? { prPreviews: request.body.prPreviews } : {}),
         })
@@ -349,6 +356,7 @@ export const hostingRoutes: FastifyPluginAsyncZod<{
         details: {
           cpu: request.body.cpu,
           memory: request.body.memory,
+          ...(request.body.rootfsSize !== undefined ? { rootfsSize: request.body.rootfsSize } : {}),
           ...(result.release ? { releaseId: result.release.id } : {}),
         },
       })
@@ -358,11 +366,12 @@ export const hostingRoutes: FastifyPluginAsyncZod<{
       schema: { tags, security, params, body: UpdateHostedServiceSourceSchema, response: { 200: HostedServiceSourceSchema } },
     }, async request => {
       const actor = requireUser(request)
-      if (request.body.cpu != null || request.body.memory != null) {
+      if (request.body.cpu != null || request.body.memory != null || request.body.rootfsSize != null) {
         await app.sandboxes.validateHostedCompute(actor, {
           ...(hosting.HOSTING_RELEASE_DOCKER_TEMPLATE ? { template: hosting.HOSTING_RELEASE_DOCKER_TEMPLATE } : {}),
           ...(request.body.cpu != null ? { cpu: request.body.cpu } : {}),
           ...(request.body.memory != null ? { memory: request.body.memory } : {}),
+          ...(request.body.rootfsSize != null ? { rootfsSize: request.body.rootfsSize } : {}),
           isReplacement: true,
         })
       }

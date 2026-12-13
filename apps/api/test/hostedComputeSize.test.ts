@@ -17,13 +17,14 @@ import { InMemorySandboxDriver, startInMemoryCubeDouble } from './helpers/inMemo
 const TEST_DB_URL = process.env.DATABASE_URL ?? 'postgres://corevelos:devpassword@127.0.0.1:5432/corevelos_dev'
 
 class RecordingDriver extends InMemorySandboxDriver {
-  readonly creates: Array<{ template: string; cpu?: number; memory?: number }> = []
+  readonly creates: Array<{ template: string; cpu?: number; memory?: number; rootfsSize?: string }> = []
 
   override async create(options: Parameters<InMemorySandboxDriver['create']>[0]) {
     this.creates.push({
       template: options.template,
       ...(options.cpu !== undefined ? { cpu: options.cpu } : {}),
       ...(options.memory !== undefined ? { memory: options.memory } : {}),
+      ...(options.rootfsSize !== undefined ? { rootfsSize: options.rootfsSize } : {}),
     })
     return super.create(options)
   }
@@ -45,7 +46,11 @@ test('hosted compute sizing: bounds, sync entitlement checks, auto-deploy vs PR 
     createdAt: '2026-12-10T00:00:00Z',
     replicas: [{ status: 'READY', node_ip: '127.0.0.1' }],
     createRequest: {
-      annotations: { 'cube.master.vm.max_cpu': '16', 'cube.master.vm.max_memory_mb': '32768' },
+      annotations: {
+        'cube.master.vm.max_cpu': '16',
+        'cube.master.vm.max_memory_mb': '32768',
+        'cube.master.rootfs.writable_layer_size': '6Gi',
+      },
       containers: [{ resources: { cpu: '1000m', mem: '2048Mi' } }],
     },
   })
@@ -57,7 +62,11 @@ test('hosted compute sizing: bounds, sync entitlement checks, auto-deploy vs PR 
     createdAt: '2026-12-10T00:00:00Z',
     replicas: [{ status: 'READY', node_ip: '127.0.0.1' }],
     createRequest: {
-      annotations: { 'cube.master.vm.max_cpu': '16', 'cube.master.vm.max_memory_mb': '32768' },
+      annotations: {
+        'cube.master.vm.max_cpu': '16',
+        'cube.master.vm.max_memory_mb': '32768',
+        'cube.master.rootfs.writable_layer_size': '10Gi',
+      },
       containers: [{ resources: { cpu: '2000m', mem: '4096Mi' } }],
     },
   })
@@ -91,6 +100,7 @@ test('hosted compute sizing: bounds, sync entitlement checks, auto-deploy vs PR 
 
   let maxAllowedCpuMilli = 8000
   let maxAllowedMemoryMib = 16384
+  let maxAllowedRootfsMib = 100 * 1024
   const policy: ResourcePolicyHooks = {
     ...noopResourcePolicyHooks,
     enabled: true,
@@ -101,6 +111,9 @@ test('hosted compute sizing: bounds, sync entitlement checks, auto-deploy vs PR 
         (options?.requestedMemoryMib !== undefined && options.requestedMemoryMib > maxAllowedMemoryMib)
       ) {
         throw new AppError(402, 'payment_required', 'This machine size exceeds your tier limit.')
+      }
+      if (options?.requestedRootfsSizeMib !== undefined && options.requestedRootfsSizeMib > maxAllowedRootfsMib) {
+        throw new AppError(402, 'payment_required', 'Requested disk size exceeds your tier limit.')
       }
     },
   }
@@ -120,16 +133,16 @@ test('hosted compute sizing: bounds, sync entitlement checks, auto-deploy vs PR 
     const listRes = await app.inject({ method: 'GET', url: `/api/v1/hosting/services?projectId=${project.id}`, headers })
     assert.equal(listRes.statusCode, 200, listRes.body)
     const listBody = listRes.json() as { runtimeTemplateBounds?: Record<string, number> }
-    assert.deepEqual(listBody.runtimeTemplateBounds, { cpu: 1000, memory: 2048, maxCpu: 16000, maxMemory: 32768 })
+    assert.deepEqual(listBody.runtimeTemplateBounds, { cpu: 1000, memory: 2048, maxCpu: 16000, maxMemory: 32768, diskMib: 6144 })
 
-    // 2. Catalog exposes per-app templateBounds.
+    // 2. Catalog exposes per-app templateBounds including diskMib.
     const catalogRes = await app.inject({ method: 'GET', url: '/api/v1/hosting/catalog', headers })
     assert.equal(catalogRes.statusCode, 200, catalogRes.body)
     const catalogItems = catalogRes.json() as Array<{ id: string; templateBounds?: Record<string, number> }>
     const openclaw = catalogItems.find(item => item.id === 'openclaw')
     const grafana = catalogItems.find(item => item.id === 'grafana')
-    assert.deepEqual(openclaw?.templateBounds, { cpu: 2000, memory: 4096, maxCpu: 16000, maxMemory: 32768 })
-    assert.deepEqual(grafana?.templateBounds, { cpu: 1000, memory: 2048, maxCpu: 16000, maxMemory: 32768 })
+    assert.deepEqual(openclaw?.templateBounds, { cpu: 2000, memory: 4096, maxCpu: 16000, maxMemory: 32768, diskMib: 10240 })
+    assert.deepEqual(grafana?.templateBounds, { cpu: 1000, memory: 2048, maxCpu: 16000, maxMemory: 32768, diskMib: 6144 })
 
     // 3. Create service + synchronously reject out-of-bounds (32 vCPU > maxCpu 16 vCPU) and over-tier (16 vCPU > 8 vCPU).
     const svcRes = await app.inject({
@@ -164,27 +177,52 @@ test('hosted compute sizing: bounds, sync entitlement checks, auto-deploy vs PR 
     })
     assert.equal(overTier.statusCode, 402, overTier.body)
 
-    // 4. Deploy a valid Large (4 vCPU / 8 GB) release and verify cpu/memory persist on release & service.
+    const diskBelowBase = await app.inject({
+      method: 'POST',
+      url: `/api/v1/hosting/services/${svc.id}/releases`,
+      headers,
+      payload: {
+        requestId: randomUUID(),
+        spec: { source: { kind: 'image', image: imageRef }, cpu: 1000, memory: 2048, rootfsSize: '4Gi', readinessPath: '/' },
+      },
+    })
+    assert.equal(diskBelowBase.statusCode, 400, diskBelowBase.body)
+
+    const diskOverTier = await app.inject({
+      method: 'POST',
+      url: `/api/v1/hosting/services/${svc.id}/releases`,
+      headers,
+      payload: {
+        requestId: randomUUID(),
+        spec: { source: { kind: 'image', image: imageRef }, cpu: 1000, memory: 2048, rootfsSize: '200Gi', readinessPath: '/' },
+      },
+    })
+    assert.equal(diskOverTier.statusCode, 402, diskOverTier.body)
+
+    // 4. Deploy a valid Large (4 vCPU / 8 GB / 50 GB disk) release and verify cpu/memory/rootfsSize persist on release & service.
     const relRes = await app.inject({
       method: 'POST',
       url: `/api/v1/hosting/services/${svc.id}/releases`,
       headers,
       payload: {
         requestId: randomUUID(),
-        spec: { source: { kind: 'image', image: imageRef }, cpu: 4000, memory: 8192, readinessPath: '/' },
+        spec: { source: { kind: 'image', image: imageRef }, cpu: 4000, memory: 8192, rootfsSize: '50Gi', readinessPath: '/' },
       },
     })
     assert.equal(relRes.statusCode, 202, relRes.body)
-    const rel = relRes.json() as { id: string; spec: { cpu?: number; memory?: number } }
+    const rel = relRes.json() as { id: string; spec: { cpu?: number; memory?: number; rootfsSize?: string } }
     assert.equal(rel.spec.cpu, 4000)
     assert.equal(rel.spec.memory, 8192)
+    assert.equal(rel.spec.rootfsSize, '50Gi')
 
     const svcAfter = (await app.inject({ method: 'GET', url: `/api/v1/hosting/services/${svc.id}`, headers })).json() as {
       cpu?: number | null
       memory?: number | null
+      rootfsSize?: string | null
     }
     assert.equal(svcAfter.cpu, 4000)
     assert.equal(svcAfter.memory, 8192)
+    assert.equal(svcAfter.rootfsSize, '50Gi')
 
     // Mark release active with a built_image to test zero-downtime resize without rebuild.
     await schema.db.query(
@@ -195,38 +233,41 @@ test('hosted compute sizing: bounds, sync entitlement checks, auto-deploy vs PR 
       [rel.id, JSON.stringify({ image: imageRef, commit: 'd'.repeat(40), builder: 'railpack' })],
     )
 
-    // 5. Resize down from L (4 vCPU / 8 GB) to S (1 vCPU / 2 GB) without rebuild.
+    // 5. Resize from L (4 vCPU / 8 GB / 50 GB) to S with custom 20 GB disk without rebuild.
     const resizeRes = await app.inject({
       method: 'POST',
       url: `/api/v1/hosting/services/${svc.id}/resize`,
       headers,
-      payload: { requestId: randomUUID(), cpu: 1000, memory: 2048 },
+      payload: { requestId: randomUUID(), cpu: 1000, memory: 2048, rootfsSize: '20Gi' },
     })
     assert.equal(resizeRes.statusCode, 202, resizeRes.body)
     const resized = resizeRes.json() as {
-      service: { cpu?: number | null; memory?: number | null }
-      release: { id: string; trigger?: string; builtImage?: { image: string }; spec: { cpu?: number; memory?: number } } | null
+      service: { cpu?: number | null; memory?: number | null; rootfsSize?: string | null }
+      release: { id: string; trigger?: string; builtImage?: { image: string }; spec: { cpu?: number; memory?: number; rootfsSize?: string } } | null
     }
     assert.equal(resized.service.cpu, 1000)
     assert.equal(resized.service.memory, 2048)
+    assert.equal(resized.service.rootfsSize, '20Gi')
     assert.equal(resized.release?.trigger, 'resize')
     assert.equal(resized.release?.builtImage?.image, imageRef)
     assert.equal(resized.release?.spec.cpu, 1000)
     assert.equal(resized.release?.spec.memory, 2048)
+    assert.equal(resized.release?.spec.rootfsSize, '20Gi')
 
-    // 6. Verify HostedReleaseRunner forwards spec.cpu & spec.memory to CubeSandboxService.createSandbox.
+    // 6. Verify HostedReleaseRunner forwards spec.cpu, spec.memory & spec.rootfsSize to CubeSandboxService.createSandbox.
     const hostingSettings = readHostingEnv(env)!
     const hosting = new HostingService(schema.db, app.projects, hostingSettings, { policy })
     const runner = new HostedReleaseRunner(hosting, app.sandboxes, app.keys, app.log, hostingSettings, undefined, policy)
     const claimed = await hosting.releases.claim(false)
     assert.ok(claimed)
     assert.equal(claimed.id, resized.release!.id)
-    // Run deploy() directly (it will boot the sandbox with cpu/memory, then fail inside fake guest startup — that's fine).
+    // Run deploy() directly (it will boot the sandbox with cpu/memory/rootfsSize, then fail inside fake guest startup — that's fine).
     await (runner as unknown as { deploy(r: typeof claimed): Promise<void> }).deploy(claimed)
     const booted = driver.creates.find(c => c.template === 'tpl-runner')
     assert.ok(booted, 'expected runner to create runtime sandbox')
     assert.equal(booted.cpu, 1000)
     assert.equal(booted.memory, 2048)
+    assert.equal(booted.rootfsSize, '20Gi')
 
     // 7. Verify GitHub push webhook inherits configured size while PR preview stays at template baseline.
     await schema.db.query(
@@ -243,6 +284,7 @@ test('hosted compute sizing: bounds, sync entitlement checks, auto-deploy vs PR 
       readinessPath: '/',
       cpu: 4000,
       memory: 8192,
+      rootfsSize: '50Gi',
       autoDeploy: true,
       prPreviews: true,
     })
@@ -258,6 +300,7 @@ test('hosted compute sizing: bounds, sync entitlement checks, auto-deploy vs PR 
     const pushReleases = await hosting.releases.list(ghSvc.id)
     assert.equal(pushReleases.releases[0]?.spec.cpu, 4000)
     assert.equal(pushReleases.releases[0]?.spec.memory, 8192)
+    assert.equal(pushReleases.releases[0]?.spec.rootfsSize, '50Gi')
 
     const prResult = await hosting.handleGitHubWebhook('pull_request', 'del-pr-1', {
       action: 'opened',
@@ -280,6 +323,7 @@ test('hosted compute sizing: bounds, sync entitlement checks, auto-deploy vs PR 
     const prReleases = await hosting.releases.list(previewRow.preview_service_id)
     assert.equal(prReleases.releases[0]?.spec.cpu, undefined, 'PR preview must not inherit production XL/L cpu')
     assert.equal(prReleases.releases[0]?.spec.memory, undefined, 'PR preview must not inherit production XL/L memory')
+    assert.equal(prReleases.releases[0]?.spec.rootfsSize, undefined, 'PR preview must not inherit production rootfsSize')
 
     // 8. Catalog deploy enforces OpenClaw minimum (2 vCPU / 4 GB) and persists chosen size for Grafana.
     const badOpenclaw = await app.inject({
@@ -304,6 +348,7 @@ test('hosted compute sizing: bounds, sync entitlement checks, auto-deploy vs PR 
 
     maxAllowedCpuMilli = 16000
     maxAllowedMemoryMib = 32768
+    maxAllowedRootfsMib = 250 * 1024
   } finally {
     await app.close()
     await cube.close()

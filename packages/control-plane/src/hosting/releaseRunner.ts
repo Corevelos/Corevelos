@@ -413,6 +413,7 @@ export class HostedReleaseRunner {
         timeoutSeconds: startupSeconds,
         ...(release.spec.cpu !== undefined ? { cpu: release.spec.cpu } : {}),
         ...(release.spec.memory !== undefined ? { memory: release.spec.memory } : {}),
+        ...(release.spec.rootfsSize !== undefined ? { rootfsSize: release.spec.rootfsSize } : {}),
         metadata: {
           corevelosHostedRelease: release.id,
           ...(release.active_sandbox_id ? { corevelosHostedReplacement: 'true' } : {}),

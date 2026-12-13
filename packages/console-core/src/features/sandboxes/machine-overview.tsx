@@ -83,7 +83,9 @@ export function MachineOverview({ sandbox }: { sandbox: SandboxDetailDto }) {
           {
             label: 'Writable disk',
             value:
-              sandbox.diskSizeMB === undefined ? 'Not reported' : formatMiB(sandbox.diskSizeMB),
+              sandbox.diskSizeMB === undefined || sandbox.diskSizeMB <= 0
+                ? 'Not reported'
+                : formatMiB(sandbox.diskSizeMB),
             Icon: HardDrive,
           },
         ].map(({ label, value, Icon }) => (

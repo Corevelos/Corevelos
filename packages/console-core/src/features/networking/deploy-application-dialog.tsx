@@ -5,6 +5,7 @@ import {
   HostedEnvironmentSchema,
   HostedPortSuggestionRequestSchema,
   HostedReleaseSchema,
+  parseRootfsSizeMib,
   type CreateHostedService,
   type HostedRuntimeTemplateBounds,
   type HostedService,
@@ -44,7 +45,7 @@ import { Input } from '../../components/ui/input'
 import { Skeleton } from '../../components/ui/skeleton'
 import { Switch } from '../../components/ui/switch'
 import { Tabs } from '../../components/ui/tabs'
-import { useConsoleSlots } from '../../runtime/console-context'
+import { useConsoleFeatures, useConsoleSlots } from '../../runtime/console-context'
 import { DeployCatalogView } from '../catalog/hosted-apps'
 import { apiRequest, apiRequestVoid } from '../../lib/api/client'
 import { useTemplate } from '../../lib/api/core-hooks'
@@ -55,15 +56,20 @@ import { SERVICE_ACCESS } from '../../lib/hosting'
 import { cn } from '../../lib/utils'
 import {
   DEFAULT_VM_SIZE_ID,
+  effectiveTierDiskMib,
   evaluateTemplateSizing,
-  formatSizeSpec,
+  formatDiskMibLabel,
+  formatFullSizeSpec,
   formatTemplateBaseSpec,
   getVmSize,
   matchVmSizeChoice,
+  resolveEffectiveDiskMib,
+  resolveRootfsSizeForPayload,
   resolveSizeChoiceForTemplate,
   type VmSizeChoice,
 } from '../../lib/vm-creation'
 import { ChoiceCard, FormSection, SegmentedControl, SettingRow } from '../sandboxes/create-vm/form-primitives'
+import { RootDiskPicker } from '../sandboxes/create-vm/root-disk-picker'
 import { SizePicker } from '../sandboxes/create-vm/size-picker'
 import {
   createHostedService,
@@ -454,6 +460,7 @@ function ConfigureDeployment({
 }) {
   const formId = useId()
   const ids = { name: useId(), access: useId(), size: useId(), env: useId(), build: useId() }
+  const features = useConsoleFeatures()
   const slots = useConsoleSlots()
   const formRef = useRef<HTMLFormElement>(null)
   const client = useQueryClient()
@@ -472,12 +479,22 @@ function ConfigureDeployment({
   const [mode, setMode] = useState<HostedService['mode']>(service?.mode ?? initialPreset?.mode ?? 'https')
   const existingServiceCpu = service?.cpu ?? saved?.cpu
   const existingServiceMemory = service?.memory ?? saved?.memory
-  const [sizeChoice, setSizeChoice] = useState<VmSizeChoice>(() =>
+  const existingServiceRootfsSize = service?.rootfsSize ?? saved?.rootfsSize
+  const initialSizeChoice: VmSizeChoice =
     existingServiceCpu != null && existingServiceMemory != null
       ? matchVmSizeChoice(existingServiceCpu, existingServiceMemory)
-      : DEFAULT_VM_SIZE_ID,
-  )
+      : DEFAULT_VM_SIZE_ID
+  const [sizeChoice, setSizeChoice] = useState<VmSizeChoice>(initialSizeChoice)
   const [userChoseTemplateDefault, setUserChoseTemplateDefault] = useState(false)
+  const [customDiskMib, setCustomDiskMib] = useState<number | undefined>(() => {
+    if (!existingServiceRootfsSize) return undefined
+    const parsedMib = parseRootfsSizeMib(existingServiceRootfsSize)
+    if (parsedMib === undefined) return undefined
+    if (initialSizeChoice !== 'template' && getVmSize(initialSizeChoice).diskMib === parsedMib) {
+      return undefined
+    }
+    return parsedMib
+  })
   const [portMode, setPortMode] = useState<'auto' | 'manual'>(
     saved?.targetPort === 'auto' || (!service && initialPreset?.port === undefined) ? 'auto' : 'manual',
   )
@@ -518,6 +535,19 @@ function ConfigureDeployment({
     effectiveSizeChoice === 'template' ? undefined : getVmSize(effectiveSizeChoice)
   const effectiveCpuMilli = selectedSize?.cpuMilli ?? sizing.baseCpuMilli
   const effectiveMemoryMib = selectedSize?.memoryMib ?? sizing.baseMemoryMib
+  const sizeDefaultDiskMib = selectedSize
+    ? effectiveTierDiskMib(selectedSize, sizing.baseDiskMib)
+    : sizing.baseDiskMib
+  const effectiveDiskMib = resolveEffectiveDiskMib({
+    selectedSize,
+    customDiskMib,
+    baseDiskMib: sizing.baseDiskMib,
+  })
+  const resolvedRootfsSize = resolveRootfsSizeForPayload(effectiveDiskMib, sizing.baseDiskMib)
+  const isCustomDisk =
+    customDiskMib !== undefined &&
+    effectiveDiskMib !== undefined &&
+    effectiveDiskMib !== sizeDefaultDiskMib
   const templateBaseSpec = formatTemplateBaseSpec(activeBounds)
   const fixedTemplate = sizing.known && !sizing.supportsHotplug
 
@@ -662,6 +692,7 @@ function ConfigureDeployment({
           mode,
           ...(mode === 'worker' ? {} : { port: autoPort ? suggestedPort ?? 3000 : Number(port) }),
           ...(selectedSize ? { cpu: selectedSize.cpuMilli, memory: selectedSize.memoryMib } : {}),
+          ...(resolvedRootfsSize ? { rootfsSize: resolvedRootfsSize } : {}),
         })
     if (app && !app.success) {
       setError(app.error.issues[0]?.message ?? 'Check the application settings.')
@@ -673,6 +704,7 @@ function ConfigureDeployment({
         kind === 'github' ? githubSource! : kind === 'image' ? { kind, image: reference } : { kind, templateId: reference },
       command: argv,
       ...(selectedSize ? { cpu: selectedSize.cpuMilli, memory: selectedSize.memoryMib } : {}),
+      ...(resolvedRootfsSize ? { rootfsSize: resolvedRootfsSize } : {}),
       ...(mode === 'https' ? { readinessPath: readiness.trim() || '/' } : {}),
       ...(canAutoPort ? { targetPort: autoPort ? 'auto' : Number(port) } : {}),
     }
@@ -713,6 +745,7 @@ function ConfigureDeployment({
           mode,
           ...(mode === 'worker' ? {} : { port: autoPort ? suggestedPort ?? 3000 : Number(port) || 3000 }),
           ...(selectedSize ? { cpu: selectedSize.cpuMilli, memory: selectedSize.memoryMib } : {}),
+          ...(resolvedRootfsSize ? { rootfsSize: resolvedRootfsSize } : {}),
         },
       }),
       environment,
@@ -734,13 +767,14 @@ function ConfigureDeployment({
                 : { kind: 'template', templateId: reference },
           ...(argv ? { command: argv } : {}),
           ...(selectedSize ? { cpu: selectedSize.cpuMilli, memory: selectedSize.memoryMib } : {}),
+          ...(resolvedRootfsSize ? { rootfsSize: resolvedRootfsSize } : {}),
           ...(mode === 'https' ? { readinessPath: readiness.trim() || '/' } : {}),
           ...(canAutoPort ? { targetPort: autoPort ? 'auto' : Number(port) || 3000 } : {}),
         },
         ...(automationAvailable ? { autoDeploy, prPreviews } : {}),
       },
     }),
-    [service, projectId, name, reference, mode, autoPort, suggestedPort, port, environment, kind, githubSource, ref, builder, argv, selectedSize, readiness, canAutoPort, automationAvailable, autoDeploy, prPreviews],
+    [service, projectId, name, reference, mode, autoPort, suggestedPort, port, environment, kind, githubSource, ref, builder, argv, selectedSize, resolvedRootfsSize, readiness, canAutoPort, automationAvailable, autoDeploy, prPreviews],
   )
   const deployFailure = deploy.error ? describeError(deploy.error) : undefined
   const title = service ? `Deploy ${service.name}` : initialPreset?.title ?? 'Deploy an app'
@@ -971,8 +1005,8 @@ function ConfigureDeployment({
                 title="How much power does it need?"
                 description={
                   kind === 'github'
-                    ? 'CPU and memory reserved for running your app. Builds run separately on the managed builder.'
-                    : 'CPU and memory reserved for running your app.'
+                    ? 'CPU, memory, and root disk reserved for running your app. Builds run separately on the managed builder.'
+                    : 'CPU, memory, and root disk reserved for running your app.'
                 }
                 action={
                   sizing.known && sizing.supportsHotplug && effectiveSizeChoice !== 'template' ? (
@@ -981,6 +1015,7 @@ function ConfigureDeployment({
                       onClick={() => {
                         setSizeChoice('template')
                         setUserChoseTemplateDefault(true)
+                        setCustomDiskMib(undefined)
                       }}
                       className="cursor-pointer rounded-sm px-1.5 py-0.5 text-xs text-text-muted transition-colors hover:bg-surface-hover hover:text-text-primary"
                     >
@@ -998,7 +1033,22 @@ function ConfigureDeployment({
                   onChange={(id) => {
                     setSizeChoice(id)
                     setUserChoseTemplateDefault(false)
+                    setCustomDiskMib(undefined)
                   }}
+                />
+                <RootDiskPicker
+                  effectiveDiskMib={effectiveDiskMib}
+                  sizeDefaultDiskMib={sizeDefaultDiskMib}
+                  sizeName={selectedSize?.name}
+                  baseDiskMib={sizing.baseDiskMib}
+                  isCustom={isCustomDisk}
+                  disabled={busy}
+                  note={
+                    features.billing
+                      ? 'Thin-provisioned NVMe root disk — billed only on actual space used. Ephemeral across redeploys; use a database or external store for durable app state.'
+                      : 'Thin-provisioned root disk. Ephemeral across redeploys; use a database or external store for durable app state.'
+                  }
+                  onChange={setCustomDiskMib}
                 />
                 <p className="mt-3 text-xs leading-relaxed text-text-muted">
                   {selectedSize ? (
@@ -1006,10 +1056,9 @@ function ConfigureDeployment({
                       {sizing.known && sizing.supportedCount < 5 && !fixedTemplate
                         ? 'Some sizes aren’t available for this runtime; hover one to see why. '
                         : null}
-                      {kind !== 'template' ? 'Ephemeral root disk is 6 GB. ' : null}
                       {kind === 'github' && automationAvailable && prPreviews
                         ? 'Pull request previews always use the base size to keep preview costs low.'
-                        : 'You can resize your app later from Settings without rebuilding code.'}
+                        : 'You can resize CPU, memory, and disk later from Settings without rebuilding code.'}
                     </>
                   ) : fixedTemplate && sizing.supportedCount === 0 ? (
                     <>
@@ -1023,7 +1072,7 @@ function ConfigureDeployment({
                       <span className="font-medium text-text-primary">
                         Template default{templateBaseSpec ? ` · ${templateBaseSpec}` : ''}
                       </span>{' '}
-                      — uses the CPU and memory built into the runtime template.
+                      — uses the CPU, memory, and disk built into the runtime template.
                     </>
                   )}
                 </p>
@@ -1357,8 +1406,8 @@ function ConfigureDeployment({
                   {
                     label: 'Machine',
                     value: selectedSize
-                      ? `${selectedSize.name} · ${formatSizeSpec(selectedSize)}`
-                      : `Template default${templateBaseSpec ? ` · ${templateBaseSpec}` : ''}`,
+                      ? `${selectedSize.name} · ${formatFullSizeSpec(selectedSize, effectiveDiskMib)}`
+                      : `Template default${templateBaseSpec ? ` · ${templateBaseSpec}` : ''}${effectiveDiskMib !== undefined && effectiveDiskMib !== sizing.baseDiskMib ? ` · ${formatDiskMibLabel(effectiveDiskMib)} disk` : ''}`,
                   },
                   { label: 'Access', value: SERVICE_ACCESS[mode].label },
                   ...(!service ? [{ label: 'Environment', value: environment.length ? `${environment.length} ${environment.length === 1 ? 'variable' : 'variables'}` : 'None' }] : []),
@@ -1374,6 +1423,7 @@ function ConfigureDeployment({
               {slots.deployAppCostSummary?.({
                 cpuMilli: effectiveCpuMilli,
                 memoryMib: effectiveMemoryMib,
+                diskMib: effectiveDiskMib,
                 isGitHub: kind === 'github',
               })}
 

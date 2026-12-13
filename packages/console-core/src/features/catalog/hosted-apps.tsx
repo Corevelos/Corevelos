@@ -7,7 +7,7 @@ import {
 } from '@corevelos/contract'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useConsoleNavigate } from '../../runtime/console-link'
-import { useConsoleSlots } from '../../runtime/console-context'
+import { useConsoleFeatures, useConsoleSlots } from '../../runtime/console-context'
 import { ArrowLeft, Globe, HardDrive, LockKeyhole, ShieldCheck, Zap } from 'lucide-react'
 import { useEffect, useId, useMemo, useState, type ReactNode } from 'react'
 import { z } from 'zod'
@@ -21,6 +21,7 @@ import { Input } from '../../components/ui/input'
 import { hostingKeys } from '../networking/api'
 import { markCurrentUserGraduated } from '../onboarding/onboarding-state'
 import { networkSelectClass } from '../networking/service-dialogs'
+import { RootDiskPicker } from '../sandboxes/create-vm/root-disk-picker'
 import { SizePicker } from '../sandboxes/create-vm/size-picker'
 import { apiRequest } from '../../lib/api/client'
 import { coreApi as api } from '../../lib/api/core-endpoints'
@@ -30,10 +31,14 @@ import { formatAppResources } from '../../lib/unified-templates'
 import { resolveAppIconId } from '../../lib/template-icons'
 import { TemplateIconTile } from '../templates/template-icons'
 import {
+  effectiveTierDiskMib,
   evaluateAppSizing,
-  formatSizeSpec,
+  formatDiskMibLabel,
+  formatFullSizeSpec,
   formatTemplateBaseSpec,
   getVmSize,
+  resolveEffectiveDiskMib,
+  resolveRootfsSizeForPayload,
   resolveSizeChoiceForTemplate,
   type VmSizeChoice,
 } from '../../lib/vm-creation'
@@ -72,6 +77,7 @@ export function DeployCatalogView({
 }) {
   const formId = useId()
   const navigate = useConsoleNavigate()
+  const features = useConsoleFeatures()
   const slots = useConsoleSlots()
   const client = useQueryClient()
   const [storage, setStorage] = useState<'temporary' | 'persistent'>('persistent')
@@ -98,6 +104,7 @@ export function DeployCatalogView({
   )
   const [sizeChoice, setSizeChoice] = useState<VmSizeChoice>(() => sizing.defaultChoice)
   const [userChoseTemplateDefault, setUserChoseTemplateDefault] = useState(false)
+  const [customDiskMib, setCustomDiskMib] = useState<number | undefined>(undefined)
   const effectiveSizeChoice = resolveSizeChoiceForTemplate(sizeChoice, sizing, {
     userChoseTemplateDefault,
   })
@@ -107,6 +114,19 @@ export function DeployCatalogView({
     selectedSize?.cpuMilli ?? sizing.baseCpuMilli ?? (app.requiredVcpu ? app.requiredVcpu * 1000 : undefined)
   const effectiveMemoryMib =
     selectedSize?.memoryMib ?? sizing.baseMemoryMib ?? app.requiredMemoryMib
+  const sizeDefaultDiskMib = selectedSize
+    ? effectiveTierDiskMib(selectedSize, sizing.baseDiskMib)
+    : sizing.baseDiskMib
+  const effectiveDiskMib = resolveEffectiveDiskMib({
+    selectedSize,
+    customDiskMib,
+    baseDiskMib: sizing.baseDiskMib,
+  })
+  const resolvedRootfsSize = resolveRootfsSizeForPayload(effectiveDiskMib, sizing.baseDiskMib)
+  const isCustomDisk =
+    customDiskMib !== undefined &&
+    effectiveDiskMib !== undefined &&
+    effectiveDiskMib !== sizeDefaultDiskMib
   const templateBaseSpec = formatTemplateBaseSpec(app.templateBounds)
 
   useEffect(() => {
@@ -160,6 +180,7 @@ export function DeployCatalogView({
       ...(app.defaultAdminUsername ? { adminUsername: username } : {}),
       ...(storage === 'persistent' ? { volumeId } : {}),
       ...(selectedSize ? { cpu: selectedSize.cpuMilli, memory: selectedSize.memoryMib } : {}),
+      ...(resolvedRootfsSize ? { rootfsSize: resolvedRootfsSize } : {}),
       requestId,
       adminPassword: password,
       ...(app.id === 'openclaw' ? { modelProvider, providerApiKey } : {}),
@@ -337,7 +358,7 @@ export function DeployCatalogView({
                 <div>
                   <h2 className="text-sm font-medium text-text-primary">Machine size</h2>
                   <p className="mt-0.5 text-xs text-text-muted">
-                    CPU and memory reserved for {app.name}. Resize later from Settings.
+                    CPU, memory, and root disk reserved for {app.name}. Resize later from Settings.
                   </p>
                 </div>
                 {sizing.known && sizing.supportsHotplug && effectiveSizeChoice !== 'template' ? (
@@ -347,6 +368,7 @@ export function DeployCatalogView({
                     onClick={() => {
                       setSizeChoice('template')
                       setUserChoseTemplateDefault(true)
+                      setCustomDiskMib(undefined)
                     }}
                     className="cursor-pointer rounded-sm px-1.5 py-0.5 text-xs text-text-muted transition-colors hover:bg-surface-hover hover:text-text-primary disabled:opacity-50"
                   >
@@ -362,7 +384,22 @@ export function DeployCatalogView({
                   onChange={(id) => {
                     setSizeChoice(id)
                     setUserChoseTemplateDefault(false)
+                    setCustomDiskMib(undefined)
                   }}
+                />
+                <RootDiskPicker
+                  effectiveDiskMib={effectiveDiskMib}
+                  sizeDefaultDiskMib={sizeDefaultDiskMib}
+                  sizeName={selectedSize?.name}
+                  baseDiskMib={sizing.baseDiskMib}
+                  isCustom={isCustomDisk}
+                  disabled={deploy.isPending}
+                  note={
+                    features.billing
+                      ? 'Thin-provisioned NVMe root disk for OS, runtime, and temporary files — billed only on actual space used.'
+                      : 'Thin-provisioned root disk for OS, runtime, and temporary files.'
+                  }
+                  onChange={setCustomDiskMib}
                 />
                 {resources ? (
                   <p className="text-xs text-text-muted">
@@ -463,14 +500,18 @@ export function DeployCatalogView({
                   <dt className="text-text-faint">Machine</dt>
                   <dd className="font-mono text-text-secondary">
                     {selectedSize
-                      ? `${selectedSize.name} · ${formatSizeSpec(selectedSize)}`
+                      ? `${selectedSize.name} · ${formatFullSizeSpec(selectedSize, effectiveDiskMib)}`
                       : resources ?? (templateBaseSpec ? `Template default · ${templateBaseSpec}` : 'Template default')}
                   </dd>
                 </div>
                 <div className="flex items-center justify-between gap-2 py-2 last:pb-0">
                   <dt className="text-text-faint">Storage</dt>
                   <dd className="text-text-secondary">
-                    {storage === 'persistent' ? 'Persistent volume' : 'Temporary disk'}
+                    {storage === 'persistent'
+                      ? 'Persistent volume'
+                      : effectiveDiskMib !== undefined
+                        ? `${formatDiskMibLabel(effectiveDiskMib)} temporary disk`
+                        : 'Temporary disk'}
                   </dd>
                 </div>
               </dl>
@@ -480,6 +521,7 @@ export function DeployCatalogView({
                   {slots.deployAppCostSummary({
                     cpuMilli: effectiveCpuMilli,
                     memoryMib: effectiveMemoryMib,
+                    diskMib: effectiveDiskMib,
                   })}
                 </div>
               ) : null}

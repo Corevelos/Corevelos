@@ -2,11 +2,12 @@ import {
   HostedCatalogSchema,
   HostedEnvironmentSchema,
   HostingConnectorSchema,
+  parseRootfsSizeMib,
   type HostedService,
   type HostingConnector,
 } from '@corevelos/contract'
 import { ConsoleLink } from '../../runtime/console-link'
-import { useConsoleSlots } from '../../runtime/console-context'
+import { useConsoleFeatures, useConsoleSlots } from '../../runtime/console-context'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Cpu,
@@ -38,16 +39,20 @@ import { describeError } from '../../lib/api/errors'
 import { truncateId } from '../../lib/format'
 import { SERVICE_ACCESS, serviceBindingState } from '../../lib/hosting'
 import {
+  effectiveTierDiskMib,
   evaluateAppSizing,
   formatCompactCompute,
-  formatSizeSpec,
+  formatFullSizeSpec,
   formatTemplateBaseSpec,
   getVmSize,
   matchVmSizeChoice,
+  resolveEffectiveDiskMib,
+  resolveRootfsSizeForPayload,
   resolveSizeChoiceForTemplate,
   type VmSizeChoice,
 } from '../../lib/vm-creation'
 import type { ApplicationSection } from '../../lib/core-url-state'
+import { RootDiskPicker } from '../sandboxes/create-vm/root-disk-picker'
 import { SizePicker } from '../sandboxes/create-vm/size-picker'
 import { deleteHostedServiceSource, hostingKeys, hostingPath, resizeHostedService, type HostingCapabilities } from './api'
 import { DomainsPanel } from './domains-panel'
@@ -138,8 +143,10 @@ export function ApplicationDetails({
     },
   })
 
+  const features = useConsoleFeatures()
   const currentCpu = service.cpu ?? service.sourceConfig?.cpu ?? null
   const currentMemory = service.memory ?? service.sourceConfig?.memory ?? null
+  const currentRootfsSize = service.rootfsSize ?? service.sourceConfig?.rootfsSize ?? null
   const activeBounds = catalogApp
     ? catalogEntry?.templateBounds ?? capabilities.runtimeTemplateBounds
     : capabilities.runtimeTemplateBounds
@@ -156,17 +163,45 @@ export function ApplicationDetails({
     currentCpu != null && currentMemory != null
       ? matchVmSizeChoice(currentCpu, currentMemory)
       : 'template'
+  const savedCustomDiskMib = useMemo(() => {
+    if (!currentRootfsSize) return undefined
+    const parsedMib = parseRootfsSizeMib(currentRootfsSize)
+    if (parsedMib === undefined) return undefined
+    if (savedChoice !== 'template') {
+      const tierDisk = effectiveTierDiskMib(getVmSize(savedChoice), computeSizing.baseDiskMib)
+      if (tierDisk === parsedMib) return undefined
+    }
+    return parsedMib
+  }, [currentRootfsSize, savedChoice, computeSizing.baseDiskMib])
   const [sizeDraft, setSizeDraft] = useState<VmSizeChoice>(savedChoice)
   const [userChoseTemplateDefault, setUserChoseTemplateDefault] = useState(savedChoice === 'template')
+  const [customDiskDraft, setCustomDiskDraft] = useState<number | undefined>(savedCustomDiskMib)
   const [resizeNotice, setResizeNotice] = useState<string>()
   const effectiveSizeDraft = resolveSizeChoiceForTemplate(sizeDraft, computeSizing, {
     userChoseTemplateDefault,
   })
   const selectedResizeSpec =
     effectiveSizeDraft === 'template' ? undefined : getVmSize(effectiveSizeDraft)
+  const resizeSizeDefaultDiskMib = selectedResizeSpec
+    ? effectiveTierDiskMib(selectedResizeSpec, computeSizing.baseDiskMib)
+    : computeSizing.baseDiskMib
+  const effectiveResizeDiskMib = resolveEffectiveDiskMib({
+    selectedSize: selectedResizeSpec,
+    customDiskMib: customDiskDraft,
+    baseDiskMib: computeSizing.baseDiskMib,
+  })
   const targetCpu = selectedResizeSpec ? selectedResizeSpec.cpuMilli : null
   const targetMemory = selectedResizeSpec ? selectedResizeSpec.memoryMib : null
-  const computeChanged = targetCpu !== currentCpu || targetMemory !== currentMemory
+  const targetRootfsSize =
+    resolveRootfsSizeForPayload(effectiveResizeDiskMib, computeSizing.baseDiskMib) ?? null
+  const isCustomResizeDisk =
+    customDiskDraft !== undefined &&
+    effectiveResizeDiskMib !== undefined &&
+    effectiveResizeDiskMib !== resizeSizeDefaultDiskMib
+  const computeChanged =
+    targetCpu !== currentCpu ||
+    targetMemory !== currentMemory ||
+    targetRootfsSize !== currentRootfsSize
   const resizePending = Boolean(
     service.pendingSandboxId ||
       service.latestDeployment?.status === 'queued' ||
@@ -176,7 +211,8 @@ export function ApplicationDetails({
   useEffect(() => {
     setSizeDraft(savedChoice)
     setUserChoseTemplateDefault(savedChoice === 'template')
-  }, [savedChoice])
+    setCustomDiskDraft(savedCustomDiskMib)
+  }, [savedChoice, savedCustomDiskMib])
 
   const resize = useMutation({
     mutationFn: () =>
@@ -184,6 +220,7 @@ export function ApplicationDetails({
         requestId: crypto.randomUUID(),
         cpu: targetCpu,
         memory: targetMemory,
+        rootfsSize: targetRootfsSize,
       }),
     onSuccess: (result) => {
       setResizeNotice(
@@ -499,8 +536,8 @@ export function ApplicationDetails({
                 </h3>
                 <p className="mt-0.5 text-xs text-text-muted">
                   {service.catalog?.volumeId
-                    ? 'Change CPU and memory without rebuilding. Briefly restarts to hand off persistent storage cleanly.'
-                    : 'Change CPU and memory without rebuilding code. Traffic switches automatically once health checks pass.'}
+                    ? 'Change CPU, memory, and root disk without rebuilding. Briefly restarts to hand off persistent storage cleanly.'
+                    : 'Change CPU, memory, and root disk without rebuilding code. Traffic switches automatically once health checks pass.'}
                 </p>
               </div>
               {computeSizing.known && computeSizing.supportsHotplug && effectiveSizeDraft !== 'template' ? (
@@ -510,6 +547,7 @@ export function ApplicationDetails({
                   onClick={() => {
                     setSizeDraft('template')
                     setUserChoseTemplateDefault(true)
+                    setCustomDiskDraft(undefined)
                     setResizeNotice(undefined)
                     resize.reset()
                   }}
@@ -529,6 +567,25 @@ export function ApplicationDetails({
                 onChange={(id) => {
                   setSizeDraft(id)
                   setUserChoseTemplateDefault(false)
+                  setCustomDiskDraft(undefined)
+                  setResizeNotice(undefined)
+                  resize.reset()
+                }}
+              />
+              <RootDiskPicker
+                effectiveDiskMib={effectiveResizeDiskMib}
+                sizeDefaultDiskMib={resizeSizeDefaultDiskMib}
+                sizeName={selectedResizeSpec?.name}
+                baseDiskMib={computeSizing.baseDiskMib}
+                isCustom={isCustomResizeDisk}
+                disabled={resize.isPending || resizePending}
+                note={
+                  features.billing
+                    ? 'Thin-provisioned NVMe root disk — billed only on actual space used.'
+                    : 'Thin-provisioned root disk.'
+                }
+                onChange={(diskMib) => {
+                  setCustomDiskDraft(diskMib)
                   setResizeNotice(undefined)
                   resize.reset()
                 }}
@@ -537,7 +594,7 @@ export function ApplicationDetails({
                 <span>
                   Current:{' '}
                   <span className="font-mono text-text-primary">
-                    {formatCompactCompute(currentCpu, currentMemory) ??
+                    {formatCompactCompute(currentCpu, currentMemory, currentRootfsSize) ??
                       (formatTemplateBaseSpec(activeBounds)
                         ? `Template default (${formatTemplateBaseSpec(activeBounds)})`
                         : 'Template default')}
@@ -547,7 +604,7 @@ export function ApplicationDetails({
                   <span>
                     Selected:{' '}
                     <span className="font-mono text-text-primary">
-                      {selectedResizeSpec.name} · {formatSizeSpec(selectedResizeSpec)}
+                      {selectedResizeSpec.name} · {formatFullSizeSpec(selectedResizeSpec, effectiveResizeDiskMib)}
                     </span>
                   </span>
                 ) : null}
@@ -556,6 +613,7 @@ export function ApplicationDetails({
               {slots.deployAppCostSummary?.({
                 cpuMilli: selectedResizeSpec?.cpuMilli ?? computeSizing.baseCpuMilli,
                 memoryMib: selectedResizeSpec?.memoryMib ?? computeSizing.baseMemoryMib,
+                diskMib: effectiveResizeDiskMib,
                 compact: true,
               })}
 

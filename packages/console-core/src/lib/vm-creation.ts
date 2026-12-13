@@ -1,6 +1,8 @@
 import {
   DEFAULT_LIMITS,
   NEVER_TIMEOUT,
+  formatRootfsSizeMib,
+  parseRootfsSizeMib,
   type CreateSandboxBodyInput,
   type TemplateDetail,
 } from '@corevelos/contract'
@@ -14,9 +16,16 @@ export type DurationUnit = 'min' | 'sec'
 /** Hotplug memory alignment step required by CubeMaster ACPI DIMM hotplug (128 MiB). */
 export const MEMORY_HOTPLUG_STEP_MIB = 128
 
+/** Root disk quick-select presets (in GiB, displayed as GB) matching VM_SIZES tiers. */
+export const ROOT_DISK_PRESETS_GB = [10, 20, 50, 100, 200] as const
+
+/** Bounds for custom root disk overrides entered in whole GiB (all exact 512 MiB multiples). */
+export const MIN_CUSTOM_DISK_GB = 1
+export const MAX_CUSTOM_DISK_GB = 1024
+
 export type TemplateResourceBounds = Pick<
   TemplateDetail,
-  'cpu' | 'memory' | 'maxCpu' | 'maxMemory'
+  'cpu' | 'memory' | 'maxCpu' | 'maxMemory' | 'diskMib'
 >
 
 export interface VmSizeCompatibility {
@@ -35,6 +44,8 @@ export interface TemplateSizingEvaluation {
   readonly baseMemoryMib?: number
   readonly maxCpuMilli?: number
   readonly maxMemoryMib?: number
+  /** Baseline writable rootfs size built into the template, when known (scale-up floor). */
+  readonly baseDiskMib?: number
   readonly supportedCount: number
   readonly defaultChoice: VmSizeChoice
   readonly tiers: Readonly<Record<VmSizeId, VmSizeCompatibility>>
@@ -47,7 +58,13 @@ export interface VmSizeSpec {
   readonly name: string
   readonly vcpu: number
   readonly ramGb: number
-  /** Exact human-readable spec string displayed inside the size box and summary. */
+  /** Packed thin-provisioned root disk capacity in GiB (displayed as GB). */
+  readonly diskGb: number
+  /** Packed thin-provisioned root disk capacity in MiB (exact 512 MiB multiple). */
+  readonly diskMib: number
+  /** Canonical Kubernetes binary quantity sent in `rootfsSize` (e.g. `"10Gi"`). */
+  readonly rootfsSize: string
+  /** Exact human-readable spec string displayed inside summaries and docs. */
   readonly spec: string
   /** Post-restore CPU override in millicores (whole vCPU multiple). */
   readonly cpuMilli: number
@@ -68,7 +85,10 @@ export const VM_SIZES: readonly VmSizeSpec[] = [
     name: 'Small',
     vcpu: 1,
     ramGb: 2,
-    spec: '1 vCPU / 2 GB RAM',
+    diskGb: 10,
+    diskMib: 10_240,
+    rootfsSize: '10Gi',
+    spec: '1 vCPU / 2 GB RAM / 10 GB disk',
     cpuMilli: 1_000,
     memoryMib: 2_048,
     level: 1,
@@ -81,7 +101,10 @@ export const VM_SIZES: readonly VmSizeSpec[] = [
     name: 'Medium',
     vcpu: 2,
     ramGb: 4,
-    spec: '2 vCPU / 4 GB RAM',
+    diskGb: 20,
+    diskMib: 20_480,
+    rootfsSize: '20Gi',
+    spec: '2 vCPU / 4 GB RAM / 20 GB disk',
     cpuMilli: 2_000,
     memoryMib: 4_096,
     level: 2,
@@ -94,7 +117,10 @@ export const VM_SIZES: readonly VmSizeSpec[] = [
     name: 'Large',
     vcpu: 4,
     ramGb: 8,
-    spec: '4 vCPU / 8 GB RAM',
+    diskGb: 50,
+    diskMib: 51_200,
+    rootfsSize: '50Gi',
+    spec: '4 vCPU / 8 GB RAM / 50 GB disk',
     cpuMilli: 4_000,
     memoryMib: 8_192,
     level: 3,
@@ -107,7 +133,10 @@ export const VM_SIZES: readonly VmSizeSpec[] = [
     name: 'X-Large',
     vcpu: 8,
     ramGb: 16,
-    spec: '8 vCPU / 16 GB RAM',
+    diskGb: 100,
+    diskMib: 102_400,
+    rootfsSize: '100Gi',
+    spec: '8 vCPU / 16 GB RAM / 100 GB disk',
     cpuMilli: 8_000,
     memoryMib: 16_384,
     level: 4,
@@ -120,7 +149,10 @@ export const VM_SIZES: readonly VmSizeSpec[] = [
     name: '2X-Large',
     vcpu: 16,
     ramGb: 32,
-    spec: '16 vCPU / 32 GB RAM',
+    diskGb: 200,
+    diskMib: 204_800,
+    rootfsSize: '200Gi',
+    spec: '16 vCPU / 32 GB RAM / 200 GB disk',
     cpuMilli: 16_000,
     memoryMib: 32_768,
     level: 5,
@@ -148,7 +180,79 @@ export function formatMemoryMibLabel(memoryMib: number): string {
   return `${memoryMib.toLocaleString()} MiB RAM`
 }
 
-/** Human-readable template baseline label, e.g. `1 vCPU / 2 GB RAM` or `2 vCPU / 2,000 MiB RAM`. */
+/** Human-readable disk capacity label (e.g. `10 GB`, `2,560 MiB`). */
+export function formatDiskMibLabel(diskMib: number): string {
+  if (diskMib >= 1_024 && diskMib % 1_024 === 0) {
+    return `${diskMib / 1_024} GB`
+  }
+  return `${diskMib.toLocaleString()} MiB`
+}
+
+/** Disk capacity label with noun (e.g. `10 GB disk`, `2,560 MiB disk`). */
+export function formatDiskSpec(diskMib: number): string {
+  return `${formatDiskMibLabel(diskMib)} disk`
+}
+
+/**
+ * Effective root disk capacity (MiB) for a size tier given an optional template
+ * baseline disk floor. CubeSandbox rootfs resize is scale-up only, so a size
+ * card never displays or requests less disk than the template already carries.
+ */
+export function effectiveTierDiskMib(
+  tier: Pick<VmSizeSpec, 'diskMib'>,
+  baseDiskMib?: number,
+): number {
+  if (baseDiskMib !== undefined && baseDiskMib > tier.diskMib) return baseDiskMib
+  return tier.diskMib
+}
+
+/**
+ * Resolves the effective root disk size (MiB) from an optional custom override,
+ * selected VM size tier, and template baseline floor.
+ */
+export function resolveEffectiveDiskMib(options: {
+  selectedSize?: Pick<VmSizeSpec, 'diskMib'>
+  customDiskMib?: number
+  baseDiskMib?: number
+}): number | undefined {
+  const { selectedSize, customDiskMib, baseDiskMib } = options
+  if (customDiskMib !== undefined) {
+    return baseDiskMib !== undefined && customDiskMib < baseDiskMib ? baseDiskMib : customDiskMib
+  }
+  if (selectedSize !== undefined) {
+    return effectiveTierDiskMib(selectedSize, baseDiskMib)
+  }
+  return baseDiskMib
+}
+
+/**
+ * Converts a resolved disk size into the outgoing `rootfsSize` API field.
+ * Omits the field when no resize is needed (effective size equals or is below
+ * the known template baseline) so CubeSandbox skips unnecessary ext4 resize.
+ */
+export function resolveRootfsSizeForPayload(
+  effectiveDiskMib: number | undefined,
+  baseDiskMib?: number,
+): string | undefined {
+  if (effectiveDiskMib === undefined || !Number.isFinite(effectiveDiskMib) || effectiveDiskMib < 512) {
+    return undefined
+  }
+  if (baseDiskMib !== undefined && effectiveDiskMib <= baseDiskMib) {
+    return undefined
+  }
+  return formatRootfsSizeMib(effectiveDiskMib)
+}
+
+/** Parses a typed whole-GB disk input into MiB (`1..1024 GB`), or `undefined` when invalid. */
+export function parseCustomDiskGbToMib(draft: string): number | undefined {
+  const trimmed = draft.trim()
+  if (trimmed === '' || !/^\d+$/.test(trimmed)) return undefined
+  const gb = Number(trimmed)
+  if (!Number.isSafeInteger(gb) || gb < MIN_CUSTOM_DISK_GB || gb > MAX_CUSTOM_DISK_GB) return undefined
+  return gb * 1_024
+}
+
+/** Human-readable template baseline label, e.g. `1 vCPU / 2 GB RAM` or `1 vCPU / 2 GB RAM / 6 GB disk`. */
 export function formatTemplateBaseSpec(
   bounds: TemplateResourceBounds | undefined,
 ): string | undefined {
@@ -156,6 +260,7 @@ export function formatTemplateBaseSpec(
   const parts: string[] = []
   if (bounds.cpu !== undefined) parts.push(formatCpuMilli(bounds.cpu))
   if (bounds.memory !== undefined) parts.push(formatMemoryMibLabel(bounds.memory))
+  if (bounds.diskMib !== undefined) parts.push(formatDiskSpec(bounds.diskMib))
   return parts.length > 0 ? parts.join(' / ') : undefined
 }
 
@@ -169,15 +274,25 @@ export function matchVmSizeChoice(
   return found ? found.id : 'template'
 }
 
-/** Compact compute label for release rows, headers, and summaries (e.g. `2 vCPU · 4 GB`). */
+/** Compact compute label for release rows, headers, and summaries (e.g. `2 vCPU · 4 GB · 20 GB disk`). */
 export function formatCompactCompute(
   cpuMilli: number | null | undefined,
   memoryMib: number | null | undefined,
+  rootfsSizeOrMib?: string | number | null,
 ): string | undefined {
   const parts: string[] = []
   if (cpuMilli != null && cpuMilli > 0) parts.push(formatCpuMilli(cpuMilli))
   if (memoryMib != null && memoryMib > 0) {
     parts.push(memoryMib >= 1_024 && memoryMib % 1_024 === 0 ? `${memoryMib / 1_024} GB` : `${memoryMib} MiB`)
+  }
+  const diskMib =
+    typeof rootfsSizeOrMib === 'number'
+      ? rootfsSizeOrMib
+      : typeof rootfsSizeOrMib === 'string'
+        ? parseRootfsSizeMib(rootfsSizeOrMib)
+        : undefined
+  if (diskMib != null && diskMib > 0) {
+    parts.push(formatDiskSpec(diskMib))
   }
   return parts.length > 0 ? parts.join(' · ') : undefined
 }
@@ -251,6 +366,7 @@ export function evaluateTemplateSizing(
 ): TemplateSizingEvaluation {
   const baseCpu = bounds?.cpu
   const baseMem = bounds?.memory
+  const baseDisk = bounds?.diskMib
   const known = baseCpu !== undefined || baseMem !== undefined
 
   if (!known) {
@@ -260,6 +376,7 @@ export function evaluateTemplateSizing(
     return {
       known: false,
       supportsHotplug: false,
+      ...(baseDisk === undefined ? {} : { baseDiskMib: baseDisk }),
       supportedCount: VM_SIZES.length,
       defaultChoice: DEFAULT_VM_SIZE_ID,
       tiers,
@@ -348,6 +465,7 @@ export function evaluateTemplateSizing(
     ...(baseMem === undefined ? {} : { baseMemoryMib: baseMem }),
     ...(effectiveMaxCpu === undefined ? {} : { maxCpuMilli: effectiveMaxCpu }),
     ...(effectiveMaxMem === undefined ? {} : { maxMemoryMib: effectiveMaxMem }),
+    ...(baseDisk === undefined ? {} : { baseDiskMib: baseDisk }),
     supportedCount,
     defaultChoice: firstSupported ?? 'template',
     tiers: Object.fromEntries(entries) as Record<VmSizeId, VmSizeCompatibility>,
@@ -524,6 +642,13 @@ export interface CreateSandboxDraftInput {
   readonly name: string
   readonly template: string
   readonly sizeChoice: VmSizeChoice
+  /**
+   * Optional root disk override in Kubernetes binary quantity syntax (e.g. `"20Gi"`).
+   * - `undefined`: automatically packs the selected VM size's `rootfsSize` (omitted on `'template'`).
+   * - `null`: explicitly omits `rootfsSize` (e.g. when the target matches the template baseline).
+   * - `string`: sends this explicit `rootfsSize`.
+   */
+  readonly rootfsSize?: string | null
   readonly unlimited: boolean
   readonly timeoutSeconds: string | number
   readonly projectId?: string
@@ -554,12 +679,19 @@ export function buildCreateSandboxPayload(input: CreateSandboxDraftInput): Creat
         }
 
   const sizeSpec = input.sizeChoice === 'template' ? undefined : getVmSize(input.sizeChoice)
+  const resolvedRootfsSize =
+    input.rootfsSize === null
+      ? undefined
+      : input.rootfsSize !== undefined
+        ? input.rootfsSize
+        : sizeSpec?.rootfsSize
   const trimmedTemplate = input.template.trim()
   const trimmedName = input.name.trim()
 
   return {
     ...(trimmedTemplate === '' ? {} : { template: trimmedTemplate }),
     ...(sizeSpec === undefined ? {} : { cpu: sizeSpec.cpuMilli, memory: sizeSpec.memoryMib }),
+    ...(resolvedRootfsSize === undefined ? {} : { rootfsSize: resolvedRootfsSize }),
     timeoutSeconds: input.unlimited ? NEVER_TIMEOUT : input.timeoutSeconds,
     ...(input.projectId === undefined ? {} : { projectId: input.projectId }),
     autoPause: input.autoPause,
@@ -592,9 +724,17 @@ export function redactSandboxPayloadForPreview(
   return out
 }
 
-/** Compact spec used in cards and summaries, e.g. `1 vCPU · 2 GB`. */
+/** Compact compute spec used in cards and summaries, e.g. `1 vCPU · 2 GB`. */
 export function formatSizeSpec(size: Pick<VmSizeSpec, 'vcpu' | 'ramGb'>): string {
   return `${size.vcpu} vCPU · ${size.ramGb} GB`
+}
+
+/** Full machine spec including root disk, e.g. `1 vCPU · 2 GB · 10 GB disk`. */
+export function formatFullSizeSpec(
+  size: Pick<VmSizeSpec, 'vcpu' | 'ramGb' | 'diskMib'>,
+  effectiveDiskMib?: number,
+): string {
+  return `${formatSizeSpec(size)} · ${formatDiskSpec(effectiveDiskMib ?? size.diskMib)}`
 }
 
 export interface LifetimeDescriptionInput {

@@ -23,14 +23,21 @@ import {
   buildLaunchSnippets,
   convertDurationUnit,
   describeLifetime,
+  effectiveTierDiskMib,
   evaluateTemplateSizing,
+  formatCompactCompute,
   formatCompactDuration,
+  formatDiskMibLabel,
+  formatFullSizeSpec,
   formatSizeSpec,
   formatTemplateBaseSpec,
   generateMachineName,
   initialDurationState,
+  parseCustomDiskGbToMib,
   parseDurationToSeconds,
   redactSandboxPayloadForPreview,
+  resolveEffectiveDiskMib,
+  resolveRootfsSizeForPayload,
   resolveSizeChoiceForTemplate,
   summarizeTemplateDescription,
   toPythonLiteral,
@@ -70,15 +77,15 @@ async function renderWithRouter(node: () => ReactNode): Promise<string> {
   return renderToStaticMarkup(createElement(RouterProvider, { router }))
 }
 
-test('VM_SIZES defines the 5 requested compute tiers and every tier validates against CreateSandboxBodySchema', () => {
+test('VM_SIZES defines the 5 requested compute + packed disk tiers and every tier validates against CreateSandboxBodySchema', () => {
   assert.deepEqual(
     VM_SIZES.map((tier) => `${tier.label} (${tier.spec})`),
     [
-      'S (1 vCPU / 2 GB RAM)',
-      'M (2 vCPU / 4 GB RAM)',
-      'L (4 vCPU / 8 GB RAM)',
-      'XL (8 vCPU / 16 GB RAM)',
-      'XXL (16 vCPU / 32 GB RAM)',
+      'S (1 vCPU / 2 GB RAM / 10 GB disk)',
+      'M (2 vCPU / 4 GB RAM / 20 GB disk)',
+      'L (4 vCPU / 8 GB RAM / 50 GB disk)',
+      'XL (8 vCPU / 16 GB RAM / 100 GB disk)',
+      'XXL (16 vCPU / 32 GB RAM / 200 GB disk)',
     ],
   )
   assert.equal(DEFAULT_VM_SIZE_ID, 'S')
@@ -104,6 +111,7 @@ test('VM_SIZES defines the 5 requested compute tiers and every tier validates ag
     if (parsed.success) {
       assert.equal(parsed.data.cpu, tier.cpuMilli)
       assert.equal(parsed.data.memory, tier.memoryMib)
+      assert.equal(parsed.data.rootfsSize, tier.rootfsSize)
       assert.equal(parsed.data.timeoutSeconds, NEVER_TIMEOUT)
     }
   }
@@ -130,6 +138,7 @@ test('template-default size choice omits cpu and memory overrides and preview re
   const parsed = CreateSandboxBodySchema.parse(payload)
   assert.equal(parsed.cpu, undefined)
   assert.equal(parsed.memory, undefined)
+  assert.equal(parsed.rootfsSize, undefined)
   assert.equal(parsed.timeoutSeconds, 1_800)
   assert.equal(parsed.autoResume, true)
   assert.deepEqual(parsed.livenessProbe, { httpGet: { port: 8080, path: '/healthz' } })
@@ -208,15 +217,20 @@ test('CreateSandboxView renders a ready-to-launch, decision-ordered form with a 
     assert.ok(order.every((index) => index >= 0), `missing section: ${JSON.stringify(order)}`)
     assert.deepEqual([...order].sort((a, b) => a - b), order)
 
-    // Five named sizes with exact specs, as native radios — without workload taglines or descriptions.
+    // Five named sizes with exact specs + packed disk, as native radios — without workload taglines or descriptions.
     for (const tier of VM_SIZES) {
       assert.match(html, new RegExp(`type="radio"[^>]*value="${tier.id}"`))
       assert.match(html, new RegExp(`>${tier.name}<`))
       assert.match(html, new RegExp(`>${tier.vcpu} vCPU · ${tier.ramGb} GB<`))
+      assert.match(html, new RegExp(`>${tier.diskGb} GB disk<`))
       assert.doesNotMatch(html, new RegExp(tier.tagline.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
       assert.doesNotMatch(html, new RegExp(tier.description.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
     }
-    assert.match(html, /Small · 1 vCPU · 2 GB/)
+    assert.match(html, /Small · 1 vCPU · 2 GB · 10 GB disk/)
+    assert.match(html, /data-root-disk-picker/)
+    assert.match(html, /aria-label="Root disk presets"/)
+    assert.match(html, /aria-label="Custom root disk size in GB"/)
+    assert.match(html, />10 GB root disk</)
 
     // Lifetime and access defaults are explicit and private by default.
     assert.match(html, /aria-label="VM duration mode"/)
@@ -252,7 +266,7 @@ test('CreateSandboxView renders a ready-to-launch, decision-ordered form with a 
     assert.match(timedHtml, />Pause it</)
     assert.match(timedHtml, />Delete it</)
     assert.match(timedHtml, />Pauses after 30 min, resume any time</)
-    assert.match(timedHtml, /Large · 4 vCPU · 8 GB/)
+    assert.match(timedHtml, /Large · 4 vCPU · 8 GB · 50 GB disk/)
     assert.match(timedHtml, />Never restart</)
 
     // Template gallery: cards with plain descriptions, default first, private tagged.
@@ -294,7 +308,7 @@ test('CreateSandboxView renders a ready-to-launch, decision-ordered form with a 
     assert.match(hotplugHtml, /aria-label="Details for Team image"/)
     assert.match(hotplugHtml, /aria-label="Details for Docker"/)
     assert.doesNotMatch(hotplugHtml, /Run nested containers and container-based build tools inside an isolated workspace\./)
-    assert.match(hotplugHtml, /X-Large · 8 vCPU · 16 GB/)
+    assert.match(hotplugHtml, /X-Large · 8 vCPU · 16 GB · 100 GB disk/)
     assert.doesNotMatch(hotplugHtml, /data-unavailable="true"/)
 
     // Template-aware SSR: legacy fixed v0.8 template (2000m/2000Mi, no ceilings) falls back to its fixed size
@@ -425,4 +439,23 @@ test('evaluateTemplateSizing and resolveSizeChoiceForTemplate handle v0.9 hotplu
   const misaligned = evaluateTemplateSizing({ cpu: 1000, memory: 2000, maxCpu: 16000, maxMemory: 32720 })
   assert.equal(misaligned.tiers.M.supported, false)
   assert.match(misaligned.tiers.M.reason ?? '', /128 MiB/)
+
+  // 7. Root disk scale-up-only helpers & clamping against template baseline disk floor
+  assert.equal(effectiveTierDiskMib(VM_SIZES[0]!, 20_480), 20_480)
+  assert.equal(effectiveTierDiskMib(VM_SIZES[2]!, 6_144), 51_200)
+  assert.equal(resolveEffectiveDiskMib({ selectedSize: VM_SIZES[0], baseDiskMib: 20_480 }), 20_480)
+  assert.equal(resolveEffectiveDiskMib({ selectedSize: VM_SIZES[0], customDiskMib: 51_200, baseDiskMib: 6_144 }), 51_200)
+  assert.equal(resolveRootfsSizeForPayload(20_480, 20_480), undefined)
+  assert.equal(resolveRootfsSizeForPayload(10_240, 20_480), undefined)
+  assert.equal(resolveRootfsSizeForPayload(51_200, 20_480), '50Gi')
+  assert.equal(resolveRootfsSizeForPayload(10_240, undefined), '10Gi')
+  assert.equal(parseCustomDiskGbToMib('40'), 40_960)
+  assert.equal(parseCustomDiskGbToMib('0'), undefined)
+  assert.equal(parseCustomDiskGbToMib('2000'), undefined)
+  assert.equal(formatDiskMibLabel(10_240), '10 GB')
+  assert.equal(formatDiskMibLabel(2_560), '2,560 MiB')
+  assert.equal(formatFullSizeSpec(VM_SIZES[0]!), '1 vCPU · 2 GB · 10 GB disk')
+  assert.equal(formatFullSizeSpec(VM_SIZES[0]!, 51_200), '1 vCPU · 2 GB · 50 GB disk')
+  assert.equal(formatCompactCompute(2000, 4096, '20Gi'), '2 vCPU · 4 GB · 20 GB disk')
+  assert.equal(formatTemplateBaseSpec({ cpu: 1000, memory: 2048, diskMib: 6144 }), '1 vCPU / 2 GB RAM / 6 GB disk')
 })

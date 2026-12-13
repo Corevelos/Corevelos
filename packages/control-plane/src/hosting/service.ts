@@ -51,6 +51,7 @@ type ServiceRow = {
   active_port?: number | null
   cpu?: number | null
   memory?: number | null
+  rootfs_size?: string | null
   hostname: string | null
   public_port: number | null
   dns_id: string | null
@@ -95,6 +96,7 @@ type ServiceSourceRow = {
   command: string[] | null
   cpu?: number | null
   memory?: number | null
+  rootfs_size?: string | null
   auto_deploy: boolean
   pr_previews: boolean
   actor_sub: string
@@ -205,6 +207,7 @@ export class HostingService {
       ...(row.active_port != null ? { activePort: row.active_port } : {}),
       ...(row.cpu != null ? { cpu: row.cpu } : {}),
       ...(row.memory != null ? { memory: row.memory } : {}),
+      ...(row.rootfs_size != null ? { rootfsSize: row.rootfs_size } : {}),
       endpoint: row.hostname && (row.dns_id || !this.edgeDns.requiresAliasRecord) ? `https://${row.hostname}` :
         row.public_port !== null && this.settings.HOSTING_TCP_HOST ? `${this.settings.HOSTING_TCP_HOST}:${row.public_port}` : null,
       sandboxId: row.sandbox_id ?? row.worker_sandbox_id ?? null, pendingSandboxId: row.candidate_sandbox_id, createdAt: row.created_at.toISOString(),
@@ -239,6 +242,7 @@ export class HostingService {
           'command', src.command,
           'cpu', src.cpu,
           'memory', src.memory,
+          'rootfsSize', src.rootfs_size,
           'autoDeploy', src.auto_deploy,
           'prPreviews', src.pr_previews,
           'updatedAt', to_char(src.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
@@ -288,6 +292,7 @@ export class HostingService {
             'command', src.command,
             'cpu', src.cpu,
             'memory', src.memory,
+            'rootfsSize', src.rootfs_size,
             'autoDeploy', src.auto_deploy,
             'prPreviews', src.pr_previews,
             'updatedAt', to_char(src.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
@@ -353,10 +358,10 @@ export class HostingService {
       const id = randomUUID().replaceAll('-', '')
       const hostname = body.mode === 'https' ? `app-${body.name}-${id.slice(0, 16)}.${this.settings.HOSTING_DOMAIN}` : null
       return (await tx.query<ServiceRow>(`
-        INSERT INTO hosted_services (id,project_id,name,mode,port,hostname,public_port,cpu,memory)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`, [
+        INSERT INTO hosted_services (id,project_id,name,mode,port,hostname,public_port,cpu,memory,rootfs_size)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`, [
           `svc_${id}`, body.projectId, body.name, body.mode, port, hostname, publicPort,
-          body.cpu ?? null, body.memory ?? null,
+          body.cpu ?? null, body.memory ?? null, body.rootfsSize ?? null,
         ])).rows[0]!
     })
     const created = await this.ensureServiceDns(row)
@@ -448,6 +453,7 @@ export class HostingService {
       ...(runtimeTemplate ? { template: runtimeTemplate } : {}),
       ...(input.cpu !== undefined ? { cpu: input.cpu } : {}),
       ...(input.memory !== undefined ? { memory: input.memory } : {}),
+      ...(input.rootfsSize !== undefined ? { rootfsSize: input.rootfsSize } : {}),
       isReplacement: false,
     })
 
@@ -459,6 +465,7 @@ export class HostingService {
       if (existing) {
         if (existing.name !== input.name || existing.catalog_app !== app.id || existing.catalog_volume_id !== volumeId ||
           (existing.cpu ?? null) !== (input.cpu ?? null) || (existing.memory ?? null) !== (input.memory ?? null) ||
+          (existing.rootfs_size ?? null) !== (input.rootfsSize ?? null) ||
           !(await tx.query('SELECT 1 FROM hosted_services WHERE id=$1 AND deleted_at IS NULL', [existing.id])).rowCount) {
           throw conflict('This request ID already belongs to a different or deleted deployment.')
         }
@@ -476,16 +483,17 @@ export class HostingService {
       const id = randomUUID().replaceAll('-', '')
       const hostname = app.access === 'https' ? `app-${input.name}-${id.slice(0, 16)}.${this.settings.HOSTING_DOMAIN}` : null
       const { rows: [row] } = await tx.query<ServiceRow>(`
-        INSERT INTO hosted_services (id,project_id,name,mode,port,hostname,catalog_app,catalog_volume_id,catalog_request_id,cpu,memory)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *`,
+        INSERT INTO hosted_services (id,project_id,name,mode,port,hostname,catalog_app,catalog_volume_id,catalog_request_id,cpu,memory,rootfs_size)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *`,
       [`svc_${id}`, input.projectId, input.name, app.access, app.port, hostname, app.id, volumeId, input.requestId,
-        input.cpu ?? null, input.memory ?? null])
+        input.cpu ?? null, input.memory ?? null, input.rootfsSize ?? null])
       await this.environment.write(tx, row!.id, catalogEnvironment(app, input.adminPassword, adminUsername, input))
       const release = await this.releases.enqueue(
         actor, row!.id, input.requestId,
         catalogReleaseSpec(app, this.settings, {
           ...(input.cpu !== undefined ? { cpu: input.cpu } : {}),
           ...(input.memory !== undefined ? { memory: input.memory } : {}),
+          ...(input.rootfsSize !== undefined ? { rootfsSize: input.rootfsSize } : {}),
         }),
         false, { catalogTransaction: tx },
       )
@@ -980,6 +988,7 @@ export class HostingService {
       command: row.command,
       ...(row.cpu !== undefined ? { cpu: row.cpu } : {}),
       ...(row.memory !== undefined ? { memory: row.memory } : {}),
+      ...(row.rootfs_size !== undefined ? { rootfsSize: row.rootfs_size } : {}),
       autoDeploy: row.auto_deploy,
       prPreviews: row.pr_previews,
       updatedAt: row.updated_at.toISOString(),
@@ -1180,7 +1189,19 @@ export class HostingService {
     })
   }
 
-  async setServiceCompute(serviceId: string, cpu: number | null, memory: number | null) {
+  async setServiceCompute(
+    serviceId: string,
+    cpu: number | null,
+    memory: number | null,
+    rootfsSize?: string | null,
+  ) {
+    if (rootfsSize !== undefined) {
+      await this.db.query(
+        'UPDATE hosted_services SET cpu=$2, memory=$3, rootfs_size=$4 WHERE id=$1 AND deleted_at IS NULL',
+        [serviceId, cpu, memory, rootfsSize],
+      )
+      return
+    }
     await this.db.query(
       'UPDATE hosted_services SET cpu=$2, memory=$3 WHERE id=$1 AND deleted_at IS NULL',
       [serviceId, cpu, memory],
@@ -1202,6 +1223,7 @@ export class HostingService {
       command?: string[] | null
       cpu?: number | null
       memory?: number | null
+      rootfsSize?: string | null
       autoDeploy: boolean
       prPreviews?: boolean
     },
@@ -1216,8 +1238,8 @@ export class HostingService {
     const { rows: [saved] } = await this.db.query<ServiceSourceRow>(
       `INSERT INTO hosting_service_sources
         (service_id, installation_id, repository, branch, directory, builder, dockerfile, readiness_path, command, auto_deploy,
-         pr_previews, actor_sub, organization_id, key_id, actor_role, updated_at, target_port, cpu, memory)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,COALESCE($11,false),$12,$13,$14,$15,now(),$16,$18,$20)
+         pr_previews, actor_sub, organization_id, key_id, actor_role, updated_at, target_port, cpu, memory, rootfs_size)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,COALESCE($11,false),$12,$13,$14,$15,now(),$16,$18,$20,$22)
        ON CONFLICT (service_id) DO UPDATE SET
         installation_id=excluded.installation_id,
         repository=excluded.repository,
@@ -1229,6 +1251,7 @@ export class HostingService {
         target_port=CASE WHEN $17 THEN excluded.target_port ELSE hosting_service_sources.target_port END,
         cpu=CASE WHEN $19 THEN excluded.cpu ELSE hosting_service_sources.cpu END,
         memory=CASE WHEN $21 THEN excluded.memory ELSE hosting_service_sources.memory END,
+        rootfs_size=CASE WHEN $23 THEN excluded.rootfs_size ELSE hosting_service_sources.rootfs_size END,
         command=excluded.command,
         auto_deploy=excluded.auto_deploy,
         pr_previews=COALESCE($11,hosting_service_sources.pr_previews),
@@ -1247,10 +1270,11 @@ export class HostingService {
         input.targetPort == null ? null : JSON.stringify(input.targetPort), input.targetPort !== undefined,
         input.cpu ?? null, input.cpu !== undefined,
         input.memory ?? null, input.memory !== undefined,
+        input.rootfsSize ?? null, input.rootfsSize !== undefined,
       ],
     )
-    if (input.cpu !== undefined || input.memory !== undefined) {
-      await this.setServiceCompute(serviceId, saved!.cpu ?? null, saved!.memory ?? null)
+    if (input.cpu !== undefined || input.memory !== undefined || input.rootfsSize !== undefined) {
+      await this.setServiceCompute(serviceId, saved!.cpu ?? null, saved!.memory ?? null, saved!.rootfs_size ?? null)
     }
     return this.sourceDto(saved!)
   }
@@ -1286,6 +1310,7 @@ export class HostingService {
       const spec = this.specFromSource(linked, installationId, service.mode, ref, {
         fallbackCpu: service.cpu,
         fallbackMemory: service.memory,
+        fallbackRootfsSize: service.rootfs_size,
       })
       const created = await this.releases.enqueue(actor, serviceId, requestId, spec, false, {
         trigger: 'manual',
@@ -1342,10 +1367,18 @@ export class HostingService {
         ? latest.spec.source.templateId
         : this.settings.HOSTING_RELEASE_DOCKER_TEMPLATE
 
+    const nextRootfsSize: string | null =
+      input.rootfsSize !== undefined
+        ? input.rootfsSize
+        : input.cpu === null && input.memory === null
+          ? null
+          : (service.rootfs_size ?? null)
+
     await sandboxes.validateHostedCompute(actor, {
       ...(runtimeTemplate ? { template: runtimeTemplate } : {}),
       ...(input.cpu !== null ? { cpu: input.cpu } : {}),
       ...(input.memory !== null ? { memory: input.memory } : {}),
+      ...(nextRootfsSize !== null ? { rootfsSize: nextRootfsSize } : {}),
       isReplacement: Boolean(service.sandbox_id),
     })
 
@@ -1355,19 +1388,19 @@ export class HostingService {
       }
       const release = await this.releases.enqueue(actor, serviceId, input.requestId, latest.id, true, {
         trigger: 'resize',
-        resizeCompute: { cpu: input.cpu, memory: input.memory },
+        resizeCompute: { cpu: input.cpu, memory: input.memory, rootfsSize: nextRootfsSize },
         catalogRedeploy: Boolean(service.catalog_app),
       })
       await this.db.withTransaction(async tx => {
-        await tx.query('UPDATE hosted_services SET cpu=$2, memory=$3 WHERE id=$1 AND deleted_at IS NULL', [serviceId, input.cpu, input.memory])
-        await tx.query('UPDATE hosting_service_sources SET cpu=$2, memory=$3, updated_at=now() WHERE service_id=$1', [serviceId, input.cpu, input.memory])
+        await tx.query('UPDATE hosted_services SET cpu=$2, memory=$3, rootfs_size=$4 WHERE id=$1 AND deleted_at IS NULL', [serviceId, input.cpu, input.memory, nextRootfsSize])
+        await tx.query('UPDATE hosting_service_sources SET cpu=$2, memory=$3, rootfs_size=$4, updated_at=now() WHERE service_id=$1', [serviceId, input.cpu, input.memory, nextRootfsSize])
       })
       return { service: await this.get(actor, serviceId), release }
     }
 
     await this.db.withTransaction(async tx => {
-      await tx.query('UPDATE hosted_services SET cpu=$2, memory=$3 WHERE id=$1 AND deleted_at IS NULL', [serviceId, input.cpu, input.memory])
-      await tx.query('UPDATE hosting_service_sources SET cpu=$2, memory=$3, updated_at=now() WHERE service_id=$1', [serviceId, input.cpu, input.memory])
+      await tx.query('UPDATE hosted_services SET cpu=$2, memory=$3, rootfs_size=$4 WHERE id=$1 AND deleted_at IS NULL', [serviceId, input.cpu, input.memory, nextRootfsSize])
+      await tx.query('UPDATE hosting_service_sources SET cpu=$2, memory=$3, rootfs_size=$4, updated_at=now() WHERE service_id=$1', [serviceId, input.cpu, input.memory, nextRootfsSize])
     })
     return { service: await this.get(actor, serviceId), release: null }
   }
@@ -1574,12 +1607,18 @@ export class HostingService {
     installationId: number,
     mode: HostedService['mode'],
     ref: string,
-    options?: { preview?: boolean; fallbackCpu?: number | null; fallbackMemory?: number | null },
+    options?: {
+      preview?: boolean
+      fallbackCpu?: number | null
+      fallbackMemory?: number | null
+      fallbackRootfsSize?: string | null
+    },
   ): HostedReleaseSpec {
     // PR previews deliberately stay on the smallest template baseline rather
     // than inheriting large production VM tiers.
     const cpu = options?.preview ? undefined : (src.cpu ?? options?.fallbackCpu ?? undefined)
     const memory = options?.preview ? undefined : (src.memory ?? options?.fallbackMemory ?? undefined)
+    const rootfsSize = options?.preview ? undefined : (src.rootfs_size ?? options?.fallbackRootfsSize ?? undefined)
     return {
       source: {
         kind: 'github',
@@ -1593,6 +1632,7 @@ export class HostingService {
       ...(src.command ? { command: src.command } : {}),
       ...(cpu !== undefined ? { cpu } : {}),
       ...(memory !== undefined ? { memory } : {}),
+      ...(rootfsSize !== undefined ? { rootfsSize } : {}),
       ...(mode === 'https' ? {
         readinessPath: src.readiness_path ?? '/',
         ...(src.target_port != null ? { targetPort: src.target_port } : {}),
@@ -1659,8 +1699,9 @@ export class HostingService {
       workspace_id: string
       service_cpu: number | null
       service_memory: number | null
+      service_rootfs_size: string | null
     }>(
-      `SELECT src.*, s.mode, s.cpu AS service_cpu, s.memory AS service_memory, p.workspace_id
+      `SELECT src.*, s.mode, s.cpu AS service_cpu, s.memory AS service_memory, s.rootfs_size AS service_rootfs_size, p.workspace_id
        FROM hosting_service_sources src
        JOIN hosted_services s ON s.id=src.service_id
        JOIN projects p ON p.id=s.project_id
@@ -1677,6 +1718,7 @@ export class HostingService {
       const spec = this.specFromSource(src, installationId, src.mode, parsed.data.after, {
         fallbackCpu: src.service_cpu,
         fallbackMemory: src.service_memory,
+        fallbackRootfsSize: src.service_rootfs_size,
       })
       const requestId = uuidV5(`github-push:${src.service_id}:${deliveryId ?? parsed.data.after}`)
       try {

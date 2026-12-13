@@ -541,7 +541,7 @@ function ReleaseRow({
   const port = release.resolvedPort ?? release.targetPort
 
   const metaItems: string[] = [heading.subtitle]
-  const computeLabel = formatCompactCompute(release.spec.cpu, release.spec.memory)
+  const computeLabel = formatCompactCompute(release.spec.cpu, release.spec.memory, release.spec.rootfsSize)
   if (computeLabel) metaItems.push(computeLabel)
   if (release.pullRequestNumber) metaItems.push(`PR #${release.pullRequestNumber}`)
   else if (release.trigger && release.trigger !== 'manual') {

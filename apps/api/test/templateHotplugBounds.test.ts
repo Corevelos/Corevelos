@@ -3,6 +3,7 @@ import { test } from 'node:test'
 
 import {
   templateCpuMilli,
+  templateDiskMib,
   templateMaxCpuMilli,
   templateMaxMemoryMib,
   templateMemoryMib,
@@ -23,6 +24,7 @@ test('template resource parsers extract baseline and v0.9 hotplug ceilings acros
     annotations: {
       'cube.master.vm.max_cpu': '16',
       'cube.master.vm.max_memory_mb': '32768',
+      'cube.master.rootfs.writable_layer_size': '6Gi',
     },
     containers: [
       {
@@ -37,11 +39,13 @@ test('template resource parsers extract baseline and v0.9 hotplug ceilings acros
   assert.equal(templateMemoryMib(hotplugRequest), 2048)
   assert.equal(templateMaxCpuMilli(hotplugRequest), 16000)
   assert.equal(templateMaxMemoryMib(hotplugRequest), 32768)
+  assert.equal(templateDiskMib(hotplugRequest), 6144)
 
   const suffixFormats = {
     annotations: {
       'cube.master.vm.max_cpu': '8000m',
       'cube.master.vm.max_memory_mb': '16Gi',
+      'cube.master.system_disk_size': '20',
     },
     containers: [
       {
@@ -56,6 +60,16 @@ test('template resource parsers extract baseline and v0.9 hotplug ceilings acros
   assert.equal(templateMemoryMib(suffixFormats), 4096)
   assert.equal(templateMaxCpuMilli(suffixFormats), 8000)
   assert.equal(templateMaxMemoryMib(suffixFormats), 16384)
+  assert.equal(templateDiskMib(suffixFormats), 20480)
+  assert.equal(
+    templateDiskMib({
+      volumes: [{ volumeSource: { emptyDir: { sizeLimit: '2560Mi' } } }],
+    }),
+    2560,
+  )
+  assert.equal(templateDiskMib({ annotations: { 'cube.master.rootfs.writable_layer_size': '1G' } }), 1024)
+  assert.equal(templateDiskMib({ annotations: { 'cube.master.system_disk_size': '0' } }), undefined)
+  assert.equal(templateDiskMib(null), undefined)
 
   const legacyFixed = {
     annotations: {
@@ -113,6 +127,7 @@ test('GET /api/v1/templates/:id exposes cpu, memory, maxCpu, and maxMemory from 
       annotations: {
         'cube.master.vm.max_cpu': '16',
         'cube.master.vm.max_memory_mb': '32768',
+        'cube.master.rootfs.writable_layer_size': '6Gi',
       },
       containers: [{ resources: { cpu: '1000m', mem: '2048Mi' } }],
     },
@@ -167,6 +182,7 @@ test('GET /api/v1/templates/:id exposes cpu, memory, maxCpu, and maxMemory from 
     assert.equal(hotplug.memory, 2048)
     assert.equal(hotplug.maxCpu, 16000)
     assert.equal(hotplug.maxMemory, 32768)
+    assert.equal(hotplug.diskMib, 6144)
 
     const legacyRes = await app.inject({ method: 'GET', url: '/api/v1/templates/tpl-legacy001', headers })
     assert.equal(legacyRes.statusCode, 200, `legacy detail failed: ${legacyRes.body}`)

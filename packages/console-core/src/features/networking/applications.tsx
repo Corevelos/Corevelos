@@ -182,9 +182,9 @@ export function ApplicationWorkspace({ id, search }: { id: string; search: Fleet
             <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-text-muted">
               <span>{SERVICE_ACCESS[service.mode].label}</span>
               {appPort != null ? <span>Port {appPort}</span> : null}
-              {formatCompactCompute(service.cpu, service.memory) ? (
+              {formatCompactCompute(service.cpu, service.memory, service.rootfsSize) ? (
                 <span className="font-mono text-text-secondary">
-                  {formatCompactCompute(service.cpu, service.memory)}
+                  {formatCompactCompute(service.cpu, service.memory, service.rootfsSize)}
                 </span>
               ) : null}
               {service.sourceConfig ? (

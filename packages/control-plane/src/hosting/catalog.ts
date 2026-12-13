@@ -139,7 +139,7 @@ export const catalogApp = (id: string) => hostedCatalog.find(app => app.id === i
 export const catalogReleaseSpec = (
   app: CatalogApp,
   settings?: Partial<Pick<HostingConfig, 'HOSTING_RELEASE_OPENCLAW_TEMPLATE'>>,
-  compute?: { cpu?: number; memory?: number },
+  compute?: { cpu?: number; memory?: number; rootfsSize?: string },
 ) => {
   const templateId = app.templateSetting ? settings?.[app.templateSetting] : undefined
   return HostedReleaseSpecSchema.parse({
@@ -147,6 +147,7 @@ export const catalogReleaseSpec = (
     ...(app.command && templateId ? { command: app.command } : {}),
     ...(compute?.cpu !== undefined ? { cpu: compute.cpu } : {}),
     ...(compute?.memory !== undefined ? { memory: compute.memory } : {}),
+    ...(compute?.rootfsSize !== undefined ? { rootfsSize: compute.rootfsSize } : {}),
     readinessPath: app.healthPath,
     readinessTimeoutSeconds: app.id === 'openclaw' ? 300 : 120,
   })

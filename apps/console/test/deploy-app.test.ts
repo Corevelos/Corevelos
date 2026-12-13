@@ -279,11 +279,13 @@ test('Configure step shows source, plain-language access, env editor, collapsed 
     .map((marker) => html.indexOf(marker))
   assert.ok(order.every((index) => index >= 0), JSON.stringify(order))
   assert.deepEqual([...order].sort((a, b) => a - b), order)
-  // Five-tier VM size picker is present and defaults to Small (1 vCPU · 2 GB).
+  // Five-tier VM size picker is present and defaults to Small (1 vCPU · 2 GB · 10 GB disk).
   assert.match(html, /aria-label="Machine size"/)
   assert.match(html, />Small</)
   assert.match(html, />2X-Large</)
-  assert.match(html, /Small · 1 vCPU · 2 GB/)
+  assert.match(html, /Small · 1 vCPU · 2 GB · 10 GB disk/)
+  assert.match(html, /data-root-disk-picker/)
+  assert.doesNotMatch(html, /Ephemeral root disk is 6 GB/)
 
   // Name is pre-filled from the repository; public web access is the default.
   assert.match(html, /value="storefront"/)
@@ -415,7 +417,8 @@ test('Deploy App respects runtimeTemplateBounds and Catalog Apps enforce minimum
     ),
   )
   assert.match(catalogHtml, /aria-label="Machine size"/)
-  assert.match(catalogHtml, /Medium · 2 vCPU · 4 GB/)
+  assert.match(catalogHtml, /Medium · 2 vCPU · 4 GB · 20 GB disk/)
+  assert.match(catalogHtml, /data-root-disk-picker/)
   assert.equal((catalogHtml.match(/data-unavailable="true"/g) ?? []).length, 1)
 })
 
