@@ -456,6 +456,7 @@ export type CreateApiKeyResponse = z.infer<typeof CreateApiKeyResponseSchema>
 export type ListApiKeysResponse = z.infer<typeof ListApiKeysResponseSchema>
 export type RevokeApiKeyResponse = z.infer<typeof RevokeApiKeyResponseSchema>
 
+export * from './databases.js'
 export * from './docker-templates.js'
 export * from './hosting.js'
 export * from './onboarding.js'

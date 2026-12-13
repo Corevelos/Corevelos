@@ -49,6 +49,14 @@
     "./components/ui/toaster": "./src/components/ui/toaster.tsx",
     "./components/ui/tooltip": "./src/components/ui/tooltip.tsx",
     "./features/catalog/hosted-apps": "./src/features/catalog/hosted-apps.tsx",
+    "./features/databases/api": "./src/features/databases/api.ts",
+    "./features/databases/backups-panel": "./src/features/databases/backups-panel.tsx",
+    "./features/databases/branches-panel": "./src/features/databases/branches-panel.tsx",
+    "./features/databases/create-database-dialog": "./src/features/databases/create-database-dialog.tsx",
+    "./features/databases/database-state": "./src/features/databases/database-state.tsx",
+    "./features/databases/extensions-panel": "./src/features/databases/extensions-panel.tsx",
+    "./features/databases/sql-editor-panel": "./src/features/databases/sql-editor-panel.tsx",
+    "./features/databases/table-explorer-panel": "./src/features/databases/table-explorer-panel.tsx",
     "./features/keys/create-key-dialog": "./src/features/keys/create-key-dialog.tsx",
     "./features/machines/create-resource-menu": "./src/features/machines/create-resource-menu.tsx",
     "./features/machines/create-vm-methods": "./src/features/machines/create-vm-methods.tsx",
@@ -233,7 +241,9 @@
     "./pages/keys-page": "./src/pages/keys-page.tsx",
     "./pages/webhooks-page": "./src/pages/webhooks-page.tsx",
     "./pages/schedules-page": "./src/pages/schedules-page.tsx",
-    "./pages/velos-ai-page": "./src/pages/velos-ai-page.tsx"
+    "./pages/velos-ai-page": "./src/pages/velos-ai-page.tsx",
+    "./pages/databases-page": "./src/pages/databases-page.tsx",
+    "./pages/database-detail-page": "./src/pages/database-detail-page.tsx"
   },
   "files": [
     "src"

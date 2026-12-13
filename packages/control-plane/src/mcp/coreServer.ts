@@ -963,6 +963,154 @@ const CORE_TOOLS: readonly CoreToolDef[] = [
     run: (args, callApi) =>
       callApi('DELETE', `/api/v1/schedules/${encodeURIComponent(String(args.scheduleId))}`),
   },
+
+  // ── Managed PostgreSQL ───────────────────────────────────────────────────
+  {
+    name: 'list_databases',
+    description: 'List managed PostgreSQL databases in the workspace.',
+    readOnly: true,
+    profiles: ['agent', 'full'],
+    inputSchema: {
+      projectId: z.string().min(1).optional(),
+      parentDatabaseId: z.string().min(1).optional(),
+    },
+    run: (args, callApi) => {
+      const params = new URLSearchParams()
+      if (typeof args.projectId === 'string') params.set('projectId', args.projectId)
+      if (typeof args.parentDatabaseId === 'string') params.set('parentDatabaseId', args.parentDatabaseId)
+      const qs = params.toString()
+      return callApi('GET', `/api/v1/databases${qs ? `?${qs}` : ''}`)
+    },
+  },
+  {
+    name: 'create_database',
+    description: 'Provision a managed PostgreSQL 17 database inside an isolated MicroVM with PgBouncer and auto-pause.',
+    readOnly: false,
+    profiles: ['agent', 'full'],
+    inputSchema: {
+      name: z.string().min(2).max(48),
+      projectId: z.string().min(1).optional(),
+      databaseName: z.string().min(1).max(63).optional(),
+      cpuMilli: z.number().int().min(500).max(16_000).optional(),
+      memoryMib: z.number().int().min(256).max(32_768).optional(),
+      storageMib: z.number().int().min(512).max(262_144).optional(),
+      autoPause: z.boolean().optional(),
+      idleTimeoutSeconds: z.number().int().min(60).max(86_400).optional(),
+      extensions: z.array(z.string().min(1)).optional(),
+    },
+    run: (args, callApi) => callApi('POST', '/api/v1/databases', args),
+  },
+  {
+    name: 'get_database',
+    description: 'Read details and connection metadata for a managed PostgreSQL database.',
+    readOnly: true,
+    profiles: ['agent', 'full'],
+    inputSchema: { databaseId: z.string().min(1) },
+    run: (args, callApi) => callApi('GET', `/api/v1/databases/${encodeURIComponent(String(args.databaseId))}`),
+  },
+  {
+    name: 'pause_database',
+    description: 'Quiesce (CHECKPOINT + WAL flush) and pause a managed PostgreSQL database.',
+    readOnly: false,
+    profiles: ['agent', 'full'],
+    inputSchema: { databaseId: z.string().min(1) },
+    run: (args, callApi) =>
+      callApi('POST', `/api/v1/databases/${encodeURIComponent(String(args.databaseId))}/pause`),
+  },
+  {
+    name: 'resume_database',
+    description: 'Wake a paused or cold-archived managed PostgreSQL database.',
+    readOnly: false,
+    profiles: ['agent', 'full'],
+    inputSchema: { databaseId: z.string().min(1) },
+    run: (args, callApi) =>
+      callApi('POST', `/api/v1/databases/${encodeURIComponent(String(args.databaseId))}/resume`),
+  },
+  {
+    name: 'branch_database',
+    description: 'Create an instant copy-on-write or point-in-time branch of a managed PostgreSQL database.',
+    readOnly: false,
+    profiles: ['agent', 'full'],
+    inputSchema: {
+      databaseId: z.string().min(1),
+      name: z.string().min(2).max(48),
+      branchName: z.string().min(1).max(64).optional(),
+      pointInTime: z.string().optional(),
+    },
+    run: (args, callApi) => {
+      const { databaseId, ...body } = args
+      return callApi('POST', `/api/v1/databases/${encodeURIComponent(String(databaseId))}/branches`, body)
+    },
+  },
+  {
+    name: 'list_database_tables',
+    description: 'List schemas and tables in a managed PostgreSQL database.',
+    readOnly: true,
+    profiles: ['agent', 'full'],
+    inputSchema: {
+      databaseId: z.string().min(1),
+      schema: z.string().min(1).optional(),
+    },
+    run: (args, callApi) => {
+      const qs = typeof args.schema === 'string' ? `?schema=${encodeURIComponent(args.schema)}` : ''
+      return callApi('GET', `/api/v1/databases/${encodeURIComponent(String(args.databaseId))}/studio/tables${qs}`)
+    },
+  },
+  {
+    name: 'run_database_sql',
+    description: 'Run a SQL query against a managed PostgreSQL database (use readOnly: true for safe inspection).',
+    readOnly: false,
+    profiles: ['agent', 'full'],
+    inputSchema: {
+      databaseId: z.string().min(1),
+      sql: z.string().min(1).max(100_000),
+      readOnly: z.boolean().optional(),
+      maxRows: z.number().int().min(1).max(1000).optional(),
+    },
+    run: (args, callApi) => {
+      const { databaseId, ...body } = args
+      return callApi('POST', `/api/v1/databases/${encodeURIComponent(String(databaseId))}/studio/query`, body)
+    },
+  },
+  {
+    name: 'enable_database_extension',
+    description: 'Enable a curated PostgreSQL extension (e.g. vector, postgis, pg_trgm, pg_cron).',
+    readOnly: false,
+    profiles: ['agent', 'full'],
+    inputSchema: {
+      databaseId: z.string().min(1),
+      name: z.string().min(1),
+      schema: z.string().min(1).optional(),
+    },
+    run: (args, callApi) => {
+      const { databaseId, ...body } = args
+      return callApi('POST', `/api/v1/databases/${encodeURIComponent(String(databaseId))}/extensions`, body)
+    },
+  },
+  {
+    name: 'create_database_backup',
+    description: 'Trigger an on-demand physical pgBackRest backup to S3/R2 object storage.',
+    readOnly: false,
+    profiles: ['agent', 'full'],
+    inputSchema: {
+      databaseId: z.string().min(1),
+      type: z.enum(['full', 'diff', 'incr']).optional(),
+      label: z.string().min(1).max(120).optional(),
+    },
+    run: (args, callApi) => {
+      const { databaseId, ...body } = args
+      return callApi('POST', `/api/v1/databases/${encodeURIComponent(String(databaseId))}/backups`, body)
+    },
+  },
+  {
+    name: 'delete_database',
+    description: 'Permanently delete a managed PostgreSQL database and its MicroVM.',
+    readOnly: false,
+    profiles: ['agent', 'full'],
+    inputSchema: { databaseId: z.string().min(1) },
+    run: (args, callApi) =>
+      callApi('DELETE', `/api/v1/databases/${encodeURIComponent(String(args.databaseId))}`),
+  },
 ]
 
 function redact(text: string, credentials: readonly string[]): string {

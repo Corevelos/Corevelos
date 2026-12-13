@@ -19,6 +19,13 @@ export const WEBHOOK_EVENT_LABELS: Readonly<Record<WebhookEventType, string>> = 
   'snapshot.created': 'Snapshot created',
   'schedule.fired': 'Schedule fired',
   'schedule.failed': 'Schedule failed',
+  'database.created': 'Database created',
+  'database.paused': 'Database paused',
+  'database.resumed': 'Database resumed',
+  'database.archived': 'Database archived',
+  'database.branched': 'Database branched',
+  'database.backup_completed': 'Database backup completed',
+  'database.deleted': 'Database deleted',
 }
 
 export function webhookEventLabel(type: WebhookEventType): string {
@@ -78,4 +85,18 @@ export const WEBHOOK_EVENT_DESCRIPTIONS: Readonly<Record<WebhookEventType, strin
     'A scheduled machine was created — the cron expression came due and the create succeeded. The event carries the schedule id and the new machine id.',
   'schedule.failed':
     'A scheduled create was refused — the quota, spend or template-ownership gate spoke. The event carries the schedule id and the reason; the schedule stays enabled.',
+  'database.created':
+    'A managed PostgreSQL database finished provisioning and is ready to accept connections.',
+  'database.paused':
+    'A managed PostgreSQL database flushed WAL and paused. Compute metering stopped while disk state stays warm.',
+  'database.resumed':
+    'A paused or archived managed PostgreSQL database resumed and is accepting connections again.',
+  'database.archived':
+    'A paused managed PostgreSQL database was cold-archived to S3/R2 object storage and its compute VM was reclaimed.',
+  'database.branched':
+    'A copy-on-write or point-in-time branch was created from a parent managed PostgreSQL database.',
+  'database.backup_completed':
+    'A physical pgBackRest backup completed and was persisted to S3/R2 object storage.',
+  'database.deleted':
+    'A managed PostgreSQL database and its active VM were permanently deleted.',
 }

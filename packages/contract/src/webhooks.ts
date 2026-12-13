@@ -34,6 +34,13 @@ export const WEBHOOK_EVENT_TYPES = [
    */
   'schedule.fired',
   'schedule.failed',
+  'database.created',
+  'database.paused',
+  'database.resumed',
+  'database.archived',
+  'database.branched',
+  'database.backup_completed',
+  'database.deleted',
 ] as const
 
 export const WebhookEventTypeSchema = z.enum(WEBHOOK_EVENT_TYPES)

@@ -64,6 +64,11 @@ export interface ResourceUsageEvent {
   projectId?: string
 }
 
+export interface DatabaseUsageEvent extends ResourceUsageEvent {
+  allocation: SandboxAllocation
+  backupSizeBytes?: number
+}
+
 /** Narrow lifecycle usage recorder interface implemented by Cloud's `BillingRecorder`. */
 export interface ResourceUsageRecorder {
   sandboxStarted(event: SandboxUsageEvent): Promise<void>
@@ -75,6 +80,11 @@ export interface ResourceUsageRecorder {
   volumeDeleted(event: { resourceId: string; at?: string }): Promise<void>
   snapshotCreated(event: ResourceUsageEvent): Promise<void>
   snapshotDeleted(event: { resourceId: string; at?: string }): Promise<void>
+  databaseCreated?(event: DatabaseUsageEvent): Promise<void>
+  databasePaused?(event: { resourceId: string; at?: string }): Promise<void>
+  databaseResumed?(event: DatabaseUsageEvent): Promise<void>
+  databaseArchived?(event: { resourceId: string; backupSizeBytes?: number; at?: string }): Promise<void>
+  databaseDeleted?(event: { resourceId: string; at?: string }): Promise<void>
 }
 
 export const noopResourceUsageRecorder: ResourceUsageRecorder = {
@@ -85,8 +95,50 @@ export const noopResourceUsageRecorder: ResourceUsageRecorder = {
   async sandboxVoided() {},
   async volumeCreated() {},
   async volumeDeleted() {},
-  async snapshotCreated() {},
-  async snapshotDeleted() {},
+  snapshotCreated: async () => {},
+  snapshotDeleted: async () => {},
+  databaseCreated: async () => {},
+  databasePaused: async () => {},
+  databaseResumed: async () => {},
+  databaseArchived: async () => {},
+  databaseDeleted: async () => {},
+}
+
+/**
+ * Deployment-configurable Managed PostgreSQL quota & lifecycle policy.
+ *
+ * Pricing tiers (Free Trial, Starter, Growth, Scale, etc.) plug in cleanly
+ * through `ResourcePolicyHooks.getDatabasePolicy` without touching any core
+ * database orchestration code.
+ */
+export interface DatabasePolicy {
+  tierName?: string
+  maxDatabases: number
+  maxBranchesPerDatabase: number
+  maxCpuMilli: number
+  maxMemoryMib: number
+  maxStorageMib: number
+  defaultIdlePauseSeconds: number
+  /** Upper bound for idle timeout (null = no upper cap). */
+  maxIdlePauseSeconds: number | null
+  allowDisableAutoPause: boolean
+  /** Default cold-archive delay after pause (null = disabled by default). */
+  defaultColdArchiveSeconds: number | null
+  allowPublicEndpoint: boolean
+  allowPointInTimeRecovery: boolean
+  allowBranching: boolean
+}
+
+export interface DatabaseEntitlementCheck {
+  currentCount: number
+  currentBranchCount?: number
+  isBranch?: boolean
+  cpuMilli: number
+  memoryMib: number
+  storageMib: number
+  autoPause: boolean
+  idleTimeoutSeconds: number
+  publicAccess: boolean
 }
 
 export interface SandboxEntitlementCheck {
@@ -186,6 +238,12 @@ export interface ResourcePolicyHooks {
   assertCanCreateTemplateCapture?(subjectId: string): Promise<void>
   /** Refuses managed AI calls when policy disallows it. */
   assertCanUseAi?(subjectId: string): Promise<void>
+  /** Returns effective Managed PostgreSQL limits/defaults for the subject (null = unrestricted OSS defaults). */
+  getDatabasePolicy?(subjectId: string): Promise<DatabasePolicy | null>
+  /** Refuses creating or branching a managed database before provisioning compute. */
+  assertCanCreateDatabase?(subjectId: string, check: DatabaseEntitlementCheck): Promise<void>
+  /** Refuses resuming/waking a paused or archived managed database (e.g. spend-cap or depleted wallet). */
+  assertCanResumeDatabase?(subjectId: string, databaseId: string): Promise<void>
   /** Hard max VM lifetime (seconds) for the subject's effective policy, or null if unlimited. */
   hardMaxLifetimeSecondsFor?(subjectId: string): Promise<number | null>
   /** Default/ceiling inactivity auto-pause threshold (seconds) enforced by policy (e.g. aggressive Free Trial idle cleanup). */
@@ -265,6 +323,9 @@ export const noopResourcePolicyHooks: ResourcePolicyHooks = {
   assertCanCreateVolume: async () => {},
   assertCanCreateSnapshot: async () => {},
   assertCanUseAi: async () => {},
+  getDatabasePolicy: async () => null,
+  assertCanCreateDatabase: async () => {},
+  assertCanResumeDatabase: async () => {},
   hardMaxLifetimeSecondsFor: async () => null,
   defaultIdleTimeoutSecondsFor: async () => undefined,
   defaultPausedTtlSecondsFor: async () => undefined,

@@ -19,6 +19,8 @@ import { Route as TemplatesRouteImport } from './routes/templates'
 import { Route as VelosAiRouteImport } from './routes/velos-ai'
 import { Route as VolumesRouteImport } from './routes/volumes'
 import { Route as WebhooksRouteImport } from './routes/webhooks'
+import { Route as DatabasesIndexRouteImport } from './routes/databases/index'
+import { Route as DatabasesDatabaseIdRouteImport } from './routes/databases/$databaseId'
 import { Route as MachinesIndexRouteImport } from './routes/machines/index'
 import { Route as MachinesSandboxIdRouteImport } from './routes/machines/$sandboxId'
 
@@ -72,6 +74,16 @@ const WebhooksRoute = WebhooksRouteImport.update({
   path: '/webhooks',
   getParentRoute: () => rootRouteImport,
 } as any)
+const DatabasesIndexRoute = DatabasesIndexRouteImport.update({
+  id: '/databases/',
+  path: '/databases/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DatabasesDatabaseIdRoute = DatabasesDatabaseIdRouteImport.update({
+  id: '/databases/$databaseId',
+  path: '/databases/$databaseId',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const MachinesIndexRoute = MachinesIndexRouteImport.update({
   id: '/machines/',
   path: '/machines/',
@@ -94,7 +106,9 @@ export interface FileRoutesByFullPath {
   '/velos-ai': typeof VelosAiRoute
   '/volumes': typeof VolumesRoute
   '/webhooks': typeof WebhooksRoute
+  '/databases/$databaseId': typeof DatabasesDatabaseIdRoute
   '/machines/$sandboxId': typeof MachinesSandboxIdRoute
+  '/databases/': typeof DatabasesIndexRoute
   '/machines/': typeof MachinesIndexRoute
 }
 export interface FileRoutesByTo {
@@ -108,7 +122,9 @@ export interface FileRoutesByTo {
   '/velos-ai': typeof VelosAiRoute
   '/volumes': typeof VolumesRoute
   '/webhooks': typeof WebhooksRoute
+  '/databases/$databaseId': typeof DatabasesDatabaseIdRoute
   '/machines/$sandboxId': typeof MachinesSandboxIdRoute
+  '/databases': typeof DatabasesIndexRoute
   '/machines': typeof MachinesIndexRoute
 }
 export interface FileRoutesById {
@@ -123,7 +139,9 @@ export interface FileRoutesById {
   '/velos-ai': typeof VelosAiRoute
   '/volumes': typeof VolumesRoute
   '/webhooks': typeof WebhooksRoute
+  '/databases/$databaseId': typeof DatabasesDatabaseIdRoute
   '/machines/$sandboxId': typeof MachinesSandboxIdRoute
+  '/databases/': typeof DatabasesIndexRoute
   '/machines/': typeof MachinesIndexRoute
 }
 export interface FileRouteTypes {
@@ -139,7 +157,9 @@ export interface FileRouteTypes {
     | '/velos-ai'
     | '/volumes'
     | '/webhooks'
+    | '/databases/$databaseId'
     | '/machines/$sandboxId'
+    | '/databases/'
     | '/machines/'
   fileRoutesByTo: FileRoutesByTo
   to:
@@ -153,7 +173,9 @@ export interface FileRouteTypes {
     | '/velos-ai'
     | '/volumes'
     | '/webhooks'
+    | '/databases/$databaseId'
     | '/machines/$sandboxId'
+    | '/databases'
     | '/machines'
   id:
     | '__root__'
@@ -167,7 +189,9 @@ export interface FileRouteTypes {
     | '/velos-ai'
     | '/volumes'
     | '/webhooks'
+    | '/databases/$databaseId'
     | '/machines/$sandboxId'
+    | '/databases/'
     | '/machines/'
   fileRoutesById: FileRoutesById
 }
@@ -182,7 +206,9 @@ export interface RootRouteChildren {
   VelosAiRoute: typeof VelosAiRoute
   VolumesRoute: typeof VolumesRoute
   WebhooksRoute: typeof WebhooksRoute
+  DatabasesDatabaseIdRoute: typeof DatabasesDatabaseIdRoute
   MachinesSandboxIdRoute: typeof MachinesSandboxIdRoute
+  DatabasesIndexRoute: typeof DatabasesIndexRoute
   MachinesIndexRoute: typeof MachinesIndexRoute
 }
 
@@ -258,6 +284,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof WebhooksRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/databases/': {
+      id: '/databases/'
+      path: '/databases'
+      fullPath: '/databases/'
+      preLoaderRoute: typeof DatabasesIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/databases/$databaseId': {
+      id: '/databases/$databaseId'
+      path: '/databases/$databaseId'
+      fullPath: '/databases/$databaseId'
+      preLoaderRoute: typeof DatabasesDatabaseIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/machines/': {
       id: '/machines/'
       path: '/machines'
@@ -286,7 +326,9 @@ const rootRouteChildren: RootRouteChildren = {
   VelosAiRoute: VelosAiRoute,
   VolumesRoute: VolumesRoute,
   WebhooksRoute: WebhooksRoute,
+  DatabasesDatabaseIdRoute: DatabasesDatabaseIdRoute,
   MachinesSandboxIdRoute: MachinesSandboxIdRoute,
+  DatabasesIndexRoute: DatabasesIndexRoute,
   MachinesIndexRoute: MachinesIndexRoute,
 }
 export const routeTree = rootRouteImport

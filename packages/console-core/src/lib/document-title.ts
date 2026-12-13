@@ -17,6 +17,7 @@ const EXACT: Record<string, string> = {
   '/': 'Machines',
   '/machines': 'Machines',
   '/sandboxes': 'Machines',
+  '/databases': 'Databases',
   '/templates': 'Templates',
   '/volumes': 'Volumes',
   '/snapshots': 'Snapshots',
@@ -45,7 +46,7 @@ export function pageTitle(pathname: string): string {
   if (exact !== undefined) return exact
 
   const segments = path.split('/').filter((segment) => segment.length > 0)
-  if ((segments[0] === 'machines' || segments[0] === 'sandboxes') && segments[1] !== undefined) {
+  if ((segments[0] === 'machines' || segments[0] === 'sandboxes' || segments[0] === 'databases') && segments[1] !== undefined) {
     return truncateId(decodeURIComponent(segments[1]), 12, 4)
   }
   return 'Not found'

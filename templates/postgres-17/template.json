@@ -1,0 +1,19 @@
+{
+  "slug": "postgres-17",
+  "alias": "corevelos-postgres-17",
+  "title": "Managed PostgreSQL 17",
+  "description": "Production PostgreSQL 17 MicroVM with PgBouncer pooling, pgBackRest S3/R2 continuous WAL & PITR, pgvector, PostGIS, pg_cron, and instant CoW branching",
+  "tag": "v1",
+  "platforms": "linux/amd64",
+  "buildContext": ".",
+  "disk": "4G",
+  "ports": [49983, 5432, 6432],
+  "probePort": 49983,
+  "probePath": "/health",
+  "prePullImages": [],
+  "readyHttpChecks": [
+    { "port": 49983, "path": "/health", "status": 204 }
+  ],
+  "verifyCmd": "python3 /opt/corevelos/postgres/verify.py",
+  "airgapVerifyCmd": "python3 /opt/corevelos/postgres/verify.py --airgapped"
+}

@@ -117,6 +117,15 @@ export * from './velos/opencodeClient.js'
 export * from './velos/reaper.js'
 export * from './velos/mcpCredentials.js'
 
+// Managed PostgreSQL
+export * from './databases/config.js'
+export * from './databases/store.js'
+export * from './databases/executor.js'
+export * from './databases/ipAllowlist.js'
+export * from './databases/service.js'
+export * from './databases/reaper.js'
+export * from './databases/pgProxy.js'
+
 // Fastify plugins & routes
 export { default as openapiPlugin, DOCS_ROUTE_PREFIX, type OpenApiPluginOptions } from './plugins/openapi.js'
 export { default as websocketPlugin } from './plugins/websocket.js'
@@ -135,5 +144,6 @@ export { default as previewProxyRoutes, type PreviewProxyPluginOptions, type Pre
 export { default as velosRoutes, type VelosRoutesOptions } from './routes/velos.js'
 export { default as webhookRoutes } from './routes/webhooks.js'
 export { default as scheduleRoutes } from './routes/schedules.js'
+export { default as databaseRoutes } from './routes/databases.js'
 export { default as mcpRoutes, resolveHostedMcp, type McpRouteOptions, type ResolveHostedMcpEnv } from './routes/mcp.js'
 export { default as githubWebhookRoutes } from './routes/integrations/github.js'

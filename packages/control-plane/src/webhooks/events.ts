@@ -36,6 +36,7 @@ export interface LifecycleEvent {
   readonly projectId?: string | null
   readonly sandboxId?: string
   readonly snapshotId?: string
+  readonly databaseId?: string
   /** Extra per-type facts that cost nothing to carry (e.g. a fork's parent). */
   readonly extra?: Record<string, string>
   /** ISO-8601. Defaults to "now" when omitted, which is every emission site. */

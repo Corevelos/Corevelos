@@ -9,6 +9,9 @@ import '@fastify/cookie'
 import '@fastify/rate-limit'
 import '@fastify/websocket'
 import type { AuditService } from '../audit/service.js'
+import type { ManagedPgProxy } from '../databases/pgProxy.js'
+import type { DatabaseLifecycleReaper } from '../databases/reaper.js'
+import type { ManagedDatabaseService } from '../databases/service.js'
 import type { IdempotencyService } from '../idempotency/service.js'
 import type { KeyService } from '../keys/service.js'
 import type { OnboardingService } from '../onboarding/service.js'
@@ -43,5 +46,8 @@ declare module 'fastify' {
     nodeCapacity: NodeCapacitySource
     policy?: ResourcePolicyHooks
     onboarding?: OnboardingService
+    databases?: ManagedDatabaseService
+    databaseReaper?: DatabaseLifecycleReaper
+    pgProxy?: ManagedPgProxy
   }
 }

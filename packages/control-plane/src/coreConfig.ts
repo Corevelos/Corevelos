@@ -156,6 +156,30 @@ export const CoreEnvSchema = z.object({
   MCP_MAX_CONCURRENT: z.coerce.number().int().min(1).max(500).default(64),
   MCP_MAX_CONCURRENT_PER_USER: z.coerce.number().int().min(1).max(100).default(8),
   MCP_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(600_000).default(360_000),
+
+  // ── Managed PostgreSQL (MicroVM + Cloudflare R2 / S3 PITR + SNI Wake Proxy) ──
+  MANAGED_PG_ENABLED: booleanish(true),
+  MANAGED_PG_TEMPLATE_ID: z.string().trim().default('corevelos-postgres-17'),
+  MANAGED_PG_DOMAIN: z.string().trim().default('db.localhost'),
+  MANAGED_PG_PUBLIC_PORT: z.coerce.number().int().min(1).max(65535).default(5432),
+  MANAGED_PG_PROXY_BIND: z.string().trim().default('0.0.0.0'),
+  /** Set > 0 to run the PostgreSQL SNI/Wake proxy embedded in the API process (0 disables embedded listener). */
+  MANAGED_PG_PROXY_PORT: z.coerce.number().int().min(0).max(65535).default(0),
+  MANAGED_PG_TLS_CERT_PATH: z.string().trim().default(''),
+  MANAGED_PG_TLS_KEY_PATH: z.string().trim().default(''),
+  MANAGED_PG_ENCRYPTION_KEY: z.string().trim().default(''),
+  MANAGED_PG_REAPER_POLL_MS: z.coerce.number().int().min(0).max(3_600_000).default(30_000),
+  MANAGED_PG_DEFAULT_IDLE_PAUSE_SECONDS: z.coerce.number().int().min(60).max(86_400).default(300),
+  MANAGED_PG_DEFAULT_COLD_ARCHIVE_SECONDS: z.coerce.number().int().min(0).max(90 * 86_400).default(1_800),
+  MANAGED_PG_WAKE_TIMEOUT_MS: z.coerce.number().int().min(2_000).max(180_000).default(30_000),
+  /** S3-compatible object storage (Cloudflare R2, MinIO, AWS S3) for pgBackRest continuous WAL & backups. */
+  MANAGED_PG_BACKUP_S3_ENDPOINT: z.string().trim().default(''),
+  MANAGED_PG_BACKUP_S3_BUCKET: z.string().trim().default(''),
+  MANAGED_PG_BACKUP_S3_REGION: z.string().trim().default('auto'),
+  MANAGED_PG_BACKUP_S3_ACCESS_KEY_ID: z.string().trim().default(''),
+  MANAGED_PG_BACKUP_S3_SECRET_ACCESS_KEY: z.string().trim().default(''),
+  MANAGED_PG_BACKUP_S3_PREFIX: z.string().trim().default('managed-pg'),
+  MANAGED_PG_BACKUP_VERIFY_TLS: booleanish(true),
 })
 
 export type CoreEnv = z.infer<typeof CoreEnvSchema>

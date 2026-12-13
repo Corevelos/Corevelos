@@ -36,6 +36,7 @@ import {
   CubeMasterEnvdInjector,
   CubeOpsClient,
   CubeSandboxService,
+  DatabaseLifecycleReaper,
   DatabaseUnavailableError,
   E2bSandboxDriver,
   HostingService,
@@ -44,12 +45,15 @@ import {
   KeyService,
   LocalNodeCapacityProbe,
   LogStreamHub,
+  ManagedDatabaseService,
+  ManagedPgProxy,
   OnboardingService,
   OpencodeClient,
   OtelService,
   PgAuditStore,
   PgIdempotencyStore,
   PgKeyStore,
+  PgManagedDatabaseStore,
   PgOnboardingStore,
   PgProjectStore,
   PgSandboxTokenStore,
@@ -73,6 +77,7 @@ import {
   configureGuestHttpResponseBudget,
   createApiKeyMcpAuthenticator,
   createMcpDispatch,
+  databaseRoutes,
   enterRequestContext,
   getAppDb,
   githubWebhookRoutes,
@@ -93,6 +98,7 @@ import {
   ptyRoutes,
   rateLimitNamespace,
   readHostingEnv,
+  readManagedDatabaseConfig,
   registerSandboxTrafficToken,
   resetAppDb,
   resolveHostedMcp,
@@ -108,10 +114,13 @@ import {
   webhookRoutes,
   websocketPlugin,
   type CubeSandboxServiceOptions,
+  type DatabaseExecutor,
   type Db,
   type ErrorCode,
   type HostingConfig,
   type PreviewUpstreamResolver,
+  type ResolveBackendEndpoint,
+  type ResourcePolicyHooks,
   type SandboxDriver,
   type VelosModelProvider,
 } from '@corevelos/control-plane'
@@ -157,6 +166,9 @@ export interface CreateOssAppOptions {
   hostingEnv?: NodeJS.ProcessEnv
   velosModelProvider?: VelosModelProvider
   velosOpencode?: OpencodeClient
+  databaseExecutor?: DatabaseExecutor
+  databasePolicy?: ResourcePolicyHooks
+  resolveDatabaseBackend?: ResolveBackendEndpoint
   serviceOverrides?: Omit<CubeSandboxServiceOptions, 'driver' | 'cubeApi' | 'logger'>
   previewUpstreamResolver?: PreviewUpstreamResolver
   logger?: boolean | Record<string, unknown>
@@ -590,7 +602,46 @@ export async function createOssApp(opts: CreateOssAppOptions = {}) {
     app.log,
   )
 
-  app.decorate('policy', noopResourcePolicyHooks)
+  const managedDbConfig = readManagedDatabaseConfig(config)
+  const dbCipher = config.MANAGED_PG_ENCRYPTION_KEY
+    ? new VelosCipher(config.MANAGED_PG_ENCRYPTION_KEY)
+    : velosCipher
+  const databaseStore = new PgManagedDatabaseStore({ db, cipher: dbCipher })
+  const effectivePolicy = opts.databasePolicy ?? noopResourcePolicyHooks
+  const databases = new ManagedDatabaseService({
+    store: databaseStore,
+    sandboxes,
+    cubeApi,
+    projects,
+    policy: effectivePolicy,
+    audit,
+    events: webhooks,
+    config: managedDbConfig,
+    logger: app.log,
+    ...(opts.databaseExecutor ? { executor: opts.databaseExecutor } : {}),
+    ...(opts.resolveDatabaseBackend ? { resolveBackendEndpoint: opts.resolveDatabaseBackend } : {}),
+  })
+  const databaseReaper = new DatabaseLifecycleReaper({
+    store: databaseStore,
+    service: databases,
+    logger: app.log,
+    pollMs: config.isTest ? 0 : managedDbConfig.reaperPollMs,
+  })
+  const pgProxy =
+    managedDbConfig.enabled && managedDbConfig.proxyPort > 0
+      ? new ManagedPgProxy({
+          service: databases,
+          domain: managedDbConfig.domain,
+          host: managedDbConfig.proxyBind,
+          port: managedDbConfig.proxyPort,
+          ...(managedDbConfig.tlsCertPath && managedDbConfig.tlsKeyPath
+            ? { tlsCertPath: managedDbConfig.tlsCertPath, tlsKeyPath: managedDbConfig.tlsKeyPath }
+            : {}),
+          logger: app.log,
+        })
+      : undefined
+
+  app.decorate('policy', effectivePolicy)
   app.decorate('sandboxes', sandboxes)
   app.decorate('keys', keys)
   app.decorate('idempotency', idempotency)
@@ -607,9 +658,14 @@ export async function createOssApp(opts: CreateOssAppOptions = {}) {
   app.decorate('cubeOps', cubeOps)
   app.decorate('nodeCapacity', nodeCapacity)
   app.decorate('templateSync', templateSync)
+  app.decorate('databases', databases)
+  app.decorate('databaseReaper', databaseReaper)
+  if (pgProxy) app.decorate('pgProxy', pgProxy)
 
   app.addHook('onClose', async () => {
     idleReaper.stop()
+    if (pgProxy) await pgProxy.close()
+    await databaseReaper.close()
     await schedules.close()
     await velosReaper.close()
     await velos.close()
@@ -727,6 +783,9 @@ export async function createOssApp(opts: CreateOssAppOptions = {}) {
   })
   await app.register(webhookRoutes, { prefix: `${API_PREFIX}/webhooks` })
   await app.register(scheduleRoutes, { prefix: `${API_PREFIX}/schedules` })
+  if (managedDbConfig.enabled) {
+    await app.register(databaseRoutes, { prefix: `${API_PREFIX}/databases` })
+  }
   await app.register(mcpRoutes, {
     hosted: hostedMcp,
     env: mcpEnv,
@@ -768,6 +827,8 @@ export async function createOssApp(opts: CreateOssAppOptions = {}) {
     app.otel.start()
     app.schedules.start()
     app.velosReaper.start()
+    databaseReaper.start()
+    if (pgProxy) await pgProxy.listen()
   }
 
   try {

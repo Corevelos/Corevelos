@@ -34,4 +34,4 @@ Apache-2.0 MicroVM sandbox and cloud PaaS control plane + web console (Node 22+,
 
 - Overview & contribution rules: `README.md`, `CONTRIBUTING.md`, `SECURITY.md`
 - Architecture & self-hosting: `docs/architecture.md`, `docs/self-hosting.md`
-- Subsystems: `docs/hosting.md`, `docs/mcp-and-api-keys.md`, `docs/velos-agent.md`, `docs/previews-and-lifecycle.md`, `docs/parallel-evals.md`
+- Subsystems: `docs/hosting.md`, `docs/managed-postgres.md`, `docs/mcp-and-api-keys.md`, `docs/velos-agent.md`, `docs/previews-and-lifecycle.md`, `docs/parallel-evals.md`
