@@ -124,13 +124,18 @@ test('rootfsSize schema validates 512Mi multiples up to 1Pi and forwards rootfsS
   for (const bad of ['0Gi', '256Mi', '1000Mi', '2Pi', '4G', 'invalid']) {
     assert.equal(CreateSandboxBodySchema.safeParse({ rootfsSize: bad }).success, false, `expected invalid: ${bad}`)
   }
+  for (const backend of ['xfs', 's3', 'jfs', 'cubestor']) {
+    assert.equal(CreateSandboxBodySchema.safeParse({ backend }).success, true, `expected valid backend: ${backend}`)
+  }
 
   const schema = await createOssSchemaDb({ connectionString: TEST_DB_URL })
   const driver = new InMemorySandboxDriver()
   let seenRootfsSize: string | undefined
+  let seenBackend: string | undefined
   const origCreate = driver.create.bind(driver)
   driver.create = async (options) => {
     seenRootfsSize = options.rootfsSize
+    seenBackend = options.backend
     return origCreate(options)
   }
   const cube = await startInMemoryCubeDouble(driver, [
@@ -210,15 +215,26 @@ test('rootfsSize schema validates 512Mi multiples up to 1Pi and forwards rootfsS
     assert.equal(seenRootfsSize, undefined)
     assert.equal(seenRequestedRootfsMib, 6 * 1024)
 
-    // Scale-up above baseline (20Gi > 6Gi) forwards rootfsSize upstream.
+    // Legacy s3 backend rejects create-time rootfs scale-up cleanly with 400.
+    const s3ResizeRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/sandboxes',
+      headers,
+      payload: { rootfsSize: '20Gi', backend: 's3' },
+    })
+    assert.equal(s3ResizeRes.statusCode, 400, s3ResizeRes.body)
+    assert.match(s3ResizeRes.body, /legacy s3 storage backend/i)
+
+    // Scale-up above baseline (20Gi > 6Gi) on cubestor forwards both rootfsSize and backend upstream.
     const res = await app.inject({
       method: 'POST',
       url: '/api/v1/sandboxes',
       headers,
-      payload: { rootfsSize: '20Gi' },
+      payload: { rootfsSize: '20Gi', backend: 'cubestor' },
     })
     assert.equal(res.statusCode, 201, res.body)
     assert.equal(seenRootfsSize, '20Gi')
+    assert.equal(seenBackend, 'cubestor')
     assert.equal(seenRequestedRootfsMib, 20 * 1024)
   } finally {
     await app.close()

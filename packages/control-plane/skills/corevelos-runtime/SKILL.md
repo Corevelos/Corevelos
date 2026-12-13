@@ -15,7 +15,7 @@ Use `corevelos` for auth checks, response envelopes, idempotency, and cleanup. A
 
 1. **Discover a base template (optional):** Use `list_templates` / `get_template` (MCP) or `corevelos template list` (CLI) to verify a `READY` template ID or alias and inspect baseline `cpu`/`memory` plus optional `maxCpu`/`maxMemory` hotplug ceilings.
 2. **Create with explicit sizing and lifetime:**
-   - **MCP (`create_sandbox`):** Optional `template`, `timeoutSeconds` (seconds; `-1` unlimited while funded), `cpu` (whole vCPU millicores `1000..64000`, step `1000`, within `[cpu, maxCpu]`), `memory` (MiB `128..262144`, step `128`, within `[memory, maxMemory]`), `rootfsSize` (writable disk scale-up in `512Mi` Kubernetes quantities like `"4Gi"` or `"20Gi"`), `metadata`, `envs`, `network`, `volumeMounts`, `backend` (`xfs|s3|jfs`), `restartPolicy`/`restartBackoff`/`livenessProbe`, `autoPause`, `autoResume`, `idleTimeoutSeconds`, `pausedTtlSeconds`, `exposure` (`"restricted"` default), `projectId`, `idempotencyKey`.
+   - **MCP (`create_sandbox`):** Optional `template`, `timeoutSeconds` (seconds; `-1` unlimited while funded), `cpu` (whole vCPU millicores `1000..64000`, step `1000`, within `[cpu, maxCpu]`), `memory` (MiB `128..262144`, step `128`, within `[memory, maxMemory]`), `rootfsSize` (writable disk scale-up in `512Mi` Kubernetes quantities like `"4Gi"` or `"20Gi"`), `metadata`, `envs`, `network`, `volumeMounts`, `backend` (`xfs|s3|jfs|cubestor`), `restartPolicy`/`restartBackoff`/`livenessProbe`, `autoPause`, `autoResume`, `idleTimeoutSeconds`, `pausedTtlSeconds`, `exposure` (`"restricted"` default), `projectId`, `idempotencyKey`.
    - **CLI:**
      ```bash
      id=$(corevelos sandbox create --timeout-seconds 600 --auto-pause false --metadata purpose=task)

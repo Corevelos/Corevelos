@@ -119,7 +119,7 @@ export function createRequestSchemas(limits: ContractLimits) {
         .optional()
         .describe('Optional post-restore memory override in MiB (within template [memory, maxMemory], 128 MiB step).'),
       rootfsSize: RootfsSizeSchema.optional(),
-      backend: StorageBackendSchema.optional().describe('Inherit the template backend when omitted. jfs requires a configured JuiceFS COW backend.'),
+      backend: StorageBackendSchema.optional().describe('Inherit the template backend when omitted. cubestor uses local SSD overlay with shared object storage; jfs uses direct JuiceFS COW.'),
       restartPolicy: RestartPolicySchema.optional(),
       restartBackoff: RestartBackoffSchema.optional(),
       livenessProbe: LivenessProbeSchema.optional(),

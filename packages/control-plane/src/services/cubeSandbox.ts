@@ -45,7 +45,7 @@ import type {
   SandboxStateDto,
 } from '@corevelos/contract'
 
-import { DEFAULT_LIMITS, DEFAULT_LOG_LIMIT, parseRootfsSizeMib } from '@corevelos/contract'
+import { DEFAULT_LIMITS, DEFAULT_LOG_LIMIT, StorageBackendSchema, parseRootfsSizeMib, type StorageBackend } from '@corevelos/contract'
 
 import { HARD_MAX_LIFETIME_METADATA_KEY, OWNER_METADATA_KEY, SUBJECT_METADATA_KEY, PROJECT_METADATA_KEY, noopResourcePolicyHooks, type ResourcePolicyHooks } from '../ports/policy.js'
 import { AppError, badRequest, conflict, forbidden, notFound, quotaExceeded, sandboxNotFound, upstreamUnavailable } from '../errors.js'
@@ -493,6 +493,13 @@ export interface CubeSandboxServiceOptions {
   defaultTemplate?: string
   defaultVolumeDriver?: string
   allowedVolumeDrivers?: readonly string[]
+  /**
+   * Optional default CoW storage backend applied to new OCI template builds when
+   * the caller omits `backend` (e.g. `cubestor` for local-SSD + object-storage
+   * overlay, or `jfs` for direct JuiceFS). Falls back to
+   * `CUBE_DEFAULT_STORAGE_BACKEND` env var when unset.
+   */
+  defaultStorageBackend?: StorageBackend
   storageStore?: StorageResourceStore
   catalogVolumeService?: (volumeId: string) => Promise<string | undefined>
   templateStore?: TemplateStore
@@ -585,6 +592,7 @@ export class CubeSandboxService {
   private readonly cpuReviewLoggedAt = new Map<string, number>()
   private defaultTemplate: string
   private readonly defaultVolumeDriver: string | undefined
+  private readonly defaultStorageBackend: StorageBackend | undefined
   private readonly allowedVolumeDrivers: ReadonlySet<string> | undefined
   private readonly defaultSandboxTimeoutSeconds: number
   /**
@@ -733,6 +741,8 @@ export class CubeSandboxService {
       })
     this.defaultTemplate = options.defaultTemplate ?? 'base'
     this.defaultVolumeDriver = options.defaultVolumeDriver
+    const envBackend = StorageBackendSchema.safeParse(process.env.CUBE_DEFAULT_STORAGE_BACKEND?.trim())
+    this.defaultStorageBackend = options.defaultStorageBackend ?? (envBackend.success ? envBackend.data : undefined)
     const allowedVolumeDrivers = options.allowedVolumeDrivers
     this.allowedVolumeDrivers = allowedVolumeDrivers === undefined ? undefined : new Set(allowedVolumeDrivers)
     this.storageStore = options.storageStore ?? new MemoryStorageResourceStore()
@@ -1732,6 +1742,7 @@ export class CubeSandboxService {
     let requestedCpuMilli: number | undefined = body.cpu
     let requestedMemoryMib: number | undefined = body.memory
     let baseDiskMib: number | undefined
+    let baseStorageBackend: StorageBackend | undefined
     const requestedRootfsSizeMib = body.rootfsSize !== undefined ? parseRootfsSizeMib(body.rootfsSize) : undefined
     if (
       this.templateKind(template) !== 'snapshot' &&
@@ -1741,6 +1752,7 @@ export class CubeSandboxService {
       requestedCpuMilli = body.cpu ?? templateCpuMilli(tplDetail?.createRequest)
       requestedMemoryMib = body.memory ?? templateMemoryMib(tplDetail?.createRequest)
       baseDiskMib = templateDiskMib(tplDetail?.createRequest)
+      baseStorageBackend = tplDetail?.storageBackend
     }
     if (
       baseDiskMib !== undefined &&
@@ -1758,6 +1770,12 @@ export class CubeSandboxService {
       (baseDiskMib === undefined || requestedRootfsSizeMib === undefined || requestedRootfsSizeMib > baseDiskMib)
         ? body.rootfsSize
         : undefined
+    const effectiveStorageBackend = body.backend ?? baseStorageBackend
+    if (upstreamRootfsSize !== undefined && effectiveStorageBackend === 's3') {
+      throw badRequest(
+        'Root disk resize is not supported on the legacy s3 storage backend. Use cubestor, xfs, or jfs.',
+      )
+    }
     const timeoutSeconds = body.timeoutSeconds ?? this.defaultSandboxTimeoutSeconds
     const isTemplateBuilder =
       !isBuilder &&
@@ -4976,7 +4994,8 @@ export class CubeSandboxService {
       writableLayerSize: body.writableLayerSize,
     }
     if (body.name !== undefined) request.name = body.name
-    if (body.backend !== undefined) request.backend = body.backend
+    const effectiveBackend = body.backend ?? this.defaultStorageBackend
+    if (effectiveBackend !== undefined) request.backend = effectiveBackend
     if (body.user !== undefined) request.user = body.user
     if (body.qos !== undefined) request.qos = body.qos
     if (body.lifecycle !== undefined) request.lifecycle = body.lifecycle

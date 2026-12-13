@@ -64,7 +64,16 @@ export function TemplateGettingStarted({
               {template.aliases.length || detail.data?.storageBackend || limits.length ? (
                 <dl className="space-y-1 text-xs text-text-secondary">
                   {template.aliases.length ? <div className="flex flex-wrap gap-x-2"><dt>Alias</dt><dd className="break-all font-mono">{template.aliases.join(', ')}</dd></div> : null}
-                  {detail.data?.storageBackend ? <div className="flex gap-2"><dt>Storage backend</dt><dd className="font-mono">{detail.data.storageBackend}</dd></div> : null}
+                  {detail.data?.storageBackend ? (
+                    <div className="flex gap-2">
+                      <dt>Storage backend</dt>
+                      <dd className="font-mono">
+                        {detail.data.storageBackend === 'cubestor'
+                          ? 'cubestor (shared object storage)'
+                          : detail.data.storageBackend}
+                      </dd>
+                    </div>
+                  ) : null}
                   {limits.length ? <div className="flex flex-wrap gap-x-2"><dt>Resource ceilings</dt><dd>{limits.join(' · ')}</dd></div> : null}
                 </dl>
               ) : null}

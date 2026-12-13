@@ -1,7 +1,7 @@
 import { z } from 'zod'
 
 export const SnapshotModeSchema = z.enum(['full', 'fs-only'])
-export const StorageBackendSchema = z.enum(['xfs', 's3', 'jfs'])
+export const StorageBackendSchema = z.enum(['xfs', 's3', 'jfs', 'cubestor'])
 export const RestartPolicySchema = z.enum(['Never', 'OnFailure', 'Always'])
 const timing = z.number().int().min(0).max(2147483647).optional()
 export const RestartBackoffSchema = z.strictObject({

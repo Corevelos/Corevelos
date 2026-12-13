@@ -4,7 +4,7 @@
 
 | Action | Exact Invocation | Output Contract |
 | --- | --- | --- |
-| Create VM | `corevelos sandbox create [--template <id>] [--project <id>] [--timeout-seconds <n\|-1>] [--exposure public\|restricted] [--auto-pause true\|false] [--auto-resume true\|false] [--idempotency-key <key>] [--metadata K=V]... [--volume id:/path]... [--network <json-file>] [--backend xfs\|s3\|jfs] [--restart-policy Never\|OnFailure\|Always] [--liveness-probe <json-file>] [--spec <json-file>] [--env K=V]... [--verbose] [--show-token]` | Bare `sandboxId` on stdout; diagnostics/token on stderr |
+| Create VM | `corevelos sandbox create [--template <id>] [--project <id>] [--cpu <millicores>] [--memory <MiB>] [--rootfs-size <size>] [--timeout-seconds <n\|-1>] [--exposure public\|restricted] [--auto-pause true\|false] [--auto-resume true\|false] [--idempotency-key <key>] [--metadata K=V]... [--volume id:/path]... [--network <json-file>] [--backend xfs\|s3\|jfs\|cubestor] [--restart-policy Never\|OnFailure\|Always] [--liveness-probe <json-file>] [--spec <json-file>] [--env K=V]... [--verbose] [--show-token]` | Bare `sandboxId` on stdout; diagnostics/token on stderr |
 | List VMs | `corevelos sandbox list [--json \| --format json\|table] [--project <id>] [--limit <1-200>] [--state running\|paused\|pausing\|unknown] [--metadata K=V]... [--next-token <cursor>]` | Table or JSON |
 | Inspect VM | `corevelos sandbox get <id> [--json \| --format json\|table] [--cost]` | Text or JSON (`cost` added when `--cost`) |
 | Check running | `corevelos sandbox is-running <id>` | JSON (`{ "running": boolean }`, does not wake paused VM) |
