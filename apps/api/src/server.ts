@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { config as loadDotenv } from 'dotenv'
-import { getAppDb, probeSandboxGateway } from '@corevelos/control-plane'
+import { getAppDb, probeSandboxGateway, startOrphanReaper } from '@corevelos/control-plane'
 import { createOssApp } from './app.js'
 import { runOssBootstrap } from './bootstrap.js'
 import { parseOssConfig } from './config.js'
@@ -110,7 +110,17 @@ void probeSandboxGateway(transport.sandboxGateway ?? { domain: config.E2B_DOMAIN
   },
 )
 
+const stopOrphanReaper = config.ORPHAN_REAPER_ENABLED
+  ? startOrphanReaper({
+      sweep: () => app.sandboxes.sweepOrphans(),
+      intervalMs: config.ORPHAN_SWEEP_INTERVAL_SECONDS * 1_000,
+      logger: app.log,
+    })
+  : undefined
+
 const shutdown = async (signal: string) => {
+  app.schedules.stopAdmission()
+  stopOrphanReaper?.()
   app.log.info({ signal }, 'shutting down Corevelos OSS control plane')
   await app.close()
   process.exit(0)

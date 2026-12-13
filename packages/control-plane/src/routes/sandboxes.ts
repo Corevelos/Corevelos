@@ -26,14 +26,14 @@ import {
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod'
 import { z } from 'zod'
 
-import { DEFAULT_LIMITS } from '@corevelos/contract'
+import { DEFAULT_LIMITS, type ContractLimits } from '@corevelos/contract'
 import { guestHttpResponseBudget, MAX_COMMAND_OUTPUT_BYTES } from '../services/guestResponseBudget.js'
 import { runIdempotent, idempotencyScope } from '../idempotency/http.js'
 import { AppError, badRequest, conflict } from '../errors.js'
 import { requireUser, type AuthActor } from '../ports/auth.js'
 import {
   BinaryFileQuerySchema,
-  CreateSandboxBodySchema,
+  createControlPlaneSchemas,
   CreateSandboxResponseSchema,
   CreateSnapshotBodySchema,
   CreateSnapshotResponseSchema,
@@ -59,17 +59,12 @@ import {
   ProcessOutputResponseSchema,
   ReadFileQuerySchema,
   ReadFileResponseSchema,
-  ForkSandboxBodySchema,
   ForkSandboxResponseSchema,
-  RefreshBodySchema,
-  ResumeBodySchema,
   ResumeResponseSchema,
   RollbackBodySchema,
   RollbackResponseSchema,
-  RunCodeBodySchema,
   RunCodeResponseSchema,
   CodeLanguagesResponseSchema,
-  RunCommandBodySchema,
   RunCommandResponseSchema,
   SandboxIdParamsSchema,
   SandboxLogsResponseSchema,
@@ -83,9 +78,7 @@ import {
   SandboxSchema,
   SendStdinBodySchema,
   SendStdinResponseSchema,
-  SetTimeoutBodySchema,
   StartCommandResponseSchema,
-  WriteFileBodySchema,
   WriteFileResponseSchema,
 } from '../schemas.js'
 
@@ -155,21 +148,33 @@ export interface SandboxRoutesOptions {
   mutationRateLimit?: { max: number; timeWindow: string | number } | null
   /** Optional fallback listen port used when `Host` header is absent on preview-token minting. */
   fallbackPort?: number
-  /** File read/upload/download size bounds (defaults to runtime config). */
+  /** Deployment execution & payload ceilings served by `/api/v1/limits` (defaults to `DEFAULT_LIMITS`). */
+  limits?: ContractLimits
+  /** File read/upload/download size bounds (defaults to `limits` / `DEFAULT_LIMITS`). */
   maxFileReadBytes?: number
   maxUploadBytes?: number
   maxDownloadBytes?: number
 }
 
 const sandboxRoutes: FastifyPluginAsyncZod<SandboxRoutesOptions> = async (fastify, opts) => {
+  const {
+    CreateSandboxBodySchema,
+    RunCommandBodySchema,
+    RunCodeBodySchema,
+    WriteFileBodySchema,
+    ResumeBodySchema,
+    SetTimeoutBodySchema,
+    RefreshBodySchema,
+    ForkSandboxBodySchema,
+  } = createControlPlaneSchemas(opts.limits)
   const canSeeHostMetadata =
     opts.canSeeHostMetadata ?? ((actor: AuthActor) => actor.canSeeHostMetadata === true)
   const sandboxMutationRateLimit =
     opts.mutationRateLimit === null ? undefined : opts.mutationRateLimit
   const fallbackPort = opts.fallbackPort ?? 8787
   const maxFileReadBytes = opts.maxFileReadBytes ?? 4 * 1024 * 1024
-  const maxUploadBytes = opts.maxUploadBytes ?? DEFAULT_LIMITS.maxUploadBytes
-  const maxDownloadBytes = opts.maxDownloadBytes ?? DEFAULT_LIMITS.maxDownloadBytes
+  const maxUploadBytes = opts.maxUploadBytes ?? opts.limits?.maxUploadBytes ?? DEFAULT_LIMITS.maxUploadBytes
+  const maxDownloadBytes = opts.maxDownloadBytes ?? opts.limits?.maxDownloadBytes ?? DEFAULT_LIMITS.maxDownloadBytes
 
   fastify.addHook('preHandler', fastify.authenticate)
 

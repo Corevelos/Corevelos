@@ -78,6 +78,16 @@ export const CoreEnvSchema = z.object({
   // ── Sandbox runtime (CubeSandbox / E2B-compatible) ──────────────────────
   E2B_DOMAIN: z.string().min(1).default('cube.app'),
   E2B_API_URL: z.string().url().default('http://127.0.0.1:3000'),
+  VOLUME_DEFAULT_DRIVER: z.preprocess(
+    (value) => (value === '' ? undefined : value),
+    z.string().min(1).max(64).regex(/^[a-z0-9][a-z0-9-]*$/).optional(),
+  ),
+  VOLUME_ALLOWED_DRIVERS: z
+    .string()
+    .default('')
+    .transform((value) => value.split(',').map((v) => v.trim()).filter(Boolean))
+    .pipe(z.array(z.string().min(1).max(64).regex(/^[a-z0-9][a-z0-9-]*$/)))
+    .transform((values) => (values.length ? [...new Set(values)] : undefined)),
   E2B_API_KEY: z.string().min(1).default('dev-cubeapi-placeholder'),
   E2B_SANDBOX_URL: z.string().default(''),
   CUBE_SANDBOX_GATEWAY: z.string().default(''),
@@ -105,6 +115,7 @@ export const CoreEnvSchema = z.object({
     .default(7 * 86_400),
   SANDBOX_AUTOPAUSE_DEFAULT: booleanish(true),
   IDLE_REAPER_INTERVAL_MS: z.coerce.number().int().min(0).max(3_600_000).default(30_000),
+  ORPHAN_REAPER_ENABLED: booleanish(true),
   ORPHAN_GRACE_SECONDS: z.coerce.number().int().min(60).default(300),
   ORPHAN_SWEEP_INTERVAL_SECONDS: z.coerce.number().int().min(15).default(60),
   DEFAULT_COMMAND_TIMEOUT_MS: z.coerce.number().int().positive().default(120_000),
@@ -132,6 +143,8 @@ export const CoreEnvSchema = z.object({
   KILL_TRACKED_SANDBOXES_ON_SHUTDOWN: booleanish(false),
 
   // ── Webhooks, Schedules, Velos, MCP, OTel ───────────────────────────────
+  WEBHOOK_POLL_MS: z.coerce.number().int().min(500).max(300_000).default(10_000),
+  WEBHOOK_ATTEMPT_TIMEOUT_MS: z.coerce.number().int().min(100).max(60_000).default(10_000),
   SCHEDULES_POLL_MS: z.coerce.number().int().min(500).max(300_000).default(5_000),
   VELOS_ENCRYPTION_KEY: z.string().default(''),
   VELOS_TEMPLATE_ID: z.string().optional(),
@@ -186,6 +199,14 @@ export type CoreEnv = z.infer<typeof CoreEnvSchema>
 
 export function parseCoreConfig(source: NodeJS.ProcessEnv = process.env) {
   const env = CoreEnvSchema.parse(source)
+  if (
+    env.VOLUME_ALLOWED_DRIVERS &&
+    (!env.VOLUME_DEFAULT_DRIVER || !env.VOLUME_ALLOWED_DRIVERS.includes(env.VOLUME_DEFAULT_DRIVER))
+  ) {
+    throw new Error(
+      'VOLUME_DEFAULT_DRIVER must be set to an allowed driver when VOLUME_ALLOWED_DRIVERS is configured.',
+    )
+  }
   const safeWindow = Math.min(env.VELOS_SANDBOX_TIMEOUT_SECONDS, env.MAX_SANDBOX_TIMEOUT_SECONDS)
   if (env.VELOS_MAX_RUN_SECONDS < safeWindow + 300) {
     throw new Error(

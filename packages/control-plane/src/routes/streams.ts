@@ -31,8 +31,9 @@ import {
   SandboxIdParamsSchema,
   CodeStreamEventSchema,
   WatchFilesQuerySchema,
+  type ContractLimits,
 } from '@corevelos/contract'
-import { RunCodeBodySchema } from '../schemas.js'
+import { createControlPlaneSchemas } from '../schemas.js'
 import { AppError } from '../errors.js'
 
 import { requireUser } from '../ports/auth.js'
@@ -110,7 +111,13 @@ function openSse(request: FastifyRequest, reply: FastifyReply): {
   }
 }
 
-const streamRoutes: FastifyPluginAsyncZod = async (fastify) => {
+export interface StreamRoutesOptions {
+  /** Deployment execution ceilings served by `/api/v1/limits` (defaults to `DEFAULT_LIMITS`). */
+  limits?: ContractLimits
+}
+
+const streamRoutes: FastifyPluginAsyncZod<StreamRoutesOptions> = async (fastify, opts) => {
+  const { RunCodeBodySchema } = createControlPlaneSchemas(opts.limits)
   // Same wiring as the PTY gateway: the plugin owns its auth hook, because
   // nothing outside it knows these routes exist. Errors thrown here are still
   // ordinary status codes — the hijack has not happened yet.

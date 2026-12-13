@@ -27,11 +27,12 @@ import {
   MAX_SCHEDULES_PER_SUBJECT,
   ScheduleIdParamsSchema,
   ScheduleSchema,
+  type ContractLimits,
 } from '@corevelos/contract'
 
-import { AppError, quotaExceeded } from '../errors.js'
+import { AppError, conflict, quotaExceeded } from '../errors.js'
 import { requireUser } from '../ports/auth.js'
-import { CreateScheduleBodySchema, UpdateScheduleBodySchema } from '../schemas.js'
+import { createControlPlaneSchemas } from '../schemas.js'
 import {
   ScheduleCronError,
   ScheduleQuotaError,
@@ -86,7 +87,13 @@ function throwScheduleError(error: unknown): never {
   throw error
 }
 
-const scheduleRoutes: FastifyPluginAsyncZod = async (fastify) => {
+export interface ScheduleRoutesOptions {
+  /** Deployment execution ceilings served by `/api/v1/limits` (defaults to `DEFAULT_LIMITS`). */
+  limits?: ContractLimits
+}
+
+const scheduleRoutes: FastifyPluginAsyncZod<ScheduleRoutesOptions> = async (fastify, opts) => {
+  const { CreateScheduleBodySchema, UpdateScheduleBodySchema } = createControlPlaneSchemas(opts.limits)
   fastify.addHook('preHandler', fastify.authenticate)
 
   fastify.post(
@@ -231,16 +238,39 @@ const scheduleRoutes: FastifyPluginAsyncZod = async (fastify) => {
     },
     async (request) => {
       const user = requireUser(request)
-      await readOne(request)
+      const existing = await readOne(request)
       const body = request.body
       const { scheduleId } = request.params as { scheduleId: string }
+      let createBody: typeof body.sandbox
+      if (body.sandbox !== undefined) {
+        const requestedProjectId = (body.sandbox as { projectId?: string }).projectId
+        if (existing.projectId !== null) {
+          if (requestedProjectId !== undefined && requestedProjectId !== existing.projectId) {
+            throw conflict(
+              'A schedule is bound to its original project; create a new schedule to target a different project.',
+            )
+          }
+          createBody = { ...body.sandbox, projectId: existing.projectId }
+        } else {
+          if (
+            user.keyProjectId !== undefined &&
+            requestedProjectId !== undefined &&
+            requestedProjectId !== user.keyProjectId
+          ) {
+            throw conflict(
+              'this API key is bound to a different project and cannot update a schedule to target the requested one',
+            )
+          }
+          createBody = body.sandbox
+        }
+      }
       let updated
       try {
         updated = await fastify.schedules.updateSchedule(subjectOfRequest(request), scheduleId, {
           ...(body.name === undefined ? {} : { name: body.name }),
           ...(body.cron === undefined ? {} : { cron: body.cron }),
           ...(body.enabled === undefined ? {} : { enabled: body.enabled }),
-          ...(body.sandbox === undefined ? {} : { createBody: body.sandbox }),
+          ...(createBody === undefined ? {} : { createBody }),
           ...(body.job === undefined ? {} : { job: body.job }),
         })
       } catch (error) {

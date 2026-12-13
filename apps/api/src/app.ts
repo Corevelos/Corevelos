@@ -219,6 +219,15 @@ function toAppError(error: unknown, request: FastifyRequest): AppError {
     ? (error as FastifyError).statusCode!
     : 500
   const message = error instanceof Error ? error.message : String(error)
+  if (status === 415) {
+    const received = request.headers['content-type']
+    return new AppError(
+      415,
+      'bad_request',
+      `Unsupported Media Type: ${received ?? '(none)'}. Send "application/json", or "application/octet-stream" on the binary file routes.`,
+      { cause: error },
+    )
+  }
   if (status >= 400 && status < 500) {
     return new AppError(status, codeForStatus(status), message, { cause: error })
   }
@@ -315,6 +324,8 @@ export async function createOssApp(opts: CreateOssAppOptions = {}) {
       new AppError(404, 'not_found', `Route ${request.method} ${request.url} not found.`).toEnvelope(),
     )
   })
+
+  app.removeContentTypeParser('text/plain')
 
   // CORS + cookies + sensible + optional Redis rate limits
   const corsOrigins = config.CORS_ORIGIN === '*'
@@ -413,6 +424,8 @@ export async function createOssApp(opts: CreateOssAppOptions = {}) {
   const webhooks = new WebhookService({
     store: new PgWebhookStore({ db }),
     logger: app.log,
+    pollMs: config.WEBHOOK_POLL_MS,
+    attemptTimeoutMs: config.WEBHOOK_ATTEMPT_TIMEOUT_MS,
     allowInsecureHttp: !config.isProduction,
     allowPrivateNetwork: !config.isProduction,
   })
@@ -485,6 +498,8 @@ export async function createOssApp(opts: CreateOssAppOptions = {}) {
       cubeletMetricsPort: config.CUBELET_METRICS_PORT,
       cubeletMetricsTimeoutMs: config.CUBELET_METRICS_TIMEOUT_MS,
       defaultTemplate: effectiveDefaultTemplate,
+      ...(config.VOLUME_DEFAULT_DRIVER === undefined ? {} : { defaultVolumeDriver: config.VOLUME_DEFAULT_DRIVER }),
+      ...(config.VOLUME_ALLOWED_DRIVERS === undefined ? {} : { allowedVolumeDrivers: config.VOLUME_ALLOWED_DRIVERS }),
       defaultPausedTtlSeconds: config.DEFAULT_PAUSED_SANDBOX_TTL_SECONDS,
       defaultSandboxTimeoutSeconds: config.DEFAULT_SANDBOX_TIMEOUT_SECONDS,
       defaultAutoPause: config.SANDBOX_AUTOPAUSE_DEFAULT,
@@ -704,12 +719,13 @@ export async function createOssApp(opts: CreateOssAppOptions = {}) {
       ? { mutationRateLimit: { max: config.RATE_LIMIT_SANDBOX_CREATE_MAX, timeWindow: '1 minute' as const } }
       : {}),
     fallbackPort: config.PORT,
+    limits,
     maxFileReadBytes: config.MAX_FILE_READ_BYTES,
     maxUploadBytes: config.MAX_UPLOAD_BYTES,
     maxDownloadBytes: config.MAX_DOWNLOAD_BYTES,
   })
-  await app.register(ptyRoutes, { prefix: `${API_PREFIX}/sandboxes` })
-  await app.register(streamRoutes, { prefix: `${API_PREFIX}/sandboxes` })
+  await app.register(ptyRoutes, { prefix: `${API_PREFIX}/sandboxes`, limits })
+  await app.register(streamRoutes, { prefix: `${API_PREFIX}/sandboxes`, limits })
   await app.register(snapshotRoutes, { prefix: `${API_PREFIX}/snapshots` })
   await app.register(templateRoutes, { prefix: `${API_PREFIX}/templates` })
   app.post(
@@ -782,7 +798,7 @@ export async function createOssApp(opts: CreateOssAppOptions = {}) {
     enableByocCredentials: true,
   })
   await app.register(webhookRoutes, { prefix: `${API_PREFIX}/webhooks` })
-  await app.register(scheduleRoutes, { prefix: `${API_PREFIX}/schedules` })
+  await app.register(scheduleRoutes, { prefix: `${API_PREFIX}/schedules`, limits })
   if (managedDbConfig.enabled) {
     await app.register(databaseRoutes, { prefix: `${API_PREFIX}/databases` })
   }
@@ -827,6 +843,7 @@ export async function createOssApp(opts: CreateOssAppOptions = {}) {
     app.otel.start()
     app.schedules.start()
     app.velosReaper.start()
+    if (config.IDLE_REAPER_INTERVAL_MS > 0) app.idleReaper.start()
     databaseReaper.start()
     if (pgProxy) await pgProxy.listen()
   }

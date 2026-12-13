@@ -38,12 +38,13 @@ import {
   PTY_SUBPROTOCOL,
   PtyClientMessageSchema,
   SandboxIdParamsSchema,
+  type ContractLimits,
   type PtyServerMessage,
 } from '@corevelos/contract'
 
 import { AppError } from '../errors.js'
 import { requireUser } from '../ports/auth.js'
-import { PtyQuerySchema } from '../schemas.js'
+import { createControlPlaneSchemas } from '../schemas.js'
 import type { DriverPtySession } from '../services/sandboxDriver.js'
 
 const ERRORS = {
@@ -99,7 +100,13 @@ function closeCodeFor(status: number): number {
   return PTY_CLOSE.internal
 }
 
-const ptyRoutes: FastifyPluginAsyncZod = async (fastify) => {
+export interface PtyRoutesOptions {
+  /** Deployment execution ceilings served by `/api/v1/limits` (defaults to `DEFAULT_LIMITS`). */
+  limits?: ContractLimits
+}
+
+const ptyRoutes: FastifyPluginAsyncZod<PtyRoutesOptions> = async (fastify, opts) => {
+  const { PtyQuerySchema } = createControlPlaneSchemas(opts.limits)
   // Runs on the upgrade request, before the handshake completes: an unauthenticated
   // client is answered with a 401 and never becomes a socket at all.
   fastify.addHook('preHandler', fastify.authenticate)
