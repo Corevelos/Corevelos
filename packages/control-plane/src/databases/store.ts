@@ -625,4 +625,61 @@ export class PgManagedDatabaseStore {
     )
     return result.rows.map(mapBackupRow)
   }
+
+  /**
+   * Lists every non-deleted managed database that holds object-storage backups
+   * along with its latest measured compressed repository size in bytes. Used by
+   * billing reconcilers to guarantee zero unbilled or orphaned backup intervals.
+   */
+  async listActiveBackupSizes(): Promise<
+    Array<{
+      databaseId: string
+      subjectId: string
+      projectId: string | null
+      name: string
+      slug: string
+      bytes: number
+      lastBackupAt: string
+    }>
+  > {
+    const result = await this.db.query<{
+      database_id: string
+      subject_id: string
+      project_id: string | null
+      name: string
+      slug: string
+      repo_size_bytes: string | number
+      last_backup_at: string | Date
+    }>(
+      `SELECT
+         d.id AS database_id,
+         d.subject_id,
+         d.project_id,
+         d.name,
+         d.slug,
+         COALESCE(b.repo_size_bytes, GREATEST(d.disk_used_mib, 1)::bigint * 1048576) AS repo_size_bytes,
+         d.last_backup_at
+       FROM managed_databases d
+       LEFT JOIN LATERAL (
+         SELECT repo_size_bytes
+         FROM managed_database_backups
+         WHERE database_id = d.id AND status = 'completed' AND repo_size_bytes > 0
+         ORDER BY completed_at DESC NULLS LAST, started_at DESC
+         LIMIT 1
+       ) b ON true
+       WHERE d.deleted_at IS NULL
+         AND d.state <> 'deleted'
+         AND d.pitr_enabled = true
+         AND d.last_backup_at IS NOT NULL`,
+    )
+    return result.rows.map((r) => ({
+      databaseId: r.database_id,
+      subjectId: r.subject_id,
+      projectId: r.project_id,
+      name: r.name,
+      slug: r.slug,
+      bytes: Math.max(0, Number(r.repo_size_bytes ?? 0)),
+      lastBackupAt: r.last_backup_at instanceof Date ? r.last_backup_at.toISOString() : String(r.last_backup_at),
+    }))
+  }
 }

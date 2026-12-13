@@ -69,6 +69,7 @@ import {
   type DatabaseExecutor,
 } from './executor.js'
 import { isClientIpAllowed } from './ipAllowlist.js'
+import { purgeDatabaseBackupPrefix } from './s3Cleanup.js'
 import type { ManagedDatabaseRecord, PgManagedDatabaseStore } from './store.js'
 
 export interface BackendTcpEndpoint {
@@ -593,7 +594,12 @@ export class ManagedDatabaseService {
         resourceId: id,
         projectId: projectId ?? undefined,
         allocation: { cpuMilli: record.cpuMilli, memoryMib: record.memoryMib, diskMib: record.storageMib },
+        ...(initResult.initialBackup?.repoSizeBytes ? { backupSizeBytes: initResult.initialBackup.repoSizeBytes } : {}),
+        at: nowIso,
       })
+      if (initResult.initialBackup && initResult.initialBackup.repoSizeBytes > 0) {
+        await this.reportBackupStorage(record, initResult.initialBackup.repoSizeBytes, nowIso)
+      }
       await this.events.publish({
         type: 'database.created',
         subjectId,
@@ -760,6 +766,9 @@ export class ManagedDatabaseService {
       })
 
       await this.policy.recorder.databasePaused?.({ resourceId: databaseId, at: nowIso })
+      if (quiesce.backup && quiesce.backup.repoSizeBytes > 0) {
+        await this.reportBackupStorage(claimed, quiesce.backup.repoSizeBytes, nowIso)
+      }
       await this.events.publish({
         type: 'database.paused',
         subjectId: claimed.subjectId,
@@ -846,11 +855,22 @@ export class ManagedDatabaseService {
         lastError: null,
       })
 
+      if (!backupSizeBytes) {
+        const recent = await this.store.listBackups(databaseId, 5)
+        const latestCompleted = recent.find((b) => b.status === 'completed' && b.repoSizeBytes > 0)
+        if (latestCompleted) backupSizeBytes = latestCompleted.repoSizeBytes
+      }
+
       await this.policy.recorder.databaseArchived?.({
+        subjectId: claimed.subjectId,
+        projectId: claimed.projectId ?? undefined,
         resourceId: databaseId,
         backupSizeBytes,
         at: nowIso,
       })
+      if (backupSizeBytes && backupSizeBytes > 0) {
+        await this.reportBackupStorage(claimed, backupSizeBytes, nowIso)
+      }
       await this.events.publish({
         type: 'database.archived',
         subjectId: claimed.subjectId,
@@ -1142,6 +1162,22 @@ export class ManagedDatabaseService {
       })
 
       const nowIso = new Date().toISOString()
+      if (reinit.initialBackup) {
+        await this.store.createBackup({
+          id: newBackupId(),
+          databaseId: id,
+          subjectId: parent.subjectId,
+          type: 'full',
+          status: 'completed',
+          label: 'branch-initial',
+          stanzaLabel: reinit.initialBackup.stanzaLabel ?? null,
+          lsnStart: reinit.initialBackup.lsnStart ?? null,
+          lsnStop: reinit.initialBackup.lsnStop ?? null,
+          sizeBytes: reinit.initialBackup.sizeBytes,
+          repoSizeBytes: reinit.initialBackup.repoSizeBytes,
+          completedAt: nowIso,
+        })
+      }
       child = (await this.store.update(id, {
         state: 'running',
         diskUsedMib: reinit.diskUsedMib,
@@ -1154,6 +1190,10 @@ export class ManagedDatabaseService {
         lastActivityAt: nowIso,
         lastError: null,
       })) ?? child
+
+      if (reinit.initialBackup && reinit.initialBackup.repoSizeBytes > 0) {
+        await this.reportBackupStorage(child, reinit.initialBackup.repoSizeBytes, nowIso)
+      }
 
       await this.events.publish({
         type: 'database.branched',
@@ -1226,6 +1266,9 @@ export class ManagedDatabaseService {
         pitrEarliestAt: record.pitrEarliestAt ?? result.pitrEarliestAt ?? nowIso,
         pitrLatestAt: result.pitrLatestAt ?? nowIso,
       })
+      if (result.repoSizeBytes > 0) {
+        await this.reportBackupStorage(record, result.repoSizeBytes, nowIso)
+      }
       await this.events.publish({
         type: 'database.backup_completed',
         subjectId: record.subjectId,
@@ -1359,6 +1402,7 @@ export class ManagedDatabaseService {
       })
 
       const nowIso = new Date().toISOString()
+      const estimatedRestoreBytes = Math.max(1, restored.diskUsedMib) * 1024 * 1024
       target = (await this.store.update(id, {
         state: 'running',
         diskUsedMib: restored.diskUsedMib,
@@ -1370,6 +1414,7 @@ export class ManagedDatabaseService {
         lastActivityAt: nowIso,
         lastError: null,
       })) ?? target
+      await this.reportBackupStorage(target, estimatedRestoreBytes, nowIso)
 
       await this.events.publish({
         type: opts.branchName ? 'database.branched' : 'database.created',
@@ -1606,8 +1651,17 @@ export class ManagedDatabaseService {
         this.log.warn({ databaseId, sandboxId: record.sandboxId, err: error }, 'ignoring VM kill failure during database delete')
       }
     }
+    const backupCfg = this.backupConfigFor(record)
+    if (backupCfg && record.pitrEnabled && backupCfg.prefix.endsWith(`/${record.id}`)) {
+      try {
+        const purged = await purgeDatabaseBackupPrefix(backupCfg, record.id)
+        this.log.info({ databaseId, deletedObjects: purged.deletedCount }, 'purged deleted database R2/S3 backups')
+      } catch (error) {
+        this.log.warn({ databaseId, err: error }, 'failed to purge deleted database R2/S3 backups; continuing delete')
+      }
+    }
     await this.store.markDeleted(databaseId)
-    await this.policy.recorder.databaseDeleted?.({ resourceId: databaseId })
+    await this.policy.recorder.databaseDeleted?.({ resourceId: databaseId, at: new Date().toISOString() })
     await this.events.publish({
       type: 'database.deleted',
       subjectId: record.subjectId,
@@ -1699,6 +1753,27 @@ export class ManagedDatabaseService {
       port,
       ...(mapped.sandboxIP ? { sandboxHost: mapped.sandboxIP, sandboxPort: targetPort } : {}),
     }
+  }
+
+  /** Active non-deleted databases with object-storage backups for billing reconciliation. */
+  async listActiveBackupSizes() {
+    return this.store.listActiveBackupSizes()
+  }
+
+  private async reportBackupStorage(
+    record: Pick<ManagedDatabaseRecord, 'id' | 'subjectId' | 'projectId' | 'name' | 'slug'>,
+    bytes: number,
+    at: string,
+  ): Promise<void> {
+    if (!Number.isFinite(bytes) || bytes <= 0) return
+    await this.policy.recorder.databaseStorageUpdated?.({
+      subjectId: record.subjectId,
+      resourceId: record.id,
+      projectId: record.projectId ?? undefined,
+      bytes: Math.round(bytes),
+      attributes: { databaseName: record.name, databaseSlug: record.slug },
+      at,
+    })
   }
 
   /** Configured bearer secret for remote `databases/edge.js` proxies (empty disables `/edge/*`). */

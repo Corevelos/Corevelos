@@ -69,6 +69,11 @@ export interface DatabaseUsageEvent extends ResourceUsageEvent {
   backupSizeBytes?: number
 }
 
+export interface DatabaseStorageUsageEvent extends ResourceUsageEvent {
+  /** Measured object-storage bytes (e.g., compressed pgBackRest repository size). */
+  bytes: number
+}
+
 /** Narrow lifecycle usage recorder interface implemented by Cloud's `BillingRecorder`. */
 export interface ResourceUsageRecorder {
   sandboxStarted(event: SandboxUsageEvent): Promise<void>
@@ -83,7 +88,14 @@ export interface ResourceUsageRecorder {
   databaseCreated?(event: DatabaseUsageEvent): Promise<void>
   databasePaused?(event: { resourceId: string; at?: string }): Promise<void>
   databaseResumed?(event: DatabaseUsageEvent): Promise<void>
-  databaseArchived?(event: { resourceId: string; backupSizeBytes?: number; at?: string }): Promise<void>
+  databaseStorageUpdated?(event: DatabaseStorageUsageEvent): Promise<void>
+  databaseArchived?(event: {
+    subjectId?: string
+    projectId?: string
+    resourceId: string
+    backupSizeBytes?: number
+    at?: string
+  }): Promise<void>
   databaseDeleted?(event: { resourceId: string; at?: string }): Promise<void>
 }
 
@@ -100,6 +112,7 @@ export const noopResourceUsageRecorder: ResourceUsageRecorder = {
   databaseCreated: async () => {},
   databasePaused: async () => {},
   databaseResumed: async () => {},
+  databaseStorageUpdated: async () => {},
   databaseArchived: async () => {},
   databaseDeleted: async () => {},
 }
