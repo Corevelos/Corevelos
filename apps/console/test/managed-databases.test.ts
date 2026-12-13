@@ -11,9 +11,25 @@ import {
 import { createElement, type ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 
-import { MANAGED_DATABASE_STATES, type ManagedDatabaseDetail } from '@corevelos/contract'
+import {
+  CreateDatabaseBodySchema,
+  DatabaseNameSchema,
+  MANAGED_DATABASE_STATES,
+  type DatabasePolicySummary,
+  type ManagedDatabaseDetail,
+} from '@corevelos/contract'
 import { CORE_NAV, NAV } from '@corevelos/console-core/components/layout/nav'
 import { databaseKeys } from '@corevelos/console-core/features/databases/api'
+import { CreateDatabaseView } from '@corevelos/console-core/features/databases/create-database-dialog'
+import {
+  buildConnectionSnippets,
+  buildCreateDatabasePayload,
+  buildDatabaseApiSnippets,
+  evaluateDatabaseSizing,
+  generateDatabaseName,
+  parseCustomDatabaseStorageGbToMib,
+  parseIpAllowlistDraft,
+} from '@corevelos/console-core/features/databases/database-creation'
 import {
   databaseStateMeta,
   formatComputeLabel,
@@ -160,6 +176,129 @@ test('DatabaseDetailPage renders all Studio tabs, metrics, and masked connection
     ]) {
       assert.ok(html.includes(expected), `Expected Studio UI to contain: ${expected}`)
     }
+
+    const settingsHtml = await renderWithRouter(
+      () =>
+        createElement(
+          QueryClientProvider,
+          { client: queryClient },
+          createElement(DatabaseDetailPage, { databaseId: sampleDb.id, tab: 'settings' }),
+        ),
+      `/databases/${sampleDb.id}`,
+    )
+    for (const expected of [
+      'Compute &amp; storage',
+      'Apply resize',
+      'Scale-to-zero &amp; networking',
+      'Danger Zone',
+    ]) {
+      assert.ok(settingsHtml.includes(expected), `Expected Settings tab to contain: ${expected}`)
+    }
+  } finally {
+    queryClient.clear()
+  }
+})
+
+test('Database creation helpers generate valid schemas, policy bounds, and connection snippets', () => {
+  for (let i = 0; i < 10; i += 1) {
+    const generated = generateDatabaseName()
+    assert.ok(DatabaseNameSchema.safeParse(generated).success, `Invalid generated DB name: ${generated}`)
+  }
+
+  const trialPolicy: DatabasePolicySummary = {
+    tierName: 'Free Trial',
+    maxDatabases: 1,
+    maxBranchesPerDatabase: 1,
+    maxCpuMilli: 1000,
+    maxMemoryMib: 2048,
+    maxStorageMib: 4096,
+    defaultIdlePauseSeconds: 300,
+    maxIdlePauseSeconds: 300,
+    allowDisableAutoPause: false,
+    defaultColdArchiveSeconds: 600,
+    allowPublicEndpoint: true,
+    allowPointInTimeRecovery: true,
+    allowBranching: true,
+  }
+  const sizing = evaluateDatabaseSizing(trialPolicy)
+  assert.equal(sizing.S.supported, true)
+  assert.equal(sizing.M.supported, false)
+  assert.equal(sizing.XXL.supported, false)
+
+  assert.equal(parseCustomDatabaseStorageGbToMib('10', 20_480), 10_240)
+  assert.equal(parseCustomDatabaseStorageGbToMib('50', 20_480), undefined)
+  assert.equal(parseIpAllowlistDraft('203.0.113.10/32, 198.51.100.0/24').error, undefined)
+  assert.ok(parseIpAllowlistDraft('not-an-ip').error)
+
+  const payload = buildCreateDatabasePayload({
+    name: 'my-ai-db',
+    projectId: 'proj_1',
+    databaseName: 'app',
+    username: 'corevelos_admin',
+    cpuMilli: 2000,
+    memoryMib: 4096,
+    storageMib: 10240,
+    autoPause: true,
+    idleTimeoutSeconds: 300,
+    coldArchiveAfterPauseSeconds: 1800,
+    publicAccess: true,
+    poolingEnabled: true,
+    ipAllowlist: ['203.0.113.10/32'],
+    extensions: ['vector', 'pg_trgm', 'not-allowed-ext'],
+  })
+  const parsed = CreateDatabaseBodySchema.safeParse(payload)
+  assert.equal(parsed.success, true)
+  assert.deepEqual(payload.extensions, ['vector', 'pg_trgm'])
+
+  const apiSnippets = buildDatabaseApiSnippets('https://api.corevelos.com', payload)
+  assert.ok(apiSnippets.curl.includes('/api/v1/databases'))
+  assert.ok(apiSnippets.json.includes('"my-ai-db"'))
+
+  const connSnippets = buildConnectionSnippets(sampleDb.connection, { pooled: true })
+  assert.ok(connSnippets.uri.includes('-pooler.db.corevelos.com'))
+  assert.ok(connSnippets.env.includes('DATABASE_URL='))
+  assert.ok(connSnippets.env.includes('DIRECT_URL='))
+  assert.ok(connSnippets.prisma.includes('directUrl'))
+  assert.ok(connSnippets.python.includes('psycopg.connect'))
+})
+
+test('CreateDatabaseView renders guided full-page launchpad matching Create VM & Deploy App craft', async () => {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  try {
+    const html = await renderWithRouter(() =>
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(CreateDatabaseView, {
+          projectName: 'Production',
+          backupConfigured: true,
+          onClose: () => {},
+          onOpenStudio: () => {},
+        }),
+      ),
+    )
+    for (const expected of [
+      'Create a database',
+      'Production',
+      'What are you building?',
+      'General app',
+      'AI &amp; Vector',
+      'Geospatial',
+      'How much power does it need?',
+      'Storage limit',
+      'How should it scale when idle?',
+      'Scale to zero',
+      'How will apps connect?',
+      'PgBouncer connection pooling',
+      'Advanced settings',
+      'What happens next',
+      'Ready to create',
+      'Create with the API',
+      'Create database',
+    ]) {
+      assert.ok(html.includes(expected), `Expected CreateDatabaseView to contain: ${expected}`)
+    }
+    assert.ok(!html.includes('surface-raised'))
   } finally {
     queryClient.clear()
   }

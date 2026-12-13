@@ -69,6 +69,15 @@ export interface ConsoleSlots {
     isGitHub?: boolean
     compact?: boolean
   }) => ReactNode
+  /** Optional cost estimate & tier-cap notice injected into the Create Database summary rail and Settings resize card. */
+  createDatabaseCostSummary?: (props: {
+    cpuMilli: number | undefined
+    memoryMib: number | undefined
+    storageMib?: number | undefined
+    autoPause: boolean
+    coldArchiveEnabled: boolean
+    compact?: boolean
+  }) => ReactNode
   /** Optional detail/usage panel rendered above the API key table when a key is selected. */
   keyDetailPanel?: (props: {
     keyId: string
