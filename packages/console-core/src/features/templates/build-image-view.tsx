@@ -1593,7 +1593,7 @@ export function BuildImageView({
                         </p>
                         <p className="text-text-muted">
                           Stage: <span className="font-medium text-text-secondary">{dockerRecovery.stage}</span> ·{' '}
-                          {(dockerRecovery.timeoutSeconds ?? 1800) / 60}m lifetime from creation
+                          {(dockerRecovery.timeoutSeconds ?? 1200) / 60}m lifetime from creation
                         </p>
                       </div>
                       <div className="flex items-center gap-2">

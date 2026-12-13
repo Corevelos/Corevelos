@@ -147,6 +147,17 @@ function isSandboxGone(error: unknown): boolean {
   return error instanceof AppError && error.statusCode === 404 && error.code === 'sandbox_not_found'
 }
 
+function isSandboxHardDeadlineExpired(error: unknown): boolean {
+  return (
+    error instanceof AppError &&
+    error.statusCode === 409 &&
+    error.code === 'conflict' &&
+    typeof error.details === 'object' &&
+    error.details !== null &&
+    (error.details as { reason?: unknown }).reason === 'hard_max_lifetime_exceeded'
+  )
+}
+
 function eventSessionId(event: OpencodeEvent): string | null {
   const p = event.properties
   if (p === undefined) return null
@@ -1324,7 +1335,7 @@ export class VelosService {
       if (active === null) throw new VelosConflictError('agent startup was cancelled')
       return { conv: active, target }
     } catch (error) {
-      if (!isSandboxGone(error)) {
+      if (!isSandboxGone(error) && !isSandboxHardDeadlineExpired(error)) {
         const failure = this.mapUpstream(error, `agent resume failed during ${stage}`)
         await this.store.transitionState(
           conv.id,
@@ -2010,6 +2021,13 @@ export class VelosService {
       }
       if (isSandboxGone(error)) {
         await this.recoverUnavailableRuntime(claim)
+        return
+      }
+      if (isSandboxHardDeadlineExpired(error)) {
+        const current = await this.store.getConversation(claim.id)
+        if (current?.state === 'active' && current.sandboxId === claim.sandboxId) {
+          await this.stopConversation(this.syntheticUser(current), current)
+        }
         return
       }
       if (error instanceof AppError && [400, 402, 403].includes(error.statusCode)) {

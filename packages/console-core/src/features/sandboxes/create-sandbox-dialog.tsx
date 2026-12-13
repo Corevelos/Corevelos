@@ -189,8 +189,14 @@ export function CreateSandboxView({
     limits.defaultSandboxTimeoutSeconds ?? DEFAULT_LIMITS.defaultSandboxTimeoutSeconds,
     maxTimeoutSeconds,
   )
+  const initialPresetTimeoutSeconds =
+    initialPreset?.timeoutSeconds !== undefined
+      ? Math.min(Number(initialPreset.timeoutSeconds), maxTimeoutSeconds)
+      : undefined
   const initialDuration = initialDurationState(
-    initialPreset?.timeoutSeconds ?? defaultTimeoutSeconds,
+    initialPresetTimeoutSeconds !== undefined && Number.isFinite(initialPresetTimeoutSeconds) && initialPresetTimeoutSeconds > 0
+      ? initialPresetTimeoutSeconds
+      : defaultTimeoutSeconds,
   )
 
   const [name, setName] = useState(() => initialPreset?.name ?? generateMachineName())
@@ -313,6 +319,16 @@ export function CreateSandboxView({
       setSizeChoice(effectiveSizeChoice)
     }
   }, [sizing.known, effectiveSizeChoice, sizeChoice])
+
+  // When workspace limits arrive with a tighter hard runtime cap than the
+  // initial default or preset, clamp the draft duration so users start valid.
+  useEffect(() => {
+    if (resolvedSeconds !== undefined && resolvedSeconds > maxTimeoutSeconds) {
+      const clamped = initialDurationState(maxTimeoutSeconds)
+      setDurationDraft(clamped.value)
+      setDurationUnit(clamped.unit)
+    }
+  }, [maxTimeoutSeconds, resolvedSeconds])
 
   function clearFieldError(...fields: string[]) {
     setErrors((previous) => {

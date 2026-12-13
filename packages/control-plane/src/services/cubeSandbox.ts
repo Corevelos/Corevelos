@@ -1197,6 +1197,12 @@ export class CubeSandboxService {
     return Math.floor((createdMs + hardMaxSeconds * 1000 - nowMs) / 1000)
   }
 
+  private hardMaxLifetimeConflict(): AppError {
+    return new AppError(409, 'conflict', 'This machine has reached its maximum runtime deadline.', {
+      details: { reason: 'hard_max_lifetime_exceeded' },
+    })
+  }
+
   private async assertTimeoutPolicyAllowed(
     subject: string,
     timeoutSeconds: number,
@@ -1858,6 +1864,7 @@ export class CubeSandboxService {
       hostedReleaseActor in user &&
       !isBuilder &&
       body.metadata?.corevelosHostedReplacement === 'true'
+    const isHostedRuntime = hostedReleaseActor in user && !isBuilder
     const tenantId = !isBuilder && projectId !== null && typeof body.metadata?.tenant_id === 'string' && body.metadata.tenant_id.length > 0
       ? body.metadata.tenant_id
       : null
@@ -1985,7 +1992,7 @@ export class CubeSandboxService {
             ...(requestedCpuMilli !== undefined ? { requestedCpuMilli } : {}),
             ...(requestedMemoryMib !== undefined ? { requestedMemoryMib } : {}),
             ...(requestedRootfsSizeMib !== undefined ? { requestedRootfsSizeMib } : {}),
-            ...(!isBuilder && !isManagedDatabase && body.timeoutSeconds !== undefined
+            ...(!isBuilder && !isManagedDatabase && body.timeoutSeconds !== undefined && (!isHostedRuntime || body.timeoutSeconds === -1)
               ? { requestedTimeoutSeconds: body.timeoutSeconds }
               : {}),
           })
@@ -2031,7 +2038,7 @@ export class CubeSandboxService {
                 ? Math.min(hardMaxLifetime, TEMPLATE_BUILD_MAX_SECONDS)
                 : TEMPLATE_BUILD_MAX_SECONDS)
             : hardMaxLifetime
-        if (!isManagedDatabase && !isBuilder && !isTemplateBuilder && body.timeoutSeconds !== undefined) {
+        if (!isManagedDatabase && !isBuilder && !isTemplateBuilder && body.timeoutSeconds !== undefined && (!isHostedRuntime || body.timeoutSeconds === -1)) {
           await this.assertTimeoutPolicyAllowed(subject, body.timeoutSeconds, effectiveHardMaxLifetime)
         }
         if (
@@ -3389,7 +3396,7 @@ export class CubeSandboxService {
           if (hardMax !== null && hardMax > 0) {
             const maxRemaining = this.remainingHardLifetimeSeconds(record.createdAt, hardMax)
             if (maxRemaining <= 0) {
-              throw conflict('This machine has reached its maximum runtime deadline.')
+              throw this.hardMaxLifetimeConflict()
             }
             const finiteBase = baseTimeoutSeconds > 0 ? baseTimeoutSeconds : this.defaultSandboxTimeoutSeconds
             timeoutSeconds = Math.min(finiteBase, maxRemaining)
@@ -4687,6 +4694,7 @@ export class CubeSandboxService {
       await this.assertCreateEntitlements(subject, user, {
         isBuilder: record.isBuilder === true,
         isVelos: record.isVelos === true,
+        isManagedDatabase: record.isManagedDatabase === true,
         ...(requestedCpuMilli !== undefined ? { requestedCpuMilli } : {}),
         ...(preResumeInfo?.memoryMB !== undefined ? { requestedMemoryMib: preResumeInfo.memoryMB } : {}),
       })
@@ -4721,7 +4729,7 @@ export class CubeSandboxService {
       if (hardMax !== null && hardMax > 0) {
         const maxRemaining = this.remainingHardLifetimeSeconds(record.createdAt, hardMax)
         if (maxRemaining <= 0) {
-          throw conflict('This machine has reached its maximum runtime deadline.')
+          throw this.hardMaxLifetimeConflict()
         }
         const finiteRequested = timeoutSeconds > 0 ? timeoutSeconds : this.defaultSandboxTimeoutSeconds
         timeoutSeconds = Math.min(finiteRequested, maxRemaining)
@@ -4948,7 +4956,7 @@ export class CubeSandboxService {
       if (hardMax !== null && hardMax > 0) {
         const maxRemaining = this.remainingHardLifetimeSeconds(record.createdAt, hardMax)
         if (maxRemaining <= 0) {
-          throw conflict('This machine has reached its maximum runtime deadline.')
+          throw this.hardMaxLifetimeConflict()
         }
         appliedSeconds = appliedSeconds === -1 ? maxRemaining : Math.min(appliedSeconds, maxRemaining)
         record.hardMaxLifetimeSeconds = hardMax
@@ -5021,7 +5029,7 @@ export class CubeSandboxService {
       await this.assertTimeoutPolicyAllowed(subject, timeoutSeconds, hardMax)
       if (hardMax !== null && hardMax > 0) {
         const maxRemaining = this.remainingHardLifetimeSeconds(record.createdAt, hardMax)
-        if (maxRemaining <= 0) throw conflict('This machine has reached its maximum runtime deadline.')
+        if (maxRemaining <= 0) throw this.hardMaxLifetimeConflict()
         timeoutSeconds = Math.min(timeoutSeconds, maxRemaining)
         record.hardMaxLifetimeSeconds = hardMax
       }

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { AppError, quotaExceeded } from '@corevelos/control-plane/errors.js'
+import { hostedReleaseActor } from '@corevelos/control-plane/hosting/releases.js'
 import {
   noopResourcePolicyHooks,
   type ResourcePolicyHooks,
@@ -287,10 +288,17 @@ test('hardMaxLifetimeSeconds policy blocks unlimited (-1) and over-cap lifetimes
   }
 
   let hardMax: number | null = 3_600
+  const createEntitlementCalls: Array<{ isManagedDatabase?: boolean; requestedTimeoutSeconds?: number }> = []
   const policy: ResourcePolicyHooks = {
     ...noopResourcePolicyHooks,
     enabled: true,
     enforcesEntitlements: true,
+    assertCanCreateSandbox: async (_subject, opts) => {
+      createEntitlementCalls.push({
+        ...(opts?.isManagedDatabase !== undefined ? { isManagedDatabase: opts.isManagedDatabase } : {}),
+        ...(opts?.requestedTimeoutSeconds !== undefined ? { requestedTimeoutSeconds: opts.requestedTimeoutSeconds } : {}),
+      })
+    },
     hardMaxLifetimeSecondsFor: async () => hardMax,
     defaultIdleTimeoutSecondsFor: async () => (hardMax ? 300 : undefined),
     defaultPausedTtlSecondsFor: async () => (hardMax ? 14_400 : undefined),
@@ -463,6 +471,39 @@ test('hardMaxLifetimeSeconds policy blocks unlimited (-1) and over-cap lifetimes
     assert.equal(dbVm.timeoutSeconds, 86_400)
     const dbDriverInfo = await driver.getInfo(dbVm.sandboxId)
     assert.equal(dbDriverInfo.metadata['corevelos.hard_max_lifetime_seconds'], undefined)
+
+    // 9b. Resuming a paused Managed PostgreSQL VM forwards isManagedDatabase: true and succeeds with 86_400s.
+    await app.sandboxes.pause(internalUser, dbVm.sandboxId)
+    const callsBeforeDbResume = createEntitlementCalls.length
+    const resumedDb = await app.sandboxes.resume(internalUser, dbVm.sandboxId, { timeoutSeconds: 86_400 })
+    assert.equal(resumedDb.sandboxId, dbVm.sandboxId)
+    assert.equal(createEntitlementCalls[callsBeforeDbResume]?.isManagedDatabase, true)
+
+    // 9c. Hosted runtime create clamps finite startupSeconds smoothly if remainingTrialSecs ticks down 1-2s.
+    hardMax = 1_798
+    const hostedActor = { ...internalUser, [hostedReleaseActor]: true as const }
+    const hostedVm = await app.sandboxes.createSandbox(hostedActor, {
+      timeoutSeconds: 1_800,
+      autoPause: false,
+      exposure: 'restricted',
+    })
+    assert.equal(hostedVm.timeoutSeconds, 1_798)
+    await app.sandboxes.killSandbox(internalUser, hostedVm.sandboxId)
+
+    // 9d. Extending a sandbox whose hard wall-clock deadline has elapsed throws 409 conflict with reason='hard_max_lifetime_exceeded'.
+    hardMax = 3_600
+    const expiringVm = await app.sandboxes.createSandbox(internalUser, { timeoutSeconds: 600, exposure: 'restricted' })
+    const internalRecord = (app.sandboxes as unknown as { sandboxes: Map<string, { createdAt: string }> }).sandboxes.get(expiringVm.sandboxId)!
+    internalRecord.createdAt = new Date(Date.now() - 4_000_000).toISOString()
+    await assert.rejects(
+      () => app.sandboxes.setSandboxTimeout(internalUser, expiringVm.sandboxId, 600),
+      (err: unknown) =>
+        err instanceof AppError &&
+        err.statusCode === 409 &&
+        err.code === 'conflict' &&
+        (err.details as { reason?: string } | undefined)?.reason === 'hard_max_lifetime_exceeded',
+    )
+    await app.sandboxes.killSandbox(internalUser, expiringVm.sandboxId)
 
     // 10. Upgrading policy to unlimited (hardMax = null) unlocks -1 on /limits and creates.
     hardMax = null
