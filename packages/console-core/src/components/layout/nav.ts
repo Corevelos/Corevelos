@@ -32,8 +32,8 @@ export interface NavEntry {
 
 export const CORE_NAV: readonly NavEntry[] = [
   { to: '/machines', label: 'Machines', icon: Server },
-  { to: '/databases', label: 'Databases', icon: Database },
   { to: '/templates', label: 'Templates', icon: Layers },
+  { to: '/databases', label: 'Databases', icon: Database },
   { to: '/volumes', label: 'Volumes', icon: HardDrive },
   { to: '/snapshots', label: 'Snapshots', icon: Camera },
   { to: '/keys', label: 'API keys', icon: KeyRound },
@@ -51,8 +51,8 @@ export const CLOUD_EXTRA_NAV: readonly NavEntry[] = [
 
 export const NAV: readonly NavEntry[] = [
   { to: '/machines', label: 'Machines', icon: Server },
-  { to: '/databases', label: 'Databases', icon: Database },
   { to: '/templates', label: 'Templates', icon: Layers },
+  { to: '/databases', label: 'Databases', icon: Database },
   { to: '/volumes', label: 'Volumes', icon: HardDrive },
   { to: '/snapshots', label: 'Snapshots', icon: Camera },
   { to: '/keys', label: 'API keys', icon: KeyRound },
