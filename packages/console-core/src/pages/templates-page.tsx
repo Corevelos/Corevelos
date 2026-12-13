@@ -13,8 +13,8 @@ import { Popover, PopoverContent, PopoverTrigger } from '../components/ui/popove
 import { Skeleton } from '../components/ui/skeleton'
 import { DeployCatalogView, useHostedCatalog, type CatalogApp } from '../features/catalog/hosted-apps'
 import { CreateSandboxView } from '../features/sandboxes/create-sandbox-dialog'
+import { BuildImageView } from '../features/templates/build-image-view'
 import { BuildMonitor } from '../features/templates/build-monitor'
-import { BuildTemplateDialog } from '../features/templates/build-template-dialog'
 import { TemplateCategoryBar } from '../features/templates/template-category-bar'
 import { TemplateGrid } from '../features/templates/template-grid'
 import { useActiveProject } from '../features/workspace/workspace-state'
@@ -97,10 +97,9 @@ function PagedTemplateGrid({
 export type TemplatesPageSearch = ReturnType<typeof TemplatesSearchSchema.parse>
 
 export function TemplatesPage({ search: routeSearch }: { search: TemplatesPageSearch }) {
-  const { type, kind, source, template, build, app: selectedAppId, vm: selectedVmId } = routeSearch
+  const { type, kind, source, create, template, build, app: selectedAppId, vm: selectedVmId } = routeSearch
   const navigate = useConsoleNavigate()
   const [search, setSearch] = useState('')
-  const [buildOpen, setBuildOpen] = useState(false)
 
   const project = useActiveProject().activeProject
   const canDeployApps = Boolean(project && !project.archivedAt)
@@ -127,7 +126,11 @@ export function TemplatesPage({ search: routeSearch }: { search: TemplatesPageSe
   )
 
   const term = search.trim()
-  const building = (templatesQuery.data ?? []).some(item => isTemplateBuilding(item.status))
+  const activeBuilds = useMemo(
+    () => (templatesQuery.data ?? []).filter((item) => isTemplateBuilding(item.status)),
+    [templatesQuery.data],
+  )
+  const building = activeBuilds.length > 0
   const watching = template !== undefined && build !== undefined
   const latestUpdatedAt = Math.max(templatesQuery.dataUpdatedAt, catalogQuery.dataUpdatedAt)
   const lastUpdated = latestUpdatedAt > 0 ? new Date(latestUpdatedAt) : undefined
@@ -206,6 +209,41 @@ export function TemplatesPage({ search: routeSearch }: { search: TemplatesPageSe
   }
   const clearSelectedVm = () => {
     void navigate({ search: (prev) => ({ ...prev, vm: undefined }) })
+  }
+  const openBuildImage = () => {
+    void navigate({ search: (prev) => ({ ...prev, create: 'image' }) })
+  }
+  const closeBuildImage = () => {
+    void navigate({ search: (prev) => ({ ...prev, create: undefined }) })
+  }
+
+  if (create === 'image') {
+    return (
+      <BuildImageView
+        onClose={closeBuildImage}
+        onStarted={(job) =>
+          void navigate({
+            search: (prev) => ({
+              ...prev,
+              create: undefined,
+              template: job.templateId,
+              build: job.buildId,
+            }),
+          })
+        }
+        onCreateVm={(templateId) =>
+          void navigate({
+            search: (prev) => ({
+              ...prev,
+              create: undefined,
+              template: undefined,
+              build: undefined,
+              vm: templateId,
+            }),
+          })
+        }
+      />
+    )
   }
 
   if (selectedVmId !== undefined) {
@@ -432,7 +470,7 @@ export function TemplatesPage({ search: routeSearch }: { search: TemplatesPageSe
             Deploy hosted apps or launch machines from ready images.
           </p>
         </div>
-        <Button size="sm" onClick={() => setBuildOpen(true)}>
+        <Button size="sm" onClick={openBuildImage}>
           <Plus className="size-3.5" aria-hidden /> Build image
         </Button>
       </PageHeader>
@@ -566,7 +604,52 @@ export function TemplatesPage({ search: routeSearch }: { search: TemplatesPageSe
                 replace: true,
               })
             }
+            onCreateVm={(readyTemplateId) =>
+              void navigate({
+                search: (prev) => ({
+                  ...prev,
+                  template: undefined,
+                  build: undefined,
+                  vm: readyTemplateId,
+                }),
+              })
+            }
           />
+        ) : activeBuilds.length > 0 ? (
+          <section
+            aria-label="In-progress image builds"
+            className="flex flex-wrap items-center justify-between gap-2.5 rounded-lg border border-border-default bg-secondary-bg px-3.5 py-2.5 text-xs"
+          >
+            <div className="flex min-w-0 items-center gap-2">
+              <span
+                className="size-2 shrink-0 rounded-full bg-state-pausing motion-safe:animate-pulse-state"
+                aria-hidden="true"
+              />
+              <span className="font-medium text-text-primary">
+                {activeBuilds.length}{' '}
+                {activeBuilds.length === 1 ? 'image build in progress' : 'image builds in progress'}
+              </span>
+              <span className="truncate text-text-muted">
+                {activeBuilds.map((item) => templateName(item)).join(', ')}
+              </span>
+            </div>
+            <div className="flex shrink-0 items-center gap-1.5">
+              {activeBuilds
+                .filter((item) => Boolean(item.jobId))
+                .slice(0, 2)
+                .map((item) => (
+                  <Button
+                    key={item.templateId}
+                    type="button"
+                    variant="secondary"
+                    size="xs"
+                    onClick={() => watch(item.templateId, item.jobId!)}
+                  >
+                    Watch {templateName(item)}
+                  </Button>
+                ))}
+            </div>
+          </section>
         ) : null}
 
         {unified.includesApps && catalogQuery.isError ? (
@@ -637,7 +720,7 @@ export function TemplatesPage({ search: routeSearch }: { search: TemplatesPageSe
                   ? 'No hosted apps are currently configured in the catalog.'
                   : kind === 'snapshot'
                     ? 'Take a snapshot from a running machine and it will appear here as well as on the snapshots page.'
-                    : 'Build one from an OCI image. It needs a guest agent to be usable, so start from a Cube base image unless you have added one.'
+                    : 'Build a reusable image from a base template + setup script, a Dockerfile, or a customized build machine.'
             }
             action={
               hasNarrowedFilters ? (
@@ -653,7 +736,7 @@ export function TemplatesPage({ search: routeSearch }: { search: TemplatesPageSe
                   Show images
                 </Button>
               ) : kind === 'snapshot' ? undefined : (
-                <Button variant="secondary" size="sm" onClick={() => setBuildOpen(true)}>
+                <Button variant="secondary" size="sm" onClick={openBuildImage}>
                   Build an image
                 </Button>
               )
@@ -671,12 +754,6 @@ export function TemplatesPage({ search: routeSearch }: { search: TemplatesPageSe
           />
         )}
       </PageBody>
-
-      <BuildTemplateDialog
-        open={buildOpen}
-        onOpenChange={open => { if (!open) setBuildOpen(false) }}
-        onStarted={(job) => watch(job.templateId, job.buildId)}
-      />
     </PageShell>
   )
 }

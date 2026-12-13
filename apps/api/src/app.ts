@@ -101,7 +101,7 @@ import {
   singleWorkspaceMembershipProvider,
   snapshotRoutes,
   streamRoutes,
-  templateCaptureCli,
+  resolveTemplateCapture,
   templateRoutes,
   velosRoutes,
   volumeRoutes,
@@ -456,6 +456,14 @@ export async function createOssApp(opts: CreateOssAppOptions = {}) {
       }
   const effectiveDefaultTemplate = templateSync.defaultTemplateId
 
+  const captureTemplate = resolveTemplateCapture({
+    mode: config.CUBE_TEMPLATE_CAPTURE_MODE,
+    cubeApi,
+    cubeMasterUrl: config.CUBE_MASTER_URL,
+    cubeMasterToken: config.CUBE_MASTER_TOKEN,
+    cliPath: config.CUBE_TEMPLATE_COMMIT_CLI,
+    timeoutMs: config.CUBE_REQUEST_TIMEOUT_MS,
+  })
   const sandboxes = instrumentSandboxService(
     new CubeSandboxService({
       driver,
@@ -477,8 +485,10 @@ export async function createOssApp(opts: CreateOssAppOptions = {}) {
       e2bDomain: config.E2B_DOMAIN,
       apiKeyPepper: config.API_KEY_PEPPER,
       publicApiUrl: config.PUBLIC_API_URL,
+      nativeTemplateBuilds: config.CUBE_NATIVE_TEMPLATE_BUILDS,
+      templateMaxConcurrentBuilds: config.TEMPLATE_MAX_CONCURRENT_BUILDS,
       ...(ociGuestAgentInjector ? { ociGuestAgentInjector } : {}),
-      ...(config.CUBE_TEMPLATE_COMMIT_CLI ? { captureTemplate: templateCaptureCli(config.CUBE_TEMPLATE_COMMIT_CLI) } : {}),
+      ...(captureTemplate ? { captureTemplate } : {}),
       ...(startAdmission ? { startAdmission } : {}),
       billing: noopResourcePolicyHooks,
       audit,

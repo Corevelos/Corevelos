@@ -91,6 +91,8 @@ export const noopResourceUsageRecorder: ResourceUsageRecorder = {
 
 export interface SandboxEntitlementCheck {
   isBuilder?: boolean
+  /** True for bounded disposable template-build VMs (`corevelos.templateBuild=true`, restricted, non-pausing, <= 20 min). */
+  isTemplateBuilder?: boolean
   /** True only for internal Velos Agent conversation VMs (never customer-supplied metadata). */
   isVelos?: boolean
   isReplacement?: boolean
@@ -107,6 +109,8 @@ export interface BuildEntitlementsPolicy {
   maxAttempts: number
   maxCpuMilli: number
   maxMemoryMib: number
+  /** Max concurrent build VMs allowed for this workspace (defaults to 1 on trial). */
+  maxConcurrentBuilds?: number
   /** True on Free Trial (lifetime attempt cap); false on paid tiers (rolling 24h cap). */
   trialLifetimeCap: boolean
   enforceEntitlements: boolean
@@ -176,8 +180,10 @@ export interface ResourcePolicyHooks {
   assertCanAccrue(subjectId: string): Promise<void>
   /** Refuses persistent volume creation when policy disallows it. */
   assertCanCreateVolume?(subjectId: string): Promise<void>
-  /** Refuses persistent snapshot/template capture when policy disallows it. */
+  /** Refuses persistent snapshot creation when policy disallows it. */
   assertCanCreateSnapshot?(subjectId: string): Promise<void>
+  /** Refuses custom template capture when policy disallows it (defaults to assertCanCreateSnapshot). */
+  assertCanCreateTemplateCapture?(subjectId: string): Promise<void>
   /** Refuses managed AI calls when policy disallows it. */
   assertCanUseAi?(subjectId: string): Promise<void>
   /** Hard max VM lifetime (seconds) for the subject's effective policy, or null if unlimited. */

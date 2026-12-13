@@ -124,6 +124,7 @@ export type CoreKeysSearch = z.infer<typeof CoreKeysSearchSchema>
 export const TemplatesSearchSchema = z.object({
   type: z.enum(['all', 'apps', 'images']).optional().catch(undefined),
   catalog: z.enum(['machines', 'apps']).optional().catch(undefined),
+  create: z.literal('image').optional().catch(undefined),
   app: z.string().min(1).max(64).optional().catch(undefined),
   vm: z.string().min(1).max(128).optional().catch(undefined),
   source: z.enum(['all', 'platform', 'user', 'velos']).catch('all').default('all'),

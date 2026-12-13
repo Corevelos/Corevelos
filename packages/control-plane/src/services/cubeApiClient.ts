@@ -775,6 +775,34 @@ export class CubeApiClient {
   }
 
   /**
+   * Commit a running sandbox into a reusable template via CubeAPI's
+   * `POST /sandboxes/{sandboxID}/commit` endpoint (Corevelos-runtime v0.9.0+).
+   *
+   * Returns 202 with a job envelope; progress is polled via the normal
+   * `GET /templates/{templateID}/builds/{buildID}/status` route.
+   */
+  async commitSandbox(sandboxId: string): Promise<CubeTemplateBuildJob> {
+    const path = `/sandboxes/${encodeURIComponent(sandboxId)}/commit`
+    const raw = await this.send({
+      method: 'POST',
+      path,
+      timeoutMs: this.requestTimeoutMs,
+      expect: [202, 200, 404, 405, 501],
+    })
+    if (raw.status === 405 || raw.status === 501 || (raw.status === 404 && raw.text.trim().length === 0)) {
+      throw new AppError(
+        503,
+        'template_capture_unavailable',
+        'The compute node CubeAPI does not expose POST /sandboxes/{id}/commit yet. Upgrade Corevelos-runtime CubeAPI or configure CUBE_TEMPLATE_CAPTURE_MODE=master.',
+      )
+    }
+    if (raw.status === 404) {
+      throw new AppError(404, 'sandbox_not_found', `Sandbox ${sandboxId} was not found on the runtime node.`)
+    }
+    return this.parse<CubeTemplateBuildJob>(raw, 'POST /sandboxes/{id}/commit')
+  }
+
+  /**
    * Re-materialise an existing template from the spec it already has.
    *
    * The body is `{}` on purpose. Upstream accepts an arbitrary object and ignores

@@ -145,24 +145,34 @@ with open(job / 'worker.lock', 'w') as lock:
     context = job / 'context'
     context.mkdir(exist_ok=True)
     deadline = time.monotonic() + 1200
-    def run(args, capture=False):
+    log_buf = b''
+    def append_log(chunk):
+        nonlocal log_buf
+        if not chunk: return
+        log_buf = (log_buf + chunk)[-16384:]
+        tmp_log = job / 'log.tmp'
+        tmp_log.write_bytes(log_buf)
+        tmp_log.replace(job / 'log.txt')
+    def log_line(text):
+        append_log((text + '\n').encode('utf-8', errors='replace'))
+    def run(args, capture=False, log_output=True):
         # Bound output on disk AND in memory. Docker build output can be hostile.
         proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
         import selectors
         selector = selectors.DefaultSelector()
         selector.register(proc.stdout, selectors.EVENT_READ)
-        tail = b''
+        captured = b''
         try:
             while selector.get_map():
                 if time.monotonic() >= deadline: raise TimeoutError('Image preparation exceeded its 20-minute budget')
                 for key, _ in selector.select(0.5):
                     block = os.read(key.fd, 8192)
                     if not block: selector.unregister(key.fileobj); continue
-                    tail = (tail + block)[-16384:]
-                    (job / 'log.txt').write_bytes(tail)
+                    if capture: captured = (captured + block)[-16384:]
+                    if log_output: append_log(block)
             code = proc.wait(timeout=max(1, deadline-time.monotonic()))
             if code: raise RuntimeError('Docker command failed (exit %s). Inspect the build log.' % code)
-            return tail.decode('utf-8', errors='replace') if capture else ''
+            return captured.decode('utf-8', errors='replace') if capture else ''
         except BaseException:
             try: os.killpg(proc.pid, 15)
             except ProcessLookupError: pass
@@ -172,6 +182,7 @@ with open(job / 'worker.lock', 'w') as lock:
         finally: selector.close()
     try:
         status('building', 'VERIFYING_UPLOAD')
+        log_line('==> Verifying uploaded inputs')
         total = sum(c['bytes'] for f in spec['files'] for c in f['chunks'])
         if shutil.disk_usage(context).free < total + 64*1024**2: raise RuntimeError('Not enough sandbox disk to assemble inputs. Use a smaller image or a build sandbox with more disk.')
         for index, entry in enumerate(spec['files']):
@@ -192,19 +203,22 @@ with open(job / 'worker.lock', 'w') as lock:
                     if size != chunk['bytes'] or digest.hexdigest() != chunk['sha256']: raise RuntimeError('Uploaded chunk checksum mismatch. Upload the original inputs again with a new build ID.')
             destination.chmod(0o755 if entry['executable'] else 0o644)
         status('building', 'STARTING_DOCKER')
+        log_line('==> Starting isolated Docker daemon inside build VM')
         runtime.start()
         docker = ['docker', '--host', runtime.SOCKET]
         target = 'corevelos-local:' + spec['buildId']
         if spec['source'] == 'context':
             status('building', 'BUILDING_IMAGE')
+            log_line('==> Building image from ' + spec['dockerfile'])
             run([*docker, 'build', '--network=host', '--tag', target, '--file', str(context / spec['dockerfile']), str(context)])
         elif spec['source'] == 'archive':
             status('building', 'LOADING_IMAGE')
-            loaded = run([*docker, 'load', '--input', str(context / spec['files'][0]['path'])], capture=True)
+            log_line('==> Loading image archive ' + spec['files'][0]['path'])
+            loaded = run([*docker, 'load', '--input', str(context / spec['files'][0]['path'])], capture=True, log_output=True)
             candidates = re.findall(r'^Loaded image(?: ID)?: (.+)$', loaded, re.M)
             if spec.get('image'):
-                ids = {run([*docker, 'image', 'inspect', '--format={{.Id}}', name], capture=True).strip() for name in candidates}
-                selected = run([*docker, 'image', 'inspect', '--format={{.Id}}', spec['image']], capture=True).strip()
+                ids = {run([*docker, 'image', 'inspect', '--format={{.Id}}', name], capture=True, log_output=False).strip() for name in candidates}
+                selected = run([*docker, 'image', 'inspect', '--format={{.Id}}', spec['image']], capture=True, log_output=False).strip()
                 if selected not in ids: raise RuntimeError('Selected image was not in the uploaded archive')
                 target = selected
             elif len(candidates) == 1: target = candidates[0]
@@ -212,22 +226,28 @@ with open(job / 'worker.lock', 'w') as lock:
         else:
             status('building', 'PULLING_IMAGE')
             target = spec['image']
+            log_line('==> Pulling image ' + target)
             run([*docker, 'pull', target])
         status('building', 'VERIFYING_IMAGE')
-        details = json.loads(run([*docker, 'image', 'inspect', '--format={"Id":{{json .Id}},"Os":{{json .Os}},"Architecture":{{json .Architecture}}}', target], capture=True))
+        log_line('==> Verifying image OS and architecture')
+        details = json.loads(run([*docker, 'image', 'inspect', '--format={"Id":{{json .Id}},"Os":{{json .Os}},"Architecture":{{json .Architecture}}}', target], capture=True, log_output=False))
         expected = {'x86_64':'amd64', 'aarch64':'arm64'}.get(platform.machine(), platform.machine())
         if details['Os'] != 'linux' or details['Architecture'] != expected: raise RuntimeError('Image OS/architecture does not match this Linux/' + expected + ' sandbox')
         image_id = details['Id']
         if not re.fullmatch(r'sha256:[a-f0-9]{64}', image_id): raise RuntimeError('Docker returned an invalid image ID')
+        log_line('==> Image verified: ' + image_id + ' (linux/' + expected + ')')
         pathlib.Path('/var/lib/corevelos-image/image.json').write_text(json.dumps(dict(imageId=image_id, buildId=spec['buildId'])))
         status('building', 'CLEANING_INPUTS')
-        run([*docker, 'builder', 'prune', '--all', '--force'])
+        log_line('==> Cleaning build cache and stopping daemon cleanly')
+        run([*docker, 'builder', 'prune', '--all', '--force'], log_output=False)
         runtime.stop()
         shutil.rmtree(context)
         shutil.rmtree(input_root, ignore_errors=True)
         os.sync()
+        log_line('==> Preparation ready for template capture')
         status('ready', 'PREPARED', image=image_id)
     except Exception as error:
+        log_line('==> Error: ' + str(error))
         try: runtime.stop()
         except Exception: pass
         status('failed', 'FAILED', str(error))

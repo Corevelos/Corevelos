@@ -5,8 +5,10 @@
  * hosting, webhook, and schedule tools over in-process HTTP dispatch without
  * any external SDK, billing, or multi-tenant Cloud dependencies.
  */
+import { randomUUID } from 'node:crypto'
 import { McpServer } from '@modelcontextprotocol/server'
 import type { CallToolResult } from '@modelcontextprotocol/server'
+import { PrepareDockerTemplateBodySchema } from '@corevelos/contract'
 import { z } from 'zod'
 
 import type { McpServerFactory, McpToolDescriptor, McpToolSelection } from '../ports/mcp.js'
@@ -25,7 +27,7 @@ interface CoreToolDef {
   readonly inputSchema: Record<string, z.ZodType>
   readonly run: (
     args: Record<string, unknown>,
-    callApi: (method: string, path: string, body?: unknown) => Promise<unknown>,
+    callApi: (method: string, path: string, body?: unknown, headers?: Record<string, string>) => Promise<unknown>,
   ) => Promise<unknown>
 }
 
@@ -632,11 +634,26 @@ const CORE_TOOLS: readonly CoreToolDef[] = [
   // ── Templates ────────────────────────────────────────────────────────────
   {
     name: 'list_templates',
-    description: 'List available VM templates.',
+    description: 'List available VM templates and optionally snapshots.',
     readOnly: true,
     profiles: ['agent', 'sandbox', 'full'],
-    inputSchema: {},
-    run: (_args, callApi) => callApi('GET', '/api/v1/templates'),
+    inputSchema: {
+      kind: z.enum(['template', 'snapshot', 'all']).optional(),
+      source: z.enum(['platform', 'user', 'all']).optional(),
+      instanceType: z.string().min(1).max(64).optional(),
+      limit: z.number().int().min(1).max(100).optional(),
+      offset: z.number().int().nonnegative().optional(),
+    },
+    run: (args, callApi) => {
+      const params = new URLSearchParams()
+      if (typeof args.kind === 'string') params.set('kind', args.kind)
+      if (typeof args.source === 'string') params.set('source', args.source)
+      if (typeof args.instanceType === 'string') params.set('instanceType', args.instanceType)
+      if (typeof args.limit === 'number') params.set('limit', String(args.limit))
+      if (typeof args.offset === 'number') params.set('offset', String(args.offset))
+      const qs = params.toString()
+      return callApi('GET', `/api/v1/templates${qs ? `?${qs}` : ''}`)
+    },
   },
   {
     name: 'get_template',
@@ -649,46 +666,114 @@ const CORE_TOOLS: readonly CoreToolDef[] = [
   },
   {
     name: 'get_template_build_guide',
-    description: 'Read deployment template-build capabilities (OCI import and sandbox-to-template capture).',
+    description: 'Read deployment template-build capabilities (sandbox capture, OCI import, and guest-agent injection).',
     readOnly: true,
     profiles: ['agent', 'full'],
     inputSchema: {},
     run: async (_args, callApi) => ({
       capabilities: await callApi('GET', '/api/v1/templates/capabilities'),
       guide: [
-        'Check capabilities.sandboxCapture and capabilities.ociImport before allocating resources.',
-        '- Capture path (sandboxCapture=true): create a dedicated restricted build VM with metadata {"corevelos.templateBuild":"true"} and autoPause=false (never capture your agent VM), install/verify dependencies, scrub secrets/temp logs, call create_template_from_sandbox(prepared=true, idempotencyKey), poll get_template_build_status until ready, then verify a fresh boot by immutable template ID before calling set_template_alias.',
-        '- OCI import path (ociImport=true): create_template imports a pre-built, guest-agent-compatible OCI image (it does not run a Dockerfile). Verify a fresh boot before aliasing.',
+        'Check capabilities.sandboxCapture, capabilities.ociImport, and capabilities.ociGuestAgentInjection before allocating resources.',
+        '- Capture path (sandboxCapture=true): create a dedicated restricted build VM with metadata {"corevelos.templateBuild":"true"} and autoPause=false (never capture your agent VM), install/verify dependencies, scrub secrets/temp logs, run sync, call create_template_from_sandbox(prepared=true, idempotencyKey), poll get_template_build_status until ready, then verify a fresh boot by immutable template ID before calling set_template_alias.',
+        '- Docker build inside build VM (sandboxCapture=true): boot a corevelos-docker build VM with metadata {"corevelos.templateBuild":"true"}, call prepare_docker_template + poll get_docker_template_preparation until ready, then capture with create_template_from_sandbox(dockerBuildId, prepared=true, idempotencyKey).',
+        '- OCI import path (ociImport=true or ociGuestAgentInjection=true): create_template imports a pre-built OCI image (pass injectGuestAgent=true when ociGuestAgentInjection=true to inject envd into standard Docker images). Verify a fresh boot before aliasing.',
         '- Reclaim temporary build/verifier VMs on both success and failure.',
       ].join('\n'),
     }),
   },
   {
     name: 'create_template',
-    description: 'Create a reusable template from a container image.',
+    description: 'Create a reusable template from a container image (supports optional injectGuestAgent when enabled).',
     readOnly: false,
     profiles: ['agent', 'full'],
     inputSchema: {
       image: z.string().min(1),
       name: z.string().min(1).optional(),
+      injectGuestAgent: z.boolean().optional(),
       cpu: z.number().int().positive().optional(),
       memory: z.number().int().positive().optional(),
+      maxCpu: z.number().int().positive().optional(),
+      maxMemory: z.number().int().positive().optional(),
+      writableLayerSize: z.string().min(1).optional(),
+      exposedPorts: z.array(z.number().int().min(1).max(65535)).optional(),
+      probePort: z.number().int().min(1).max(65535).optional(),
+      probePath: z.string().min(1).optional(),
+      allowInternetAccess: z.boolean().optional(),
+      env: z.record(z.string(), z.string()).optional(),
+      command: z.array(z.string()).optional(),
+      args: z.array(z.string()).optional(),
       projectId: z.string().min(1).optional(),
     },
     run: (args, callApi) => callApi('POST', '/api/v1/templates', args),
   },
   {
+    name: 'prepare_docker_template',
+    description: 'Prepare a Docker image (registry pull, uploaded Dockerfile context, or docker save archive) inside an owned disposable Docker build VM.',
+    readOnly: false,
+    profiles: ['agent', 'full'],
+    inputSchema: {
+      sandboxId: z.string().min(1),
+      buildId: z.uuid(),
+      spec: PrepareDockerTemplateBodySchema,
+    },
+    run: (args, callApi) =>
+      callApi(
+        'POST',
+        `/api/v1/templates/docker/${encodeURIComponent(String(args.sandboxId))}/${encodeURIComponent(String(args.buildId))}`,
+        args.spec,
+      ),
+  },
+  {
+    name: 'get_docker_template_preparation',
+    description: 'Read durable Docker image preparation state and bounded build logs inside a build VM.',
+    readOnly: true,
+    profiles: ['agent', 'full'],
+    inputSchema: {
+      sandboxId: z.string().min(1),
+      buildId: z.uuid(),
+    },
+    run: (args, callApi) =>
+      callApi(
+        'GET',
+        `/api/v1/templates/docker/${encodeURIComponent(String(args.sandboxId))}/${encodeURIComponent(String(args.buildId))}`,
+      ),
+  },
+  {
     name: 'create_template_from_sandbox',
-    description: 'Capture a prepared build sandbox into a reusable template.',
+    description: 'Capture a prepared build sandbox into a reusable private template (disk and memory).',
     readOnly: false,
     profiles: ['agent', 'full'],
     inputSchema: {
       sandboxId: z.string().min(1),
       name: z.string().min(1).optional(),
-      prepared: z.boolean(),
-      idempotencyKey: z.string().min(1).optional(),
+      dockerBuildId: z.uuid().optional(),
+      prepared: z.literal(true),
+      idempotencyKey: z.string().min(8).max(255).optional(),
     },
-    run: (args, callApi) => callApi('POST', '/api/v1/templates/from-sandbox', args),
+    run: (args, callApi) => {
+      const idempotencyKey =
+        typeof args.idempotencyKey === 'string' && args.idempotencyKey.trim().length >= 8
+          ? args.idempotencyKey.trim()
+          : randomUUID()
+      const body: Record<string, unknown> = {
+        sandboxId: args.sandboxId,
+        prepared: args.prepared,
+      }
+      if (typeof args.name === 'string') body.name = args.name
+      if (typeof args.dockerBuildId === 'string') body.dockerBuildId = args.dockerBuildId
+      return callApi('POST', '/api/v1/templates/from-sandbox', body, {
+        'Idempotency-Key': idempotencyKey,
+      })
+    },
+  },
+  {
+    name: 'rebuild_template',
+    description: 'Rebuild an owned materialized OCI template from its stored spec.',
+    readOnly: false,
+    profiles: ['agent', 'full'],
+    inputSchema: { templateId: z.string().min(1) },
+    run: (args, callApi) =>
+      callApi('POST', `/api/v1/templates/${encodeURIComponent(String(args.templateId))}/rebuild`, {}),
   },
   {
     name: 'get_template_build_status',
@@ -935,10 +1020,17 @@ export function createCoreMcpServerFactory(): McpServerFactory {
       const base = options.clientOptions.apiBaseUrl.replace(/\/$/, '')
       const fetchImpl = options.clientOptions.fetch
 
-      const callApi = async (method: string, path: string, body?: unknown): Promise<unknown> => {
+      const callApi = async (
+        method: string,
+        path: string,
+        body?: unknown,
+        extraHeaders?: Record<string, string>,
+      ): Promise<unknown> => {
+        const headers: Record<string, string> = { ...(extraHeaders ?? {}) }
+        if (body !== undefined) headers['content-type'] = 'application/json'
         const res = await fetchImpl(`${base}${path}`, {
           method,
-          headers: body !== undefined ? { 'content-type': 'application/json' } : undefined,
+          headers: Object.keys(headers).length > 0 ? headers : undefined,
           body: body !== undefined ? JSON.stringify(body) : undefined,
           signal: options.signal,
         })

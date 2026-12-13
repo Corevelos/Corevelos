@@ -21,6 +21,7 @@ import {
   type SandboxStartClass,
 } from './sandboxStartAdmission.js'
 import type { TemplateCapture } from './templateCapture.js'
+import { TemplateBuildQueue } from './templateBuildQueue.js'
 import type { OciGuestAgentInjector } from './ociGuestAgentInjector.js'
 import { prepareDockerTemplate, getDockerTemplatePreparation } from './dockerTemplate.js'
 import type { TenantPolicyHooks, TenantLiveCounts } from '../ports/policy.js'
@@ -345,6 +346,8 @@ interface SandboxRecord {
   createdAt: string
   /** Temporary GitHub source-build VM — excluded from regular active-machine count. */
   isBuilder?: boolean
+  /** Temporary customer template-build VM (`corevelos.templateBuild=true`) — serialized by TemplateBuildQueue. */
+  isTemplateBuilder?: boolean
   /** Internal Velos Agent runtime VM — counted in the dedicated Velos Agent slot. */
   isVelos?: boolean
   /** Absent until a policy is applied through this process. See `getNetwork`. */
@@ -464,9 +467,17 @@ const ORPHAN_SWEEP_BATCH = 25
 
 /** Ceiling on each upstream or guest call a sweep makes. */
 const PROBE_TIMEOUT_MS = 15_000
+/** Max lifetime (seconds) for bounded temporary template-build VMs (matches hosted source builds: 20 min). */
+const TEMPLATE_BUILD_MAX_SECONDS = 20 * 60
+/** Build disk headroom (MiB) passed to StartAdmission for template-build VMs (matches hosted source builds: 10 GiB). */
+const TEMPLATE_BUILD_STORAGE_MIB = 10 * 1024
 
 export interface CubeSandboxServiceOptions {
   captureTemplate?: TemplateCapture
+  /** Max concurrent disposable template-build VMs across the node (default 1, matching hosted source builds). */
+  templateMaxConcurrentBuilds?: number
+  /** Max time (ms) a template-build VM create waits in the build queue before returning 429 (default 15_000). */
+  templateBuildQueueWaitMs?: number
   /** Automatic guest-agent (envd) injector for standard public Docker/OCI images (e.g. SWE-bench). */
   ociGuestAgentInjector?: OciGuestAgentInjector
   /** Optional lightweight per-tenant (`metadata.tenant_id`) quota & attribution policy. */
@@ -637,6 +648,8 @@ export class CubeSandboxService {
   private readonly nativeTemplateBuilds: boolean
   private readonly miningPoolBlockEnabled: boolean
   private readonly captureTemplate?: TemplateCapture
+  private readonly templateMaxConcurrentBuilds: number
+  private readonly templateBuildQueue: TemplateBuildQueue
   private readonly ociGuestAgentInjector?: OciGuestAgentInjector
   private readonly tenantQuotas?: TenantPolicyHooks
   private readonly defaultPausedTtlSeconds: number
@@ -726,6 +739,13 @@ export class CubeSandboxService {
     this.templateStore = options.templateStore ?? new MemoryTemplateStore()
     this.nativeTemplateBuilds = options.nativeTemplateBuilds ?? false
     this.captureTemplate = options.captureTemplate
+    this.templateMaxConcurrentBuilds = Math.max(1, Math.floor(options.templateMaxConcurrentBuilds ?? 1))
+    this.templateBuildQueue = new TemplateBuildQueue({
+      maxConcurrentGlobal: this.templateMaxConcurrentBuilds,
+      waitMs: options.templateBuildQueueWaitMs ?? 15_000,
+      countActive: (subject) => this.activeTemplateBuildCount(subject),
+      reconcile: () => this.reconcileActiveTemplateBuilds(),
+    })
     this.ociGuestAgentInjector = options.ociGuestAgentInjector
     this.billing = options.billing ?? noopResourcePolicyHooks
     this.tenantQuotas = options.tenantQuotas ?? this.billing.tenantPolicy
@@ -1042,15 +1062,46 @@ export class CubeSandboxService {
     }
   }
 
-  /** Live active (non-paused, non-builder, non-Velos) sandboxes attributed to a billing subject, in-flight included. */
+  /** Live active (non-paused, non-builder, non-template-builder, non-Velos) sandboxes attributed to a billing subject, in-flight included. */
   private subjectUsage(subject: string, _callerSub?: string): number {
     let open = 0
     for (const record of this.sandboxes.values()) {
-      if (!record.isBuilder && !record.isVelos && record.state !== 'paused' && (record.organizationId ?? record.ownerSub) === subject) {
+      if (!record.isBuilder && !record.isTemplateBuilder && !record.isVelos && record.state !== 'paused' && (record.organizationId ?? record.ownerSub) === subject) {
         open += 1
       }
     }
     return open + (this.subjectPending.get(subject) ?? 0)
+  }
+
+  /** Live running disposable template-build VMs tracked globally or for a billing subject. */
+  private activeTemplateBuildCount(subject?: string): number {
+    let active = 0
+    for (const record of this.sandboxes.values()) {
+      if (record.isTemplateBuilder && record.state !== 'paused') {
+        if (subject === undefined || (record.organizationId ?? record.ownerSub) === subject) {
+          active += 1
+        }
+      }
+    }
+    return active
+  }
+
+  /** Reconciles tracked template-build VMs against live upstream state so vanished VMs never stall the build queue. */
+  private async reconcileActiveTemplateBuilds(): Promise<void> {
+    const live = await this.driver.list().catch(() => null)
+    if (live === null) return
+    const liveById = new Map(live.map((s) => [s.sandboxId, s] as const))
+    for (const [id, record] of this.sandboxes) {
+      if (!record.isTemplateBuilder) continue
+      const found = liveById.get(id)
+      if (!found) {
+        this.sandboxes.delete(id)
+        this.lastUpstreamIdleRefreshAt.delete(id)
+        this.cpuAbuse.forget(id)
+      } else {
+        record.state = found.state
+      }
+    }
   }
 
   /** Live active internal Velos Agent sandboxes attributed to a billing subject, in-flight included. */
@@ -1086,6 +1137,7 @@ export class CubeSandboxService {
     user: AuthenticatedUser,
     options: {
       isBuilder?: boolean
+      isTemplateBuilder?: boolean
       isVelos?: boolean
       isReplacement?: boolean
       requestedCpuMilli?: number
@@ -1169,7 +1221,7 @@ export class CubeSandboxService {
     const {
       ownerSub, organizationId, projectId, template, createdAt,
       timeoutSeconds, idleTimeoutSeconds, pausedTtlSeconds, pausedAt,
-      autoPause, autoResume, isBuilder, isVelos, metadata, network,
+      autoPause, autoResume, isBuilder, isTemplateBuilder, isVelos, metadata, network,
     } = record
     return {
       ownerSub, organizationId, projectId, template, createdAt,
@@ -1181,6 +1233,7 @@ export class CubeSandboxService {
       ...(autoPause === undefined ? {} : { autoPause }),
       ...(autoResume === undefined ? {} : { autoResume }),
       ...(isBuilder === true ? { isBuilder: true } : {}),
+      ...(isTemplateBuilder === true ? { isTemplateBuilder: true } : {}),
       ...(isVelos === true ? { isVelos: true } : {}),
       ...(metadata === undefined ? {} : { metadata }),
     }
@@ -1205,6 +1258,12 @@ export class CubeSandboxService {
       (configuration.projectId ?? undefined) !== info.metadata[PROJECT_METADATA_KEY]) return undefined
     const recoveredMeta = configuration.metadata ?? extractUserMetadata(info.metadata)
     const recoveredBuilder = configuration.isBuilder === true || info.metadata[BUILDER_METADATA_KEY] === 'true'
+    const recoveredTemplateBuilder =
+      configuration.isTemplateBuilder === true ||
+      (!recoveredBuilder &&
+        info.metadata['corevelos.templateBuild'] === 'true' &&
+        stored.exposure === 'restricted' &&
+        (configuration.autoPause === false || info.autoPause === false))
     const recoveredVelos = configuration.isVelos === true || (typeof info.metadata['velos.conversation'] === 'string' && info.metadata['velos.conversation'].length > 0)
     const record: SandboxRecord = {
       ...configuration,
@@ -1212,6 +1271,7 @@ export class CubeSandboxService {
       exposure: stored.exposure,
       state: info.state,
       ...(recoveredBuilder ? { isBuilder: true } : {}),
+      ...(recoveredTemplateBuilder ? { isTemplateBuilder: true } : {}),
       ...(recoveredVelos ? { isVelos: true } : {}),
       ...(recoveredMeta === undefined ? {} : { metadata: recoveredMeta }),
       // A restart must never void previously delivered customer usage.
@@ -1475,7 +1535,7 @@ export class CubeSandboxService {
   }
 
   private async bootSandbox(tier: SandboxStartClass, options: Parameters<SandboxDriver['create']>[0], memoryMib?: number,
-    hosted?: HostedSandboxStart): Promise<DriverSandboxInfo> {
+    hosted?: HostedSandboxStart, storageMibOverride?: number): Promise<DriverSandboxInfo> {
     const boot = async () => {
       if (!hosted) return this.driver.create(options)
       await hosted.beforeBoot?.()
@@ -1488,7 +1548,7 @@ export class CubeSandboxService {
       const template = await this.getCachedTemplateDetail(options.template)
       memoryMib = templateMemoryMib(template?.createRequest)
     }
-    return this.startAdmission.start(tier, boot, { memoryMib, storageMib: hosted?.storageMib })
+    return this.startAdmission.start(tier, boot, { memoryMib, storageMib: hosted?.storageMib ?? storageMibOverride })
   }
 
   private async wakeSandbox(
@@ -1635,150 +1695,194 @@ export class CubeSandboxService {
       requestedMemoryMib = body.memory ?? templateMemoryMib(tplDetail?.createRequest)
     }
     const timeoutSeconds = body.timeoutSeconds ?? this.defaultSandboxTimeoutSeconds
+    const isTemplateBuilder =
+      !isBuilder &&
+      !isVelos &&
+      body.metadata?.['corevelos.templateBuild'] === 'true' &&
+      exposure === 'restricted' &&
+      autoPause === false &&
+      body.autoResume !== true &&
+      (body.volumeMounts?.length ?? 0) === 0 &&
+      timeoutSeconds > 0 &&
+      timeoutSeconds <= TEMPLATE_BUILD_MAX_SECONDS
 
     // Mounts are resolved before claiming a quota slot so a mistyped volume name
     // fails fast without touching slot counters.
     const mounts = await this.resolveVolumeMounts(user, body.volumeMounts)
 
-    // Short critical section: ONLY check quotas/entitlements and atomically claim
-    // in-flight slots under `withAdmission`, then release immediately so the
-    // upstream MicroVM boot runs in true parallel across 50-250+ burst creates.
-    await this.withAdmission(user.sub, projectId, async () => {
-      if (this.usage(user.sub) >= this.maxSandboxesPerUser) {
-        throw quotaExceeded(
-          `You already hold ${this.maxSandboxesPerUser} sandboxes. Kill one before creating another.`,
-          { limit: this.maxSandboxesPerUser },
-          5,
-        )
-      }
+    // For bounded disposable template-build VMs, fail fast on funding/sizing/attempt
+    // entitlements BEFORE entering the concurrency queue, then acquire a slot in
+    // `TemplateBuildQueue` (matching hosted source builds' serialized build queue).
+    const effectiveStartClass: SandboxStartClass = startClass === 'paid'
+      ? 'paid'
+      : (await this.billing.startClassFor?.(subject)) ?? 'free'
+    let releaseTemplateBuildSlot: (() => void) | undefined
+    if (isTemplateBuilder) {
       await this.assertCreateEntitlements(subject, user, {
-        isBuilder,
-        isVelos,
-        isReplacement,
+        isTemplateBuilder: true,
         ...(requestedCpuMilli !== undefined ? { requestedCpuMilli } : {}),
         ...(requestedMemoryMib !== undefined ? { requestedMemoryMib } : {}),
         ...(requestedRootfsSizeMib !== undefined ? { requestedRootfsSizeMib } : {}),
       })
-      await this.assertProjectCapacity(subject, projectId, 'creating')
-      if (tenantId !== null && projectId !== null && this.tenantQuotas) {
-        await this.tenantQuotas.assertTenantCanStart(
-          subject,
-          projectId,
-          tenantId,
-          this.tenantRunningCount(subject, projectId, tenantId),
-          async () => {
-            await this.pauseTenantSandboxes(subject, projectId, tenantId)
-          },
-        )
-      }
-      this.pendingCreates.set(user.sub, (this.pendingCreates.get(user.sub) ?? 0) + 1)
-      if (isVelos) this.subjectVelosPending.set(subject, (this.subjectVelosPending.get(subject) ?? 0) + 1)
-      else if (!isBuilder) this.subjectPending.set(subject, (this.subjectPending.get(subject) ?? 0) + 1)
-      if (projectId !== null) this.projectPending.set(projectId, (this.projectPending.get(projectId) ?? 0) + 1)
-      if (claimedTenantKey !== null) this.tenantPending.set(claimedTenantKey, (this.tenantPending.get(claimedTenantKey) ?? 0) + 1)
-    }, subject)
+      const buildPolicy = await this.billing.getBuildEntitlements?.(subject).catch(() => null)
+      const maxPerWorkspace = buildPolicy?.maxConcurrentBuilds ?? this.templateMaxConcurrentBuilds
+      releaseTemplateBuildSlot = await this.templateBuildQueue.acquire({
+        subject,
+        startClass: effectiveStartClass,
+        maxPerWorkspace,
+      })
+    }
 
-    const hosted = hostedReleaseActor in user && hostedSandboxStart in user ? user[hostedSandboxStart] as HostedSandboxStart : undefined
-    const enforcePolicyLifecycle = !isBuilder && !(hostedReleaseActor in user)
-    const [hardMaxLifetime, policyIdleTimeout, policyPausedTtl] = await Promise.all([
-      this.billing.hardMaxLifetimeSecondsFor?.(subject),
-      enforcePolicyLifecycle && autoPause ? this.billing.defaultIdleTimeoutSecondsFor?.(subject) : undefined,
-      enforcePolicyLifecycle ? this.billing.defaultPausedTtlSecondsFor?.(subject) : undefined,
-    ])
-    const effectiveStartClass: SandboxStartClass = startClass === 'paid'
-      ? 'paid'
-      : (await this.billing.startClassFor?.(subject)) ?? 'free'
     let info: DriverSandboxInfo
-    let createdSandboxId: string | undefined
+    let record: SandboxRecord
+    let userMetadata: Record<string, string> | undefined
     try {
-      info = await this.bootSandbox(effectiveStartClass, {
-        template,
-        ...(body.cpu === undefined ? {} : { cpu: body.cpu }),
-        ...(body.memory === undefined ? {} : { memory: body.memory }),
-        ...(body.rootfsSize === undefined ? {} : { rootfsSize: body.rootfsSize }),
-        timeoutMs: timeoutSeconds * 1000,
-        // Stamp the owner and the billed subject upstream too, so an operator
-        // reading CubeAPI directly can attribute a MicroVM without this process's
-        // registry - and so a reconciler sweep after a restart can bill it. The
-        // project stamp is what lets that sweep re-attribute to the right project.
-        metadata: {
-          ...(body.metadata ?? {}),
-          ...this.billing.attributionMetadata(user, projectId ?? undefined),
-          ...(isBuilder ? { [BUILDER_METADATA_KEY]: 'true' } : {}),
-          ...(hardMaxLifetime !== null && hardMaxLifetime !== undefined
-            ? { [HARD_MAX_LIFETIME_METADATA_KEY]: String(hardMaxLifetime) }
-            : {}),
-        },
-        ...(body.envs === undefined ? {} : { envs: body.envs }),
-        ...(mounts.length === 0 ? {} : { volumeMounts: mounts }),
-        autoPause,
-        ...(body.backend === undefined ? {} : { backend: body.backend }),
-        ...(body.restartPolicy === undefined ? {} : { restartPolicy: body.restartPolicy }),
-        ...(body.restartBackoff === undefined ? {} : { restartBackoff: body.restartBackoff }),
-        ...(body.livenessProbe === undefined ? {} : { livenessProbe: body.livenessProbe }),
-        ...(body.autoPauseMemory === undefined ? {} : { autoPauseMemory: body.autoPauseMemory }),
-        ...(body.autoResume === undefined ? {} : { autoResume: body.autoResume }),
-        exposure,
-        ...(body.network === undefined || isEmptyPolicy(body.network) ? {} : { network: body.network }),
-      }, requestedMemoryMib, hosted)
-      createdSandboxId = info.sandboxId
-      if (piAgentTemplate) await this.ensurePiAgentTerminalReady(info.sandboxId)
-    } catch (error) {
-      if (createdSandboxId) {
-        try {
-          await this.driver.kill(createdSandboxId)
-          await hosted?.discarded?.(createdSandboxId)
-        } catch (cleanupError) {
-          this.log.error({ sandboxId: createdSandboxId, err: cleanupError }, 'failed to reclaim Pi Agent sandbox whose terminal did not become ready')
-        } finally {
-          this.driver.forget(createdSandboxId)
+      // Short critical section: ONLY check quotas/entitlements and atomically claim
+      // in-flight slots under `withAdmission`, then release immediately so the
+      // upstream MicroVM boot runs in true parallel across 50-250+ burst creates.
+      await this.withAdmission(user.sub, projectId, async () => {
+        if (this.usage(user.sub) >= this.maxSandboxesPerUser) {
+          throw quotaExceeded(
+            `You already hold ${this.maxSandboxesPerUser} sandboxes. Kill one before creating another.`,
+            { limit: this.maxSandboxesPerUser },
+            5,
+          )
         }
-      }
-      throw error
-    } finally {
-      const pending = (this.pendingCreates.get(user.sub) ?? 1) - 1
-      if (pending > 0) this.pendingCreates.set(user.sub, pending)
-      else this.pendingCreates.delete(user.sub)
-      if (isVelos) this.releaseSubjectVelosPending(subject)
-      else if (!isBuilder) this.releaseSubjectPending(subject)
-      this.releaseProjectPending(projectId)
-      this.releaseTenantPending(claimedTenantKey)
-    }
+        if (!isTemplateBuilder) {
+          await this.assertCreateEntitlements(subject, user, {
+            isBuilder,
+            isVelos,
+            isReplacement,
+            ...(requestedCpuMilli !== undefined ? { requestedCpuMilli } : {}),
+            ...(requestedMemoryMib !== undefined ? { requestedMemoryMib } : {}),
+            ...(requestedRootfsSizeMib !== undefined ? { requestedRootfsSizeMib } : {}),
+          })
+        }
+        await this.assertProjectCapacity(subject, projectId, 'creating')
+        if (tenantId !== null && projectId !== null && this.tenantQuotas) {
+          await this.tenantQuotas.assertTenantCanStart(
+            subject,
+            projectId,
+            tenantId,
+            this.tenantRunningCount(subject, projectId, tenantId),
+            async () => {
+              await this.pauseTenantSandboxes(subject, projectId, tenantId)
+            },
+          )
+        }
+        this.pendingCreates.set(user.sub, (this.pendingCreates.get(user.sub) ?? 0) + 1)
+        if (isVelos) this.subjectVelosPending.set(subject, (this.subjectVelosPending.get(subject) ?? 0) + 1)
+        else if (!isBuilder && !isTemplateBuilder) this.subjectPending.set(subject, (this.subjectPending.get(subject) ?? 0) + 1)
+        if (projectId !== null) this.projectPending.set(projectId, (this.projectPending.get(projectId) ?? 0) + 1)
+        if (claimedTenantKey !== null) this.tenantPending.set(claimedTenantKey, (this.tenantPending.get(claimedTenantKey) ?? 0) + 1)
+      }, subject)
 
-    const userMetadata = extractUserMetadata(body.metadata)
-    const effectiveIdleTimeoutSeconds =
-      policyIdleTimeout !== undefined && policyIdleTimeout > 0
-        ? body.idleTimeoutSeconds !== undefined
-          ? Math.min(body.idleTimeoutSeconds, policyIdleTimeout)
-          : policyIdleTimeout
-        : body.idleTimeoutSeconds
-    const effectivePausedTtlSeconds =
-      policyPausedTtl !== undefined && policyPausedTtl > 0
-        ? body.pausedTtlSeconds !== undefined && body.pausedTtlSeconds > 0
-          ? Math.min(body.pausedTtlSeconds, policyPausedTtl)
-          : policyPausedTtl
-        : (body.pausedTtlSeconds ?? this.defaultPausedTtlSeconds)
-    const record: SandboxRecord = {
-      sandboxId: info.sandboxId,
-      ownerSub: user.sub,
-      organizationId: user.organizationId ?? null,
-      projectId,
-      template: info.templateId || template,
-      createdAt: info.startedAt,
-      timeoutSeconds,
-      exposure,
-      autoPause,
-      state: info.state ?? 'running',
-      lastActivityAt: info.startedAt,
-      ...(effectiveIdleTimeoutSeconds === undefined ? {} : { idleTimeoutSeconds: effectiveIdleTimeoutSeconds }),
-      pausedTtlSeconds: effectivePausedTtlSeconds,
-      ...(userMetadata === undefined ? {} : { metadata: userMetadata }),
-      ...(isBuilder ? { isBuilder: true } : {}),
-      ...(isVelos ? { isVelos: true } : {}),
-      ...(body.network === undefined || isEmptyPolicy(body.network) ? {} : { network: { policy: toPolicyView(body.network), appliedAt: new Date().toISOString() } }),
-      ...(body.autoResume === undefined ? {} : { autoResume: body.autoResume }),
+      const hosted = hostedReleaseActor in user && hostedSandboxStart in user ? user[hostedSandboxStart] as HostedSandboxStart : undefined
+      const enforcePolicyLifecycle = !isBuilder && !isTemplateBuilder && !(hostedReleaseActor in user)
+      const [hardMaxLifetime, policyIdleTimeout, policyPausedTtl] = await Promise.all([
+        this.billing.hardMaxLifetimeSecondsFor?.(subject),
+        enforcePolicyLifecycle && autoPause ? this.billing.defaultIdleTimeoutSecondsFor?.(subject) : undefined,
+        enforcePolicyLifecycle ? this.billing.defaultPausedTtlSecondsFor?.(subject) : undefined,
+      ])
+      const effectiveHardMaxLifetime = isTemplateBuilder
+        ? (hardMaxLifetime !== null && hardMaxLifetime !== undefined && hardMaxLifetime > 0
+            ? Math.min(hardMaxLifetime, TEMPLATE_BUILD_MAX_SECONDS)
+            : TEMPLATE_BUILD_MAX_SECONDS)
+        : hardMaxLifetime
+      let createdSandboxId: string | undefined
+      try {
+        info = await this.bootSandbox(effectiveStartClass, {
+          template,
+          ...(body.cpu === undefined ? {} : { cpu: body.cpu }),
+          ...(body.memory === undefined ? {} : { memory: body.memory }),
+          ...(body.rootfsSize === undefined ? {} : { rootfsSize: body.rootfsSize }),
+          timeoutMs: timeoutSeconds * 1000,
+          // Stamp the owner and the billed subject upstream too, so an operator
+          // reading CubeAPI directly can attribute a MicroVM without this process's
+          // registry - and so a reconciler sweep after a restart can bill it. The
+          // project stamp is what lets that sweep re-attribute to the right project.
+          metadata: {
+            ...(body.metadata ?? {}),
+            ...this.billing.attributionMetadata(user, projectId ?? undefined),
+            ...(isBuilder ? { [BUILDER_METADATA_KEY]: 'true' } : {}),
+            ...(effectiveHardMaxLifetime !== null && effectiveHardMaxLifetime !== undefined
+              ? { [HARD_MAX_LIFETIME_METADATA_KEY]: String(effectiveHardMaxLifetime) }
+              : {}),
+          },
+          ...(body.envs === undefined ? {} : { envs: body.envs }),
+          ...(mounts.length === 0 ? {} : { volumeMounts: mounts }),
+          autoPause,
+          ...(body.backend === undefined ? {} : { backend: body.backend }),
+          ...(body.restartPolicy === undefined ? {} : { restartPolicy: body.restartPolicy }),
+          ...(body.restartBackoff === undefined ? {} : { restartBackoff: body.restartBackoff }),
+          ...(body.livenessProbe === undefined ? {} : { livenessProbe: body.livenessProbe }),
+          ...(body.autoPauseMemory === undefined ? {} : { autoPauseMemory: body.autoPauseMemory }),
+          ...(body.autoResume === undefined ? {} : { autoResume: body.autoResume }),
+          exposure,
+          ...(body.network === undefined || isEmptyPolicy(body.network) ? {} : { network: body.network }),
+        }, requestedMemoryMib, hosted, isTemplateBuilder ? TEMPLATE_BUILD_STORAGE_MIB : undefined)
+        createdSandboxId = info.sandboxId
+        if (piAgentTemplate) await this.ensurePiAgentTerminalReady(info.sandboxId)
+      } catch (error) {
+        if (createdSandboxId) {
+          try {
+            await this.driver.kill(createdSandboxId)
+            await hosted?.discarded?.(createdSandboxId)
+          } catch (cleanupError) {
+            this.log.error({ sandboxId: createdSandboxId, err: cleanupError }, 'failed to reclaim Pi Agent sandbox whose terminal did not become ready')
+          } finally {
+            this.driver.forget(createdSandboxId)
+          }
+        }
+        throw error
+      } finally {
+        const pending = (this.pendingCreates.get(user.sub) ?? 1) - 1
+        if (pending > 0) this.pendingCreates.set(user.sub, pending)
+        else this.pendingCreates.delete(user.sub)
+        if (isVelos) this.releaseSubjectVelosPending(subject)
+        else if (!isBuilder && !isTemplateBuilder) this.releaseSubjectPending(subject)
+        this.releaseProjectPending(projectId)
+        this.releaseTenantPending(claimedTenantKey)
+      }
+
+      userMetadata = extractUserMetadata(body.metadata)
+      const effectiveIdleTimeoutSeconds =
+        policyIdleTimeout !== undefined && policyIdleTimeout > 0
+          ? body.idleTimeoutSeconds !== undefined
+            ? Math.min(body.idleTimeoutSeconds, policyIdleTimeout)
+            : policyIdleTimeout
+          : body.idleTimeoutSeconds
+      const effectivePausedTtlSeconds =
+        policyPausedTtl !== undefined && policyPausedTtl > 0
+          ? body.pausedTtlSeconds !== undefined && body.pausedTtlSeconds > 0
+            ? Math.min(body.pausedTtlSeconds, policyPausedTtl)
+            : policyPausedTtl
+          : (body.pausedTtlSeconds ?? this.defaultPausedTtlSeconds)
+      record = {
+        sandboxId: info.sandboxId,
+        ownerSub: user.sub,
+        organizationId: user.organizationId ?? null,
+        projectId,
+        template: info.templateId || template,
+        createdAt: info.startedAt,
+        timeoutSeconds,
+        exposure,
+        autoPause,
+        state: info.state ?? 'running',
+        lastActivityAt: info.startedAt,
+        ...(effectiveIdleTimeoutSeconds === undefined ? {} : { idleTimeoutSeconds: effectiveIdleTimeoutSeconds }),
+        pausedTtlSeconds: effectivePausedTtlSeconds,
+        ...(userMetadata === undefined ? {} : { metadata: userMetadata }),
+        ...(isBuilder ? { isBuilder: true } : {}),
+        ...(isTemplateBuilder ? { isTemplateBuilder: true } : {}),
+        ...(isVelos ? { isVelos: true } : {}),
+        ...(body.network === undefined || isEmptyPolicy(body.network) ? {} : { network: { policy: toPolicyView(body.network), appliedAt: new Date().toISOString() } }),
+        ...(body.autoResume === undefined ? {} : { autoResume: body.autoResume }),
+      }
+      this.sandboxes.set(info.sandboxId, record)
+    } finally {
+      releaseTemplateBuildSlot?.()
     }
-    this.sandboxes.set(info.sandboxId, record)
     if (record.idleTimeoutSeconds !== undefined) {
       this.lastUpstreamIdleRefreshAt.set(info.sandboxId, Date.now())
     }
@@ -1796,6 +1900,7 @@ export class CubeSandboxService {
       attributes: {
         template: record.template,
         source: 'create',
+        ...(isTemplateBuilder ? { templateBuild: 'true' } : {}),
         ...(userMetadata === undefined ? {} : { metadata: JSON.stringify(userMetadata) }),
         ...(userMetadata?.run_id ? { run_id: userMetadata.run_id } : {}),
         ...(userMetadata?.tenant_id ? { tenant_id: userMetadata.tenant_id } : {}),
@@ -3527,6 +3632,7 @@ export class CubeSandboxService {
     this.lastUpstreamIdleRefreshAt.delete(sandboxId)
     this.cpuAbuse.forget(sandboxId)
     this.forgetExposure(sandboxId)
+    if (record.isTemplateBuilder) this.templateBuildQueue.notify()
     this.log.info({ sandboxId, ownerSub }, 'sandbox killed')
     await this.events.publish({
       type: 'sandbox.killed', subjectId,
@@ -4523,7 +4629,14 @@ export class CubeSandboxService {
       requested = remaining + body.extendBySeconds
     }
 
-    const appliedSeconds = Math.min(requested, this.maxSandboxTimeoutSeconds)
+    let appliedSeconds = Math.min(requested, this.maxSandboxTimeoutSeconds)
+    if (record.isTemplateBuilder) {
+      const createdMs = Date.parse(record.createdAt)
+      const maxRemaining = Number.isFinite(createdMs)
+        ? Math.max(1, Math.floor((createdMs + TEMPLATE_BUILD_MAX_SECONDS * 1000 - Date.now()) / 1000))
+        : TEMPLATE_BUILD_MAX_SECONDS
+      appliedSeconds = appliedSeconds === -1 ? maxRemaining : Math.min(appliedSeconds, maxRemaining)
+    }
     if (appliedSeconds === -1) await this.cubeApi.setSandboxTimeout(sandboxId, -1)
     else await this.cubeApi.refreshSandbox(sandboxId, appliedSeconds)
     record.timeoutSeconds = appliedSeconds
@@ -4575,6 +4688,17 @@ export class CubeSandboxService {
     notAfter?: number,
   ): Promise<SandboxDto> {
     const record = await this.assertOwnedSandboxBudget(user, sandboxId)
+    if (record.isTemplateBuilder) {
+      if (timeoutSeconds === -1) {
+        throw badRequest('Disposable template build VMs cannot use unlimited lifetime (maximum 20 minutes).')
+      }
+      const createdMs = Date.parse(record.createdAt)
+      const maxRemaining = Number.isFinite(createdMs)
+        ? Math.floor((createdMs + TEMPLATE_BUILD_MAX_SECONDS * 1000 - Date.now()) / 1000)
+        : TEMPLATE_BUILD_MAX_SECONDS
+      if (maxRemaining <= 0) throw conflict('The template build VM lifetime deadline (20 minutes) has expired.')
+      timeoutSeconds = Math.min(timeoutSeconds, maxRemaining)
+    }
     if (notAfter !== undefined) {
       timeoutSeconds = Math.min(timeoutSeconds, Math.floor((notAfter - Date.now()) / 1000))
       if (!Number.isSafeInteger(notAfter) || timeoutSeconds <= 0) throw conflict('The runtime deadline has expired.')
@@ -4897,8 +5021,8 @@ export class CubeSandboxService {
   async createTemplateFromSandbox(user: AuthenticatedUser, body: CreateTemplateFromSandboxBody): Promise<TemplateBuildJob> {
     const source = await this.assertOwnedSandboxBudget(user, body.sandboxId)
     const subject = source.organizationId ?? source.ownerSub
-    await (this.billing.assertCanCreateSnapshot ?? this.billing.assertCanAccrue).call(this.billing, subject)
-    if (!this.captureTemplate) throw new AppError(503, 'template_capture_unavailable', 'Sandbox template capture is disabled. The operator must configure CUBE_TEMPLATE_COMMIT_CLI. Use an available platform template until capture is enabled.')
+    await (this.billing.assertCanCreateTemplateCapture ?? this.billing.assertCanCreateSnapshot ?? this.billing.assertCanAccrue).call(this.billing, subject)
+    if (!this.captureTemplate) throw new AppError(503, 'template_capture_unavailable', 'Sandbox template capture is disabled on this deployment. Enable CUBE_TEMPLATE_CAPTURE_MODE=api (recommended), master, or cli. Published templates remain available.')
     const info = await this.driver.getInfo(body.sandboxId)
     if (info.metadata.corevelosHostedRelease) throw conflict('Managed release runtimes cannot be exported as templates.')
     if (source.template === this.internalTemplate || info.metadata['velos.conversation']) throw new AppError(409, 'template_source_invalid', 'The live Velos agent workspace cannot be captured. Create a separate clean build sandbox.')
@@ -5413,6 +5537,7 @@ export class CubeSandboxService {
    * concurrently and failures are logged, never thrown: shutdown must complete.
    */
   async shutdown(): Promise<void> {
+    this.templateBuildQueue.close()
     const tracked = this.trackedSandboxIds()
     if (!this.killOnShutdown) {
       if (tracked.length > 0) {

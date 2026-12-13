@@ -88,12 +88,12 @@ export function DockerTemplateDialog({ open, onOpenChange, onStarted, onCaptureI
         progress: (bytes, total) => setProgress(`Checking inputs: ${Math.round(bytes / Math.max(1, total) * 100)}%`),
       })
       if (new TextEncoder().encode(JSON.stringify(manifest)).byteLength > limits.bodyLimitBytes) throw new Error('The file manifest exceeds this deployment’s JSON request limit. Select fewer files.')
-      let record: Recovery = recoveryRef.current ?? { buildId: crypto.randomUUID(), createKey: crypto.randomUUID(), captureKey: crypto.randomUUID(), name: name.trim(), templateId: docker.templateId, timeoutSeconds: Math.min(1800, limits.maxSandboxTimeoutSeconds), stage: 'uploading' }
+      let record: Recovery = recoveryRef.current ?? { buildId: crypto.randomUUID(), createKey: crypto.randomUUID(), captureKey: crypto.randomUUID(), name: name.trim(), templateId: docker.templateId, timeoutSeconds: Math.min(1200, limits.maxSandboxTimeoutSeconds), stage: 'uploading' }
       if (record.manifest && JSON.stringify(record.manifest) !== JSON.stringify(manifest)) throw new Error('Reselect the original files and settings to continue this upload, or delete the build machine and start again.')
       record = { ...record, manifest }; save(record)
       if (!record.sandboxId) {
         setProgress('Creating a Docker build machine…')
-        const sandbox = await api.createSandbox({ template: record.templateId ?? docker.templateId, projectId: active.activeProjectId, timeoutSeconds: record.timeoutSeconds ?? 1800, autoPause: false, exposure: 'restricted', metadata: { 'corevelos.templateBuild': 'true' } }, signal, record.createKey)
+        const sandbox = await api.createSandbox({ template: record.templateId ?? docker.templateId, projectId: active.activeProjectId, timeoutSeconds: Math.min(record.timeoutSeconds ?? 1200, 1200), autoPause: false, exposure: 'restricted', metadata: { 'corevelos.templateBuild': 'true' } }, signal, record.createKey)
         record = { ...record, sandboxId: sandbox.sandboxId }; save(record)
       }
       const id = record.sandboxId!
@@ -149,7 +149,7 @@ export function DockerTemplateDialog({ open, onOpenChange, onStarted, onCaptureI
       if (record && !sourceId) {
         // Resolve the saved create key before forgetting an uncertain allocation.
         if (!record.templateId || !active.activeProjectId) throw new Error('Reconnect the original project to reconcile this pending build allocation.')
-        const source = await api.createSandbox({ template: record.templateId, projectId: active.activeProjectId, timeoutSeconds: record.timeoutSeconds ?? 1800, autoPause: false, exposure: 'restricted', metadata: { 'corevelos.templateBuild': 'true' } }, undefined, record.createKey)
+        const source = await api.createSandbox({ template: record.templateId, projectId: active.activeProjectId, timeoutSeconds: Math.min(record.timeoutSeconds ?? 1200, 1200), autoPause: false, exposure: 'restricted', metadata: { 'corevelos.templateBuild': 'true' } }, undefined, record.createKey)
         sourceId = source.sandboxId; save({ ...record, sandboxId: sourceId })
       }
       if (sourceId) {
@@ -165,7 +165,7 @@ export function DockerTemplateDialog({ open, onOpenChange, onStarted, onCaptureI
       <DialogHeader><DialogTitle>Build a Docker template</DialogTitle><DialogDescription>Upload a saved image or build from your files, then save a private Docker machine template.</DialogDescription></DialogHeader>
       <div className="max-h-[65vh] space-y-4 overflow-y-auto px-5 py-4">
         <p className="text-sm text-text-secondary">Your image runs inside Docker in a machine. Start it with <code>corevelos-image run</code>. Commands and files in the console use the machine environment; use Docker to work inside your image. Builds and retained templates use your workspace balance and storage.</p>
-        {capabilities.isPending ? <p>Checking build availability…</p> : !capabilities.data?.sandboxCapture ? <Alert variant="warn" title="Template capture unavailable">{capabilities.isError ? 'Could not check template availability. Reopen this dialog to retry.' : 'This deployment has not enabled template capture.'}</Alert> : !docker ? <Alert variant="warn" title="Docker template unavailable">A ready published Docker template is required.</Alert> : null}
+        {capabilities.isPending ? <p>Checking build availability…</p> : !capabilities.data?.sandboxCapture ? <Alert variant="warn" title="Template capture unavailable">{capabilities.isError ? 'Could not check template availability. Reopen this dialog to retry.' : 'This deployment has not enabled template capture (configure CUBE_TEMPLATE_CAPTURE_MODE=api or master on the API).'}</Alert> : !docker ? <Alert variant="warn" title="Docker template unavailable">A ready published Docker template is required.</Alert> : null}
         {error ? <Alert variant="warn" title="Build needs attention">{error}</Alert> : null}
         {recovery?.sandboxId ? <p className="text-sm">Build machine: <code className="select-all">{recovery.sandboxId}</code>. <ConsoleLink to="/machines/$sandboxId" params={{ sandboxId: recovery.sandboxId }} target="_blank" rel="noreferrer" className="underline">Open build machine</ConsoleLink>. Kept until you delete it; its {(recovery.timeoutSeconds ?? 1800) / 60}-minute lifetime starts at creation.</p> : null}
         {!recovery || recovery.stage === 'uploading' ? <>
@@ -179,7 +179,7 @@ export function DockerTemplateDialog({ open, onOpenChange, onStarted, onCaptureI
           <Field label="Template name">{control => <Input {...control} value={name} disabled={busy || !!recovery} maxLength={128} onChange={event => setName(event.target.value)} />}</Field>
           {files.length ? <details className="text-sm"><summary>{files.length} selected files · {(files.reduce((sum, item) => sum + item.file.size, 0) / 1024 ** 2).toFixed(1)} MiB</summary><ul className="max-h-36 overflow-y-auto">{files.map(file => <li key={file.path} className="flex items-center justify-between gap-2 break-all font-mono text-xs"><span>{file.path}</span>{source === 'context' ? <label className="flex shrink-0 items-center gap-1"><input type="checkbox" disabled={busy} checked={file.executable ?? false} onChange={event => { setFiles(previous => previous.map(item => item.path === file.path ? { ...item, executable: event.target.checked } : item)); setReviewed(false) }} />Executable</label> : null}</li>)}</ul></details> : null}
           {excluded.length ? <p className="text-xs text-text-secondary">Excluded {excluded.length} files under credential, version-control and dependency paths, including .env files. Docker also applies your .dockerignore during the build.</p> : null}
-          <p className="text-xs text-text-secondary">Up to 2 GiB and 2000 files. Available machine disk may impose a smaller limit; image extraction and Docker’s vfs storage need additional space.</p>
+          <p className="text-xs text-text-secondary">Up to 2 GiB and 2000 files. Available machine disk may impose a smaller limit; image extraction and Docker’s sparse overlay2 storage need additional space.</p>
           <label className="flex items-start gap-2 text-sm"><input type="checkbox" checked={reviewed} disabled={busy} onChange={event => setReviewed(event.target.checked)} />I reviewed the selected files and image layers and removed credentials and private data that must not be saved in a reusable template.</label>
         </> : null}
         {recovery && ['building', 'prepared'].includes(recovery.stage) ? <>

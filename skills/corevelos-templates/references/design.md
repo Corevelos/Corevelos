@@ -14,7 +14,7 @@ Read this when defining an unfamiliar template's acceptance contract, dependency
 - Pin/lock resolved versions and digests so later rebuilds reproduce identical inputs.
 
 ## 3. Build Path & Separation of Concerns
-- Choose by evidence among: (a) reusing a verified `READY` template, (b) customizing a clean build VM + `create_template_from_sandbox`, or (c) importing a prepared guest-agent-compatible OCI image via `create_template` / `corevelos template build` (only when `capabilities.ociImport` is `true`).
+- Choose by evidence among: (a) reusing a verified `READY` template, (b) customizing a clean build VM + `create_template_from_sandbox` / `corevelos template capture`, (c) building/loading a Docker image inside a `corevelos-docker` build VM via `prepare_docker_template` + `create_template_from_sandbox`, or (d) importing a prepared OCI image via `create_template` / `corevelos template build` (only when `capabilities.ociImport` is `true`, or with `injectGuestAgent: true` when `capabilities.ociGuestAgentInjection` is `true`).
 - Separate lifecycle phases cleanly:
   - **Build time (baked):** Reusable runtimes, pinned libraries, static tools, local offline assets.
   - **Startup time:** Fast, deterministic local initialization (never hide installs or large downloads in readiness probes).

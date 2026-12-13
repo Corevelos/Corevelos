@@ -265,8 +265,10 @@ export async function startInMemoryCubeDouble(
   const resumeCalls: string[] = []
   const snapshots = new Map<string, { snapshotID: string; sandboxID: string; createdAt: string }>()
   const volumes = new Map<string, { volumeID: string; name: string; driver: string; createdAt: string }>()
+  const builds = new Map<string, { templateID: string; buildID: string; status: string; progress: number; message: string }>()
   let snapSeq = 0
   let volSeq = 0
+  let tplSeq = 0
 
   const sendJson = (res: ServerResponse, status: number, body: unknown) => {
     res.writeHead(status, { 'content-type': 'application/json' })
@@ -335,6 +337,35 @@ export async function startInMemoryCubeDouble(
       })
     }
 
+    // Commit sandbox -> template (Corevelos-runtime CubeAPI v0.9.0+)
+    const commitMatch = /^\/sandboxes\/([^/]+)\/commit$/.exec(path)
+    if (method === 'POST' && commitMatch) {
+      const id = decodeURIComponent(commitMatch[1]!)
+      const entry = driver.sandboxes.get(id)
+      if (!entry) return sendJson(res, 404, { code: 404, message: 'sandbox not found' })
+      tplSeq += 1
+      const templateID = `tpl-oss-commit-${tplSeq}`
+      const jobID = `job-oss-commit-${tplSeq}`
+      const now = new Date().toISOString()
+      templates.push({
+        templateID,
+        status: 'READY',
+        public: false,
+        aliases: [],
+        createdAt: now,
+        updatedAt: now,
+        jobID,
+      })
+      builds.set(jobID, { templateID, buildID: jobID, status: 'ready', progress: 100, message: 'READY' })
+      return sendJson(res, 202, {
+        jobID,
+        templateID,
+        status: 'PENDING',
+        phase: 'SNAPSHOTTING',
+        progress: 0,
+      })
+    }
+
     // Snapshots
     const createSnapMatch = /^\/sandboxes\/([^/]+)\/snapshots$/.exec(path)
     if (method === 'POST' && createSnapMatch) {
@@ -380,10 +411,37 @@ export async function startInMemoryCubeDouble(
     }
 
     // Templates
+    const buildStatusMatch = /^\/templates\/([^/]+)\/builds\/([^/]+)\/status$/.exec(path)
+    if (method === 'GET' && buildStatusMatch) {
+      const buildID = decodeURIComponent(buildStatusMatch[2]!)
+      const job = builds.get(buildID)
+      if (!job) return sendJson(res, 404, { message: 'build not found' })
+      return sendJson(res, 200, job)
+    }
+    const buildLogsMatch = /^\/templates\/([^/]+)\/builds\/([^/]+)\/logs$/.exec(path)
+    if (method === 'GET' && buildLogsMatch) {
+      const buildID = decodeURIComponent(buildLogsMatch[2]!)
+      const job = builds.get(buildID)
+      if (!job) return sendJson(res, 404, { message: 'build not found' })
+      return sendJson(res, 200, {
+        buildID: job.buildID,
+        status: job.status,
+        progress: job.progress,
+        lines: [`[${job.status}] ${job.message}`],
+      })
+    }
     if (method === 'GET' && path === '/templates') {
       return sendJson(res, 200, templates)
     }
     const templateDetailMatch = /^\/templates\/([^/]+)$/.exec(path)
+    if (method === 'DELETE' && templateDetailMatch) {
+      const id = decodeURIComponent(templateDetailMatch[1]!)
+      const idx = templates.findIndex((t) => t.templateID === id)
+      if (idx >= 0) templates.splice(idx, 1)
+      templateDetails.delete(id)
+      res.writeHead(204)
+      return res.end()
+    }
     if (method === 'GET' && templateDetailMatch) {
       const id = decodeURIComponent(templateDetailMatch[1]!)
       const detail = templateDetails.get(id)

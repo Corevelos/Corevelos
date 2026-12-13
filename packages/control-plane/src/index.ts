@@ -92,6 +92,7 @@ export * from './services/logStream.js'
 export * from './services/guestResponseBudget.js'
 export * from './services/orphanReaper.js'
 export * from './services/templateCapture.js'
+export * from './services/templateBuildQueue.js'
 export * from './services/networkPolicy.js'
 
 // App Hosting
