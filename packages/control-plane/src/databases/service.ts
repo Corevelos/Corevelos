@@ -402,7 +402,13 @@ export class ManagedDatabaseService {
     const startClass = (await this.policy.startClassFor?.(this.subjectOf(actor))) ?? 'paid'
     const cpu = Math.max(1000, Math.ceil(options.cpuMilli / 1000) * 1000)
     const memory = Math.max(2048, Math.ceil(options.memoryMib / 128) * 128)
-    const rootfsMib = Math.max(2048, Math.ceil((options.storageMib + 1024) / 512) * 512)
+    // The official `corevelos-postgres-17` template uses a 20 GiB sparse ext4
+    // writable layer. Only forward `rootfsSize` when scaling above 20 GiB so
+    // smaller logical storage quotas never trigger Cube's scale-up-only disk guard.
+    const rootfsSize =
+      options.storageMib > 20_480
+        ? `${Math.ceil((options.storageMib + 1024) / 512) * 512}Mi`
+        : undefined
     const created = await this.sandboxes.createSandbox(
       actor,
       {
@@ -413,7 +419,7 @@ export class ManagedDatabaseService {
         exposure: 'restricted',
         cpu,
         memory,
-        rootfsSize: `${rootfsMib}Mi`,
+        ...(rootfsSize ? { rootfsSize } : {}),
         restartPolicy: 'OnFailure',
         livenessProbe: {
           httpGet: { port: 49983, path: '/health' },
