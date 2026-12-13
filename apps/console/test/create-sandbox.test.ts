@@ -516,10 +516,12 @@ test('Lifetime and effectiveSandboxEndAt never claim No expiry when hard_max_lif
     template: 'tpl-base',
     state: 'running' as const,
     startedAt,
+    endAt: new Date(Date.now() + 3_600_000).toISOString(),
     timeoutSeconds: NEVER_TIMEOUT,
     metadata: {},
   }
   assert.equal(isEffectiveUnlimited(trueUnlimited), true)
+  assert.equal(effectiveSandboxEndAt(trueUnlimited), undefined)
   const unlimitedHtml = renderToStaticMarkup(
     createElement(TooltipProvider, null, createElement(Lifetime, { sandbox: trueUnlimited })),
   )

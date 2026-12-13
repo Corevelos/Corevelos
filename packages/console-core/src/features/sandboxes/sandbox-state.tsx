@@ -67,11 +67,14 @@ export function parseHardMaxLifetimeSeconds(
 }
 
 export function effectiveSandboxEndAt(
-  sandbox: Pick<SandboxDto, 'endAt' | 'startedAt' | 'metadata'>,
+  sandbox: Pick<SandboxDto, 'timeoutSeconds' | 'endAt' | 'startedAt' | 'metadata'>,
 ): string | undefined {
   const hardMax = parseHardMaxLifetimeSeconds(sandbox.metadata)
   const startedMs = Date.parse(sandbox.startedAt)
   const hardEndMs = hardMax !== undefined && Number.isFinite(startedMs) ? startedMs + hardMax * 1000 : Number.NaN
+  if (sandbox.timeoutSeconds === NEVER_TIMEOUT) {
+    return Number.isFinite(hardEndMs) ? new Date(hardEndMs).toISOString() : undefined
+  }
   const existingEndMs = sandbox.endAt !== undefined ? Date.parse(sandbox.endAt) : Number.NaN
   if (Number.isFinite(hardEndMs) && (!Number.isFinite(existingEndMs) || existingEndMs > hardEndMs)) {
     return new Date(hardEndMs).toISOString()
@@ -82,7 +85,7 @@ export function effectiveSandboxEndAt(
 export function isEffectiveUnlimited(
   sandbox: Pick<SandboxDto, 'timeoutSeconds' | 'endAt' | 'startedAt' | 'metadata'>,
 ): boolean {
-  return sandbox.timeoutSeconds === NEVER_TIMEOUT && effectiveSandboxEndAt(sandbox) === undefined
+  return sandbox.timeoutSeconds === NEVER_TIMEOUT && parseHardMaxLifetimeSeconds(sandbox.metadata) === undefined
 }
 
 /**
@@ -95,12 +98,12 @@ export function isEffectiveUnlimited(
  * early return would change the hook order under the operator's cursor.
  */
 export function Lifetime({ sandbox, className }: { sandbox: SandboxDto; className?: string }) {
-  const endAt = effectiveSandboxEndAt(sandbox)
-  if (sandbox.timeoutSeconds === NEVER_TIMEOUT && endAt === undefined) {
+  if (isEffectiveUnlimited(sandbox)) {
     return <Tooltip content="No scheduled expiry. Usage billing and spend caps still apply.">
       <span className={cn('text-text-secondary', className)}>No expiry</span>
     </Tooltip>
   }
+  const endAt = effectiveSandboxEndAt(sandbox)
   if (endAt === undefined) {
     return <span className={cn('text-text-faint', className)}>unknown</span>
   }
