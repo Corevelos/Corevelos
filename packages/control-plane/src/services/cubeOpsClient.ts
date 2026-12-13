@@ -64,6 +64,15 @@ export interface CubeOpsNodeRecord {
   SchedulingDisabled?: boolean
   LocalTemplates?: string[]
   Versions?: { component: string; version: string; commit?: string; build_time?: string; source?: string }[]
+  HostFacts?: {
+    cpu_vendor?: string
+    cpu_model?: string
+    host_kernel_release?: string
+    cpu_count?: number
+    mem_total_mb?: number
+    cpu_overcommit_factor?: number
+    mem_overcommit_factor?: number
+  }
 }
 
 export class CubeOpsClient {
