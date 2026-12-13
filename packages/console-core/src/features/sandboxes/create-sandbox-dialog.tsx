@@ -19,6 +19,7 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react'
 
 import { PageBody, PageHeader, PageShell } from '../../components/layout/page'
 import { Alert } from '../../components/ui/alert'
+import { ErrorAlert } from '../../components/ui/error-alert'
 import { Badge } from '../../components/ui/badge'
 import { Button } from '../../components/ui/button'
 import { Field } from '../../components/ui/field'
@@ -58,6 +59,7 @@ import { ChoiceCard, FormSection, SegmentedControl, SelectionDot, SettingRow } f
 import { LaunchCodePanel } from './create-vm/launch-code-panel'
 import { SizePicker } from './create-vm/size-picker'
 import { TemplateGallery, templateCardModel } from './create-vm/template-gallery'
+import { TemplateIconTile } from '../templates/template-icons'
 
 export interface CreateSandboxInitialPreset {
   id: string
@@ -1033,12 +1035,11 @@ export function CreateSandboxView({
                 </div>
 
                 <div className="mt-3 flex items-center gap-3">
-                  <span
-                    aria-hidden
-                    className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-brand-500/14 text-base font-semibold text-tone-brand ring-1 ring-brand-500/30 ring-inset"
-                  >
-                    {templateCard?.monogram ?? '#'}
-                  </span>
+                  <TemplateIconTile
+                    id={templateCard?.iconId ?? 'image'}
+                    size="md"
+                    tone={templateCard?.tag === 'Snapshot' ? 'snapshot' : 'image'}
+                  />
                   <div className="min-w-0">
                     <p className="truncate text-sm font-medium text-text-primary" title={templateSummary}>
                       {templateSummary}
@@ -1076,14 +1077,8 @@ export function CreateSandboxView({
               })}
 
               <div className="space-y-3 border-t border-border-subtle p-4">
-                {capacityError && failure ? (
-                  <Alert variant="warn" title={failure.title}>
-                    {failure.hint}
-                  </Alert>
-                ) : failure ? (
-                  <Alert variant="danger" title={failure.title} role="alert">
-                    {failure.hint}
-                  </Alert>
+                {failure ? (
+                  <ErrorAlert failure={failure} />
                 ) : errors.projectId ? (
                   <Alert variant="danger" role="alert">{errors.projectId}</Alert>
                 ) : null}

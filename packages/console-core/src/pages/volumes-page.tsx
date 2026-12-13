@@ -4,7 +4,7 @@ import { FolderOpen, HardDrive, Layers, Plus, ShieldCheck } from 'lucide-react'
 import { useState } from 'react'
 import { z } from 'zod'
 
-import { Alert } from '../components/ui/alert'
+import { ErrorAlert } from '../components/ui/error-alert'
 import { Button } from '../components/ui/button'
 import { CopyButton } from '../components/ui/copy-button'
 import { ResourceEmptyState } from '../components/ui/empty-state'
@@ -20,7 +20,6 @@ import {
 } from '../components/ui/table'
 import { CreateVolumeDialog } from '../features/volumes/create-volume-dialog'
 import { VolumeDetailCard } from '../features/volumes/volume-detail-card'
-import { describeError } from '../lib/api/errors'
 import { useVolumes } from '../lib/api/core-hooks'
 
 /**
@@ -77,9 +76,7 @@ export function VolumesPage({ inspected }: { inspected?: string }) {
       <PageBody aria-label="Volumes content">
 
         {query.isError ? (
-          <Alert variant="danger" title={describeError(query.error).title}>
-            {describeError(query.error).hint}
-          </Alert>
+          <ErrorAlert error={query.error} />
         ) : null}
 
         {inspected === undefined ? null : (

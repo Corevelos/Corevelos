@@ -175,7 +175,7 @@ export function summarizeReleaseFailure(failure: string): ReleaseFailureSummary 
     return {
       headline: 'Free Trial runtime window ended',
       guidance:
-        'Free Trial apps automatically stop and clean up after 1 hour. Redeploy to start a fresh session, or add credits in Billing for uninterrupted uptime.',
+        'Trial apps stop after 1 hour. Redeploy to restart, or add credits in Billing for unlimited uptime.',
       raw: trimmed,
       tone: 'warn',
       showBillingCta: true,
@@ -186,7 +186,7 @@ export function summarizeReleaseFailure(failure: string): ReleaseFailureSummary 
     return {
       headline: 'Free Trial has ended',
       guidance:
-        'Your 14-day Free Trial ended and temporary trial workloads were cleaned up. Add credits in Billing to redeploy and keep apps running.',
+        'Add credits in Billing to redeploy and keep apps running.',
       raw: trimmed,
       tone: 'warn',
       showBillingCta: true,
@@ -197,7 +197,7 @@ export function summarizeReleaseFailure(failure: string): ReleaseFailureSummary 
     return {
       headline: 'Saved build image was cleaned up',
       guidance:
-        'Inactive release images are automatically removed to free registry storage. Deploy again from your source repository to rebuild and launch.',
+        'Deploy again from your repository to rebuild and launch.',
       raw: trimmed,
       tone: 'warn',
       showBillingCta: false,
@@ -212,9 +212,9 @@ export function summarizeReleaseFailure(failure: string): ReleaseFailureSummary 
     lower.includes('spend cap')
   ) {
     return {
-      headline: 'Stopped due to workspace billing status',
+      headline: 'Stopped due to billing status',
       guidance:
-        'Add credits or adjust your spend cap in Billing, then redeploy to bring this application back online.',
+        'Add credits or update your spend cap in Billing, then redeploy.',
       raw: trimmed,
       tone: 'warn',
       showBillingCta: true,

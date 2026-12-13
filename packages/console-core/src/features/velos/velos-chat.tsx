@@ -17,8 +17,10 @@ import { ArrowUp, KeyRound, Square } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { Alert } from '../../components/ui/alert'
+import { ErrorAlert } from '../../components/ui/error-alert'
 import { Button } from '../../components/ui/button'
 import { coreApi as api } from '../../lib/api/core-endpoints'
+import { describeBillingNoticeText, describeError } from '../../lib/api/errors'
 import { cn } from '../../lib/utils'
 import { useConsoleFeatures } from '../../runtime/console-context'
 import { ConsoleLink } from '../../runtime/console-link'
@@ -43,7 +45,14 @@ import { useTranscriptWindow } from './use-transcript-window'
 import { interruptVelosTurn } from './interrupt'
 
 function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : 'Something went wrong.'
+  const desc = describeError(error)
+  return desc.hint ? `${desc.title} ${desc.hint}` : desc.title
+}
+
+function renderVelosFailureAlert(message: string, fallbackTitle: string) {
+  const billingNotice = describeBillingNoticeText(message)
+  if (billingNotice) return <ErrorAlert failure={billingNotice} />
+  return <Alert variant="danger" title={fallbackTitle}>{message}</Alert>
 }
 
 const EXAMPLE_PROMPTS = [
@@ -234,8 +243,12 @@ function ChatPanel({ conversationId }: { conversationId: string }): React.ReactN
     }).catch((error) => {
       const current = useVelosStore.getState().turns[conversationId]
       if (current?.requestId !== requestId || current.stopping || current.interrupted) return
-      toast.error('Could not send', { description: errorMessage(error) })
-      useVelosStore.getState().setError(conversationId, errorMessage(error), requestId)
+      const desc = describeError(error)
+      const toastOpts = desc.hint ? { description: desc.hint } : undefined
+      if (desc.tone === 'neutral') toast(desc.title, toastOpts)
+      else if (desc.tone === 'warn') toast.warning(desc.title, toastOpts)
+      else toast.error(desc.title, toastOpts)
+      useVelosStore.getState().setError(conversationId, desc.hint ? `${desc.title} — ${desc.hint}` : desc.title, requestId)
     })
   }
 
@@ -272,10 +285,10 @@ function ChatPanel({ conversationId }: { conversationId: string }): React.ReactN
           {history.atLive && presentation.showEmptyResponse ? <p className="text-sm text-text-muted">The agent finished without a visible response. You can send a follow-up.</p> : null}
           {history.atLive && (stopping || stopped) ? <p role="status" className="text-xs text-text-muted">{stopping ? 'Stopping…' : 'Response stopped.'}</p> : null}
           {history.atLive && conversation.state === 'paused' && conversation.lastError ? <Alert variant="neutral" title="Run paused">{conversation.lastError}</Alert> : null}
-          {history.atLive && turn?.error != null && !(conversation.state === 'error' && turn.error === conversation.lastError) ? <Alert variant="danger" title="The agent request had a problem">{turn.error}</Alert> : null}
-          {history.atLive && conversation.state === 'error' && !inFlight && conversation.lastError !== null ? (
-            <Alert variant="danger" title="The agent could not start">{conversation.lastError}</Alert>
-          ) : null}
+          {history.atLive && turn?.error != null && !(conversation.state === 'error' && (turn.error === conversation.lastError || (describeBillingNoticeText(turn.error) !== null && conversation.lastError !== null && describeBillingNoticeText(conversation.lastError) !== null))) ? renderVelosFailureAlert(turn.error, 'The agent request had a problem') : null}
+          {history.atLive && conversation.state === 'error' && !inFlight && conversation.lastError !== null
+            ? renderVelosFailureAlert(conversation.lastError, 'The agent could not start')
+            : null}
 
           {history.atLive && turn?.permission != null ? (
             <Alert variant="neutral" title="Retrying automatic tool approval">

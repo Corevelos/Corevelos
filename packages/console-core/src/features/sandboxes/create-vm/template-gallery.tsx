@@ -1,5 +1,5 @@
 import type { TemplateSummary } from '@corevelos/contract'
-import { ChevronDown, Info, Search, X } from 'lucide-react'
+import { Check, ChevronDown, Info, Search, X } from 'lucide-react'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 
 import { Button } from '../../../components/ui/button'
@@ -9,10 +9,12 @@ import { Popover, PopoverContent, PopoverTrigger } from '../../../components/ui/
 import { Skeleton } from '../../../components/ui/skeleton'
 import { useTemplates } from '../../../lib/api/core-hooks'
 import { templateGuide } from '../../../lib/template-guides'
+import { resolveTemplateIconId, type TemplateIconId } from '../../../lib/template-icons'
 import { sandboxDefaultTemplate, sandboxTemplateChoices, templateName, templateSourceLabel } from '../../../lib/templates'
 import { cn } from '../../../lib/utils'
 import { summarizeTemplateDescription } from '../../../lib/vm-creation'
-import { SelectionDot, choiceCardClassName } from './form-primitives'
+import { TemplateIconTile } from '../../templates/template-icons'
+import { choiceCardClassName } from './form-primitives'
 
 const COLLAPSED_COUNT = 9
 
@@ -25,6 +27,7 @@ export interface TemplateCardModel {
   alias?: string
   tag?: 'Default' | 'Private' | 'Snapshot'
   monogram: string
+  iconId: TemplateIconId
 }
 
 export function templateCardModel(template: TemplateSummary, defaultId: string | undefined): TemplateCardModel {
@@ -47,6 +50,7 @@ export function templateCardModel(template: TemplateSummary, defaultId: string |
     ...(template.aliases[0] ? { alias: template.aliases[0] } : {}),
     ...(tag ? { tag } : {}),
     monogram: (title.match(/[a-z0-9]/i)?.[0] ?? '#').toUpperCase(),
+    iconId: resolveTemplateIconId(template),
   }
 }
 
@@ -144,15 +148,24 @@ function TemplateInfoButton({ card }: { card: TemplateCardModel }) {
         onOpenAutoFocus={(event) => event.preventDefault()}
         className="w-72 rounded-lg border border-border-default bg-secondary-bg p-3 text-xs shadow-overlay ring-0"
       >
-        <div className="flex items-start justify-between gap-2">
-          <p className="font-semibold text-text-primary">{card.title}</p>
-          {card.tag ? (
-            <span className="shrink-0 rounded-xs bg-surface-hover px-1.5 py-px text-[0.6875rem] font-medium text-text-muted ring-1 ring-border-subtle ring-inset">
-              {card.tag}
-            </span>
-          ) : null}
+        <div className="flex items-start gap-2.5">
+          <TemplateIconTile
+            id={card.iconId}
+            size="sm"
+            tone={card.tag === 'Snapshot' ? 'snapshot' : 'image'}
+          />
+          <div className="min-w-0 flex-1">
+            <div className="flex items-start justify-between gap-2">
+              <p className="font-semibold text-text-primary">{card.title}</p>
+              {card.tag ? (
+                <span className="shrink-0 rounded-xs bg-surface-hover px-1.5 py-px text-[0.6875rem] font-medium text-text-muted ring-1 ring-border-subtle ring-inset">
+                  {card.tag}
+                </span>
+              ) : null}
+            </div>
+            <p className="mt-1.5 leading-relaxed text-text-secondary">{card.fullDescription}</p>
+          </div>
         </div>
-        <p className="mt-1.5 leading-relaxed text-text-secondary">{card.fullDescription}</p>
         <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-border-subtle pt-2 text-[0.7rem] text-text-faint">
           <span className="truncate font-mono" title={card.alias ?? card.id}>
             {card.alias ?? card.id}
@@ -267,10 +280,10 @@ export function TemplateGallery({
                 data-template-card
                 className={cn(
                   choiceCardClassName(checked, disabled),
-                  'min-w-0 items-center gap-1.5 px-2.5 py-1.5',
+                  'h-[2.375rem] min-w-0 items-center gap-1 pr-1.5 pl-1.5',
                 )}
               >
-                <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 py-0.5">
+                <label className="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2">
                   <input
                     type="radio"
                     name={groupName}
@@ -283,7 +296,23 @@ export function TemplateGallery({
                     }}
                     className="sr-only"
                   />
-                  <SelectionDot selected={checked} disabled={disabled} />
+                  <span className="relative shrink-0">
+                    <TemplateIconTile
+                      id={card.iconId}
+                      size="xs"
+                      tone={template.kind === 'snapshot' ? 'snapshot' : 'image'}
+                      selected={checked}
+                    />
+                    <span
+                      aria-hidden="true"
+                      className={cn(
+                        'pointer-events-none absolute -right-1 -bottom-0.5 flex size-3.5 items-center justify-center rounded-full bg-primary text-text-on-brand ring-[1.5px] ring-surface-base motion-safe:transition-[transform,opacity] motion-safe:duration-150',
+                        checked ? 'scale-100 opacity-100' : 'scale-50 opacity-0',
+                      )}
+                    >
+                      <Check className="size-2 stroke-[3.5]" />
+                    </span>
+                  </span>
                   <span className="min-w-0 flex-1 truncate text-xs font-medium text-text-primary">
                     {card.title}
                   </span>

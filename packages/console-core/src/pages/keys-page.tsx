@@ -6,7 +6,7 @@ import { useCoreAction as useAction } from '../lib/actions/core-use-action'
 import { FolderKanban, KeyRound, Plus, ShieldCheck, Terminal } from 'lucide-react'
 import { useState } from 'react'
 
-import { Alert } from '../components/ui/alert'
+import { ErrorAlert } from '../components/ui/error-alert'
 import { Badge } from '../components/ui/badge'
 import { Button } from '../components/ui/button'
 import { CopyButton } from '../components/ui/copy-button'
@@ -24,7 +24,6 @@ import {
 import { Tooltip } from '../components/ui/tooltip'
 import { CreateKeyDialog } from '../features/keys/create-key-dialog'
 import { useActiveProject } from '../features/workspace/workspace-state'
-import { describeError } from '../lib/api/errors'
 import { useApiKeys } from '../lib/api/core-hooks'
 import { formatAbsolute, formatRelative } from '../lib/format'
 import type { CoreKeysSearchSchema } from '../lib/core-url-state'
@@ -118,9 +117,7 @@ export function KeysPage({ search }: { search: KeysPageSearch }) {
           </label>
         </div>
         {query.isError ? (
-          <Alert variant="danger" title={describeError(query.error).title}>
-            {describeError(query.error).hint}
-          </Alert>
+          <ErrorAlert error={query.error} />
         ) : null}
 
         {selectedRecord === undefined || !slots.keyDetailPanel ? null : (

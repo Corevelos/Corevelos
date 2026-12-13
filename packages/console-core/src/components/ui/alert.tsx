@@ -66,7 +66,7 @@ export function Alert({
           {icon ?? <Fallback className="size-4" />}
         </span>
       )}
-      <div className="flex min-w-0 flex-col gap-1">
+      <div className="flex min-w-0 flex-1 flex-col gap-1">
         {title === undefined ? null : <p className="font-medium">{title}</p>}
         {children === undefined ? null : (
           <div className="text-text-secondary [&_a]:text-text-link [&_a]:underline">{children}</div>

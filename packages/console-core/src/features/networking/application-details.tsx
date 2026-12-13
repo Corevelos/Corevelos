@@ -21,6 +21,7 @@ import {
 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { Alert } from '../../components/ui/alert'
+import { ErrorAlert } from '../../components/ui/error-alert'
 import { Badge } from '../../components/ui/badge'
 import { Button } from '../../components/ui/button'
 import { CopyButton } from '../../components/ui/copy-button'
@@ -559,9 +560,7 @@ export function ApplicationDetails({
               })}
 
               {resize.error ? (
-                <Alert variant="danger" title={describeError(resize.error).title}>
-                  {describeError(resize.error).hint}
-                </Alert>
+                <ErrorAlert error={resize.error} />
               ) : null}
               {resizeNotice ? (
                 <Alert variant="neutral" role="status">
@@ -703,7 +702,7 @@ export function ApplicationDetails({
       ) : null}
 
       {action.error && !confirm ? (
-        <Alert variant="danger" title={describeError(action.error).title} className="mt-4" />
+        <ErrorAlert error={action.error} className="mt-4" />
       ) : null}
 
       {connecting ? (
@@ -744,9 +743,7 @@ export function ApplicationDetails({
               </DialogDescription>
             </DialogHeader>
             {action.error ? (
-              <Alert variant="danger" title={describeError(action.error).title}>
-                {describeError(action.error).hint}
-              </Alert>
+              <ErrorAlert error={action.error} />
             ) : null}
             <DialogFooter>
               <Button variant="ghost" disabled={action.isPending} onClick={() => setConfirm(undefined)}>

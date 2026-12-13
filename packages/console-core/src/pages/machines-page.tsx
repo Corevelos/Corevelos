@@ -6,6 +6,7 @@ import type { HostedService } from '@corevelos/contract'
 
 import { PageBody, PageHeader, PageShell } from '../components/layout/page'
 import { Alert } from '../components/ui/alert'
+import { ErrorAlert } from '../components/ui/error-alert'
 import { Button } from '../components/ui/button'
 import { EmptyState } from '../components/ui/empty-state'
 import { Skeleton } from '../components/ui/skeleton'
@@ -285,7 +286,7 @@ function ProjectResources({ search }: { search: MachinesPageSearch }) {
             </div>
           </PageHeader>
           <PageBody contentClassName="max-w-3xl">
-            <Alert variant="danger" title="This project is archived">
+            <Alert variant="neutral" title="This project is archived">
               Unarchive this project or switch to another active project first to create a VM.
               <div className="mt-3">
                 <Button size="sm" variant="ghost" onClick={closeCreateView}>Back to Machines</Button>
@@ -371,7 +372,7 @@ function ProjectResources({ search }: { search: MachinesPageSearch }) {
             </div>
           </PageHeader>
           <PageBody contentClassName="max-w-3xl">
-            <Alert variant={githubDisabledOnly ? 'neutral' : 'danger'} title={reasonTitle}>
+            <Alert variant={hosting.error && !caps ? (describeError(hosting.error).tone ?? 'danger') : 'neutral'} title={reasonTitle}>
               {reasonHint}
               <div className="mt-3 flex flex-wrap gap-2">
                 {hosting.error && !caps ? (
@@ -496,12 +497,13 @@ function ProjectResources({ search }: { search: MachinesPageSearch }) {
         {showOnboarding ? (
           <div className="space-y-4">
             {!workspace && hostingFailure && !isNotFound(hosting.error) ? (
-              <Alert variant="danger" title="Could not load applications">{hostingFailure.hint ?? hostingFailure.title}</Alert>
+              <ErrorAlert failure={hostingFailure} title="Could not load applications" />
             ) : null}
             {machineFailure ? (
-              <Alert variant="danger" title={page.data ? 'Could not refresh machines' : 'Could not load machines'}>
-                {machineFailure.hint ?? machineFailure.title}
-              </Alert>
+              <ErrorAlert
+                failure={machineFailure}
+                title={page.data ? 'Could not refresh machines' : 'Could not load machines'}
+              />
             ) : null}
             <MachinesOnboarding
               showHeader={false}
@@ -622,12 +624,14 @@ function ProjectResources({ search }: { search: MachinesPageSearch }) {
 
             {labelError ? <Alert className="m-3" variant="warn" title="Label filter not applied">{labelError}</Alert> : null}
             {!workspace && hostingFailure && !isNotFound(hosting.error) ? (
-              <Alert className="m-3" variant="danger" title="Could not load applications">{hostingFailure.hint ?? hostingFailure.title}</Alert>
+              <ErrorAlert className="m-3" failure={hostingFailure} title="Could not load applications" />
             ) : null}
             {machineFailure ? (
-              <Alert className="m-3" variant="danger" title={page.data ? 'Could not refresh machines' : 'Could not load machines'}>
-                {machineFailure.hint ?? machineFailure.title}
-              </Alert>
+              <ErrorAlert
+                className="m-3"
+                failure={machineFailure}
+                title={page.data ? 'Could not refresh machines' : 'Could not load machines'}
+              />
             ) : null}
             {!choosingProject && entries.length ? (
               <>

@@ -5,6 +5,7 @@ import { ArrowLeft, Layers, Plus, RefreshCw, Search, SlidersHorizontal } from 'l
 import { useMemo, useState } from 'react'
 
 import { Alert } from '../components/ui/alert'
+import { ErrorAlert } from '../components/ui/error-alert'
 import { Button } from '../components/ui/button'
 import { EmptyState } from '../components/ui/empty-state'
 import { Input } from '../components/ui/input'
@@ -243,7 +244,7 @@ export function TemplatesPage({ search: routeSearch }: { search: TemplatesPageSe
             </div>
           </PageHeader>
           <PageBody contentClassName="max-w-3xl">
-            <Alert variant="danger" title={failure.title}>
+            <Alert variant={failure.tone ?? 'danger'} title={failure.title}>
               {failure.hint}
               <div className="mt-3 flex gap-2">
                 <Button size="sm" variant="secondary" onClick={() => void templatesQuery.refetch()}>Retry</Button>
@@ -355,7 +356,7 @@ export function TemplatesPage({ search: routeSearch }: { search: TemplatesPageSe
             </div>
           </PageHeader>
           <PageBody contentClassName="max-w-3xl">
-            <Alert variant="danger" title={failure.title}>
+            <Alert variant={failure.tone ?? 'danger'} title={failure.title}>
               {failure.hint}
               <div className="mt-3 flex gap-2">
                 <Button size="sm" variant="secondary" onClick={() => void catalogQuery.refetch()}>Retry</Button>
@@ -569,15 +570,21 @@ export function TemplatesPage({ search: routeSearch }: { search: TemplatesPageSe
         ) : null}
 
         {unified.includesApps && catalogQuery.isError ? (
-          <Alert variant="danger" title={catalogQuery.data === undefined ? describeError(catalogQuery.error).title : 'Could not refresh apps'}>
-            {catalogQuery.data !== undefined ? 'Showing the last loaded apps. Try refreshing again. ' : ''}{describeError(catalogQuery.error).hint}
-          </Alert>
+          <ErrorAlert
+            error={catalogQuery.error}
+            title={catalogQuery.data === undefined ? undefined : 'Could not refresh apps'}
+          >
+            {catalogQuery.data !== undefined ? 'Showing the last loaded apps.' : null}
+          </ErrorAlert>
         ) : null}
 
         {unified.includesImages && templatesQuery.isError ? (
-          <Alert variant="danger" title={templatesQuery.data === undefined ? describeError(templatesQuery.error).title : 'Could not refresh images'}>
-            {templatesQuery.data !== undefined ? 'Showing the last successful update. Try refreshing again. ' : ''}{describeError(templatesQuery.error).hint}
-          </Alert>
+          <ErrorAlert
+            error={templatesQuery.error}
+            title={templatesQuery.data === undefined ? undefined : 'Could not refresh images'}
+          >
+            {templatesQuery.data !== undefined ? 'Showing the last loaded images.' : null}
+          </ErrorAlert>
         ) : null}
 
         {unified.includesApps && !canDeployApps && unified.apps.some(app => app.enabled) ? (
@@ -599,9 +606,9 @@ export function TemplatesPage({ search: routeSearch }: { search: TemplatesPageSe
         ) : null}
 
         {isInitialLoading ? (
-          <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,18rem),1fr))] gap-2.5">
-            {[0, 1, 2, 3, 4, 5].map((row) => (
-              <Skeleton key={row} className="h-[6.75rem] w-full" />
+          <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,17.5rem),1fr))] gap-3">
+            {[0, 1, 2, 3, 4, 5, 6, 7].map((row) => (
+              <Skeleton key={row} className="h-[7.25rem] w-full rounded-md" />
             ))}
           </div>
         ) : totalLoadError ? null : unified.items.length === 0 ? (

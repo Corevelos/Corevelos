@@ -38,8 +38,11 @@ export function useCoreAction<N extends CoreIntentName>(
     },
     onError: (error, input) => {
       if (notifyErrors) {
-        const { title, hint } = describeError(error)
-        toast.error(title, hint === undefined ? undefined : { description: hint })
+        const { title, hint, tone } = describeError(error)
+        const opts = hint === undefined ? undefined : { description: hint }
+        if (tone === 'neutral') toast(title, opts)
+        else if (tone === 'warn') toast.warning(title, opts)
+        else toast.error(title, opts)
       }
       options.onError?.(error, input)
     },

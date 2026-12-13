@@ -285,7 +285,10 @@ test('CreateSandboxView renders a ready-to-launch, decision-ordered form with a 
     assert.deepEqual(cards, ['tpl-hotplug-v09', 'tpl-private', 'tpl-docker'])
     assert.equal(radioChecked(hotplugHtml, 'tpl-hotplug-v09'), true)
     assert.equal(radioChecked(hotplugHtml, 'XL'), true)
-    // Compact template cards show name + info trigger only; descriptions live inside the info popover.
+    // Compact template cards show icon medallion + name + info trigger; descriptions live inside the info popover.
+    assert.match(hotplugHtml, /data-template-icon="base"/)
+    assert.match(hotplugHtml, /data-template-icon="docker"/)
+    assert.match(hotplugHtml, /data-template-icon="image"/)
     assert.match(hotplugHtml, /data-template-info="tpl-hotplug-v09"/)
     assert.match(hotplugHtml, /aria-label="Details for Base"/)
     assert.match(hotplugHtml, /aria-label="Details for Team image"/)

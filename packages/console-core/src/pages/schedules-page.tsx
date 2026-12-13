@@ -7,7 +7,7 @@ import type { Schedule } from '@corevelos/contract'
 import { Activity, CalendarClock, Plus, SlidersHorizontal } from 'lucide-react'
 
 import { ConfirmDialog } from '../components/confirm-dialog'
-import { Alert } from '../components/ui/alert'
+import { ErrorAlert } from '../components/ui/error-alert'
 import { Badge } from '../components/ui/badge'
 import { Button } from '../components/ui/button'
 import { ResourceEmptyState } from '../components/ui/empty-state'
@@ -25,7 +25,6 @@ import { CreateScheduleDialog } from '../features/schedules/create-schedule-dial
 import { EditScheduleDialog } from '../features/schedules/edit-schedule-dialog'
 import { ScheduleDetailPanel } from '../features/schedules/schedule-detail-panel'
 import { useCoreAction as useAction } from '../lib/actions/core-use-action'
-import { describeError } from '../lib/api/errors'
 import { useSchedules } from '../lib/api/core-hooks'
 import { formatAbsolute } from '../lib/format'
 import { scheduleRunStatusMeta } from '../lib/schedules'
@@ -100,9 +99,7 @@ export function SchedulesPage({ selected }: { selected?: string }) {
       <PageBody aria-label="Schedules content">
 
         {query.isError ? (
-          <Alert variant="danger" title={describeError(query.error).title}>
-            {describeError(query.error).hint}
-          </Alert>
+          <ErrorAlert error={query.error} />
         ) : null}
 
         {selectedRecord !== undefined ? (

@@ -4,7 +4,7 @@ import { Camera, Copy, HardDrive, RotateCcw, Trash2, X } from 'lucide-react'
 import { useState } from 'react'
 import { z } from 'zod'
 
-import { Alert } from '../components/ui/alert'
+import { ErrorAlert } from '../components/ui/error-alert'
 import { Badge } from '../components/ui/badge'
 import { Button } from '../components/ui/button'
 import { CopyButton } from '../components/ui/copy-button'
@@ -14,7 +14,6 @@ import { TableContainer, Table, TableBody, TableCell, TableHead, TableHeader, Ta
 import { Tooltip } from '../components/ui/tooltip'
 import { ReclaimSnapshotDialog } from '../features/sandboxes/reclaim-snapshot-dialog'
 import { SnapshotStatusBadge } from '../features/sandboxes/snapshot-status'
-import { describeError } from '../lib/api/errors'
 import { flattenSnapshots, useSnapshotPages } from '../lib/api/core-hooks'
 import { formatAbsolute, formatRelative, truncateId } from '../lib/format'
 
@@ -65,9 +64,7 @@ export function SnapshotsPage({ sandboxId }: { sandboxId?: string }) {
 
       <PageBody aria-label="Snapshots content">
         {query.isError ? (
-          <Alert variant="danger" title={describeError(query.error).title}>
-            {describeError(query.error).hint}
-          </Alert>
+          <ErrorAlert error={query.error} />
         ) : null}
 
         {query.isPending ? (

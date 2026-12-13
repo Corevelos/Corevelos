@@ -145,6 +145,90 @@ function calmRuntimeCopy(message: string): string {
   return message
 }
 
+export type ErrorTone = 'neutral' | 'warn' | 'danger'
+
+export interface ErrorDescription {
+  title: string
+  hint?: string
+  /** Visual severity: `neutral` for expected plan/trial/balance states, `warn` for transient/grace states, `danger` for hard failures. */
+  tone?: ErrorTone
+  /** When true and billing is enabled, surfaces can offer a calm link to `/billing`. */
+  billingAction?: boolean
+}
+
+/**
+ * Translates persisted free-text failure strings (e.g. a saved agent startup error)
+ * into a calm, structured notice when the cause is a known billing/trial/credit state.
+ */
+export function describeBillingNoticeText(text: string): ErrorDescription | null {
+  const lower = text.trim().toLowerCase()
+  if (!lower) return null
+  if (lower.includes('free trial') && (lower.includes('expired') || lower.includes('ended'))) {
+    return {
+      title: 'Free trial ended',
+      hint: 'Add credits in Billing to continue.',
+      tone: 'neutral',
+      billingAction: true,
+    }
+  }
+  if (lower.includes('trial') && lower.includes('token')) {
+    return {
+      title: 'Free trial AI limit reached',
+      hint: 'Add credits in Billing to continue using AI models.',
+      tone: 'neutral',
+      billingAction: true,
+    }
+  }
+  if (lower.includes('pause-locked') && lower.includes('administrator')) {
+    return {
+      title: 'Workspace restricted',
+      hint: 'Contact support to restore access.',
+      tone: 'warn',
+    }
+  }
+  if (lower.includes('pause-locked')) {
+    return {
+      title: 'Workspace paused',
+      hint: 'Add credits in Billing to unlock and resume your machines.',
+      tone: 'warn',
+      billingAction: true,
+    }
+  }
+  if (lower.includes('suspended') && (lower.includes('policy') || lower.includes('dispute') || lower.includes('administrator'))) {
+    return {
+      title: 'Workspace restricted',
+      hint: 'Contact support to restore access.',
+      tone: 'warn',
+    }
+  }
+  if (
+    lower.includes('credit balance is $0') ||
+    lower.includes('credit balance is exhausted') ||
+    lower.includes('no credits remaining') ||
+    lower.includes('purchase a credit pack') ||
+    lower.includes('paid credit balance') ||
+    lower.includes('paid credit top-up') ||
+    lower.includes('add funding') ||
+    lower.includes('add credit')
+  ) {
+    return {
+      title: 'Credits required',
+      hint: 'Add credits in Billing to continue.',
+      tone: 'neutral',
+      billingAction: true,
+    }
+  }
+  if (lower.includes('spend cap')) {
+    return {
+      title: 'Monthly spend cap reached',
+      hint: 'Adjust or remove your spend cap in Billing to continue.',
+      tone: 'neutral',
+      billingAction: true,
+    }
+  }
+  return null
+}
+
 /**
  * Operator-facing copy for a failure.
  *
@@ -152,13 +236,16 @@ function calmRuntimeCopy(message: string): string {
  * server has no way to supply — that the token comes from `pnpm run token`, that a
  * 404 on a sandbox is also what a *cross-tenant* access looks like, that a
  * `bad_request` on `/code` most often means the guest image ships no kernel for
- * the requested language. Returns a title and an optional hint.
+ * the requested language. Returns a title, optional hint, and visual tone.
  */
-export function describeError(error: unknown): { title: string; hint?: string } {
+export function describeError(error: unknown): ErrorDescription {
   if (!isApiError(error)) {
     const raw = error instanceof Error && error.message ? error.message : 'Something went wrong.'
+    const billingNotice = describeBillingNoticeText(raw)
+    if (billingNotice) return billingNotice
     return {
       title: calmRuntimeCopy(raw),
+      tone: 'danger',
     }
   }
 
@@ -167,99 +254,198 @@ export function describeError(error: unknown): { title: string; hint?: string } 
   if ((error.code as string) === 'tier_limit') {
     return {
       title: fallback,
-      hint: 'Use fewer resources or adjust workspace capacity.',
+      hint: 'Choose a smaller size or adjust workspace capacity.',
+      tone: 'neutral',
+      billingAction: true,
     }
   }
   if ((error.code as string) === 'payment_required') {
     const details = error.details && typeof error.details === 'object' ? (error.details as Record<string, unknown>) : undefined
+    if (details?.enforcementSource === 'admin') {
+      return {
+        title: 'Workspace restricted',
+        hint: 'Contact support to restore access.',
+        tone: 'warn',
+      }
+    }
+    if (details?.trialExpired === true || details?.reason === 'trial_expired') {
+      return {
+        title: 'Free trial ended',
+        hint: 'Add credits in Billing to continue.',
+        tone: 'neutral',
+        billingAction: true,
+      }
+    }
     if (details?.entitlement === 'maxRootfsSize') {
       return {
         title: fallback,
-        hint: 'Choose a smaller machine disk size, or add credits in Billing to unlock larger disks.',
+        hint: 'Choose a smaller machine disk size, or add credits in Billing for larger disks.',
+        tone: 'neutral',
+        billingAction: true,
       }
     }
     if (details?.entitlement === 'allowPersistentVolumes') {
       return {
+        title: 'Requires paid credits',
+        hint: 'Add credits in Billing to unlock persistent volumes and snapshots.',
+        tone: 'neutral',
+        billingAction: true,
+      }
+    }
+    if (details?.entitlement === 'allowPaidAi') {
+      return {
+        title: 'Requires paid credits',
+        hint: 'Add credits in Billing to use paid AI models.',
+        tone: 'neutral',
+        billingAction: true,
+      }
+    }
+    if (details?.entitlement === 'trialAiTokens') {
+      return {
+        title: 'Free trial AI limit reached',
+        hint: 'Add credits in Billing to continue using AI models.',
+        tone: 'neutral',
+        billingAction: true,
+      }
+    }
+    if (
+      details?.entitlement === 'maxMachineSize' ||
+      details?.entitlement === 'githubBuild.maxCpuMilli' ||
+      details?.entitlement === 'githubBuild.maxMemoryMib'
+    ) {
+      return {
         title: fallback,
-        hint: 'Free Trial workspaces use temporary disk only. Add credits in Billing to unlock persistent volumes and snapshots.',
+        hint: 'Choose a smaller size, or add credits in Billing for higher limits.',
+        tone: 'neutral',
+        billingAction: true,
       }
     }
-    if (details?.trialExpired === true) {
+    if (details?.enforcementState === 'pause_locked' || details?.reason === 'wallet_pause_locked') {
       return {
-        title: 'Your Free Trial has ended.',
-        hint: 'Temporary trial machines are automatically cleaned up after expiry. Purchase a credit pack in Billing to keep building.',
+        title: 'Workspace pause-locked',
+        hint: 'Add credits in Billing before the grace window ends to resume your machines.',
+        tone: 'warn',
+        billingAction: true,
       }
     }
-    if (details?.enforcementState === 'pause_locked') {
+    if (details?.enforcementState === 'suspended' || details?.reason === 'wallet_suspended') {
       return {
-        title: 'Workspace pause-locked.',
-        hint: 'Your balance reached $0.00. Add credits in Billing before the grace window ends to resume your machines cleanly.',
+        title: 'Workspace paused',
+        hint: 'Add credits in Billing to reactivate and start new machines.',
+        tone: 'neutral',
+        billingAction: true,
       }
     }
-    if (details?.enforcementState === 'suspended') {
+    if (details?.reason === 'insufficient_credits') {
       return {
-        title: 'Workspace suspended — temporary workloads cleaned up.',
-        hint: 'Add credits in Billing to reactivate your workspace and launch new machines immediately.',
+        title: 'No credits remaining',
+        hint: 'Add credits in Billing to continue.',
+        tone: 'neutral',
+        billingAction: true,
       }
     }
-    return { title: fallback, hint: 'Check your balance, plan limits, and spend cap on the Billing page.' }
+    const textNotice = describeBillingNoticeText(fallback)
+    if (textNotice) return textNotice
+    return {
+      title: fallback,
+      hint: 'Check your balance or plan limits in Billing.',
+      tone: 'neutral',
+      billingAction: true,
+    }
   }
 
   switch (error.code) {
     case 'network_unreachable':
       return {
         title: 'Cannot reach the control plane.',
-        hint: 'Check that the API is running and that the console is pointed at it.',
+        hint: 'Check your connection and try again.',
+        tone: 'warn',
       }
     case 'response_contract_mismatch':
       return {
-        title: 'The API returned a shape this console does not understand.',
-        hint: 'The control plane and the console are built against different contract versions.',
+        title: 'Unexpected response from the server.',
+        hint: 'Refresh the page or try again shortly.',
+        tone: 'warn',
       }
     case 'response_malformed':
-      return { title: 'The API returned a response that could not be parsed.' }
+      return { title: 'The server returned an unreadable response.', tone: 'warn' }
     case 'not_authenticated':
-      return { title: 'Not signed in.', hint: 'Provide an access token to continue.' }
+      return { title: 'Not signed in.', hint: 'Sign in to continue.', tone: 'neutral' }
     case 'unauthorized':
-      return { title: 'The access token was rejected.', hint: 'Sign in again with a valid token.' }
+      return { title: 'Session expired.', hint: 'Sign in again to continue.', tone: 'warn' }
     case 'token_expired':
-      return { title: 'The access token has expired.', hint: 'Sign in again to continue.' }
+      return { title: 'Session expired.', hint: 'Sign in again to continue.', tone: 'warn' }
     case 'sandbox_not_found':
       return {
-        title: 'This machine is no longer available.',
-        hint: 'It may have been deleted or automatically cleaned up after its lifetime or idle pause window ended.',
+        title: 'Machine unavailable',
+        hint: 'It may have been deleted or automatically cleaned up.',
+        tone: 'neutral',
       }
     case 'file_not_found':
-      return { title: fallback, hint: 'Check the path — it must be absolute inside the guest.' }
+      return { title: fallback, hint: 'Check the path — it must be absolute inside the guest.', tone: 'neutral' }
     case 'quota_exceeded': {
       const details = error.details && typeof error.details === 'object' ? (error.details as Record<string, unknown>) : undefined
+      if (details?.reason === 'account_status') {
+        return {
+          title: 'Workspace restricted',
+          hint: 'Contact support to restore access.',
+          tone: 'warn',
+        }
+      }
+      if (details?.reason === 'spend_cap') {
+        return {
+          title: 'Monthly spend cap reached',
+          hint: 'Adjust or remove your spend cap in Billing to continue.',
+          tone: 'neutral',
+          billingAction: true,
+        }
+      }
       if (details?.entitlement === 'maxPausedMachines') {
         return {
           title: fallback,
-          hint: 'Delete an idle paused machine, wait for automatic cleanup, or add credits in Billing for more paused slots.',
+          hint: 'Delete an idle paused machine, wait for automatic cleanup, or add credits in Billing.',
+          tone: 'neutral',
+          billingAction: true,
+        }
+      }
+      if (
+        details?.reason === 'concurrency' ||
+        details?.entitlement === 'maxActiveMachines' ||
+        details?.entitlement === 'velosMaxActiveMachines'
+      ) {
+        return {
+          title: 'Active machine limit reached',
+          hint: 'Stop a running machine, or add credits in Billing for more slots.',
+          tone: 'neutral',
+          billingAction: true,
         }
       }
       return {
         title: fallback,
-        hint: 'Review your active machines or plan limits on the Billing page.',
+        hint: 'Review your active machines or plan limits in Billing.',
+        tone: 'neutral',
+        billingAction: true,
       }
     }
     case 'upstream_rate_limited':
       return {
-        title: 'The machine gateway is temporarily throttled.',
-        hint: 'This is a platform availability issue. Your workspace quota is unchanged; retry after the indicated wait.',
+        title: 'Temporarily busy',
+        hint: 'Please try again in a moment.',
+        tone: 'warn',
       }
     case 'rate_limited':
       return {
-        title: 'Rate limited.',
+        title: 'Too many requests',
         hint: error.retryAfterMs
-          ? `Retrying is allowed in about ${Math.ceil(error.retryAfterMs / 1000)}s.`
-          : 'Slow down and try again shortly.',
+          ? `Try again in about ${Math.ceil(error.retryAfterMs / 1000)}s.`
+          : 'Try again shortly.',
+        tone: 'warn',
       }
     case 'insufficient_storage':
       return {
-        title: 'Machine storage is temporarily busy.',
+        title: 'Storage is temporarily busy',
         hint: 'Try again shortly or remove unused snapshots.',
+        tone: 'warn',
       }
     case 'cluster_at_capacity': {
       const seconds = Math.ceil((error.retryAfterMs ?? 5000) / 1000)
@@ -269,6 +455,7 @@ export function describeError(error: unknown): { title: string; hint?: string } 
         return {
           title: 'This machine size is unavailable right now.',
           hint: 'Choose a smaller size or the default template size to continue.',
+          tone: 'warn',
         }
       }
       const title = reason === 'start_queue'
@@ -277,31 +464,34 @@ export function describeError(error: unknown): { title: string; hint?: string } 
       return {
         title,
         hint: `Try again in about ${seconds}s — your settings are preserved.`,
+        tone: 'warn',
       }
     }
     case 'payload_too_large':
-      return { title: 'That payload is larger than the control plane accepts.' }
+      return { title: 'Payload is too large.', tone: 'warn' }
     case 'sandbox_timeout':
       return {
-        title: 'The machine reached the end of its lifetime.',
+        title: 'Machine lifetime ended',
         hint: 'Extend the lifetime before it expires, or create a new machine.',
+        tone: 'neutral',
       }
     case 'request_timeout':
-      return { title: fallback, hint: 'The command hit its timeout and was cut off.' }
+      return { title: fallback, hint: 'The request timed out. Try again.', tone: 'warn' }
     case 'upstream_unavailable':
       if (error.details && typeof error.details === 'object' && 'reason' in error.details && error.details.reason === 'host_metrics_unavailable') {
-        return { title: 'Compute capacity could not be checked.', hint: 'Try again shortly.' }
+        return { title: 'Compute capacity could not be checked.', hint: 'Try again shortly.', tone: 'warn' }
       }
-      return { title: 'The machine host reported a problem.', hint: fallback }
+      return { title: 'Service temporarily unavailable', hint: fallback, tone: 'warn' }
     case 'upstream_error':
-      return { title: 'The machine host reported a problem.', hint: fallback }
+      return { title: 'Service temporarily unavailable', hint: fallback, tone: 'warn' }
     case 'upstream_unauthorized':
       return {
         title: 'The control plane was refused by the machine host.',
         hint: 'Check E2B_API_KEY in the control plane configuration — the runtime rejected the current key.',
+        tone: 'danger',
       }
     default:
-      return { title: fallback }
+      return { title: fallback, tone: 'danger' }
   }
 }
 

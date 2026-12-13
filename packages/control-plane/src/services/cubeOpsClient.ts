@@ -46,6 +46,13 @@ export interface CubeOpsNodeRecord {
   MaxMvmLimit?: number
   QuotaCpu?: number
   QuotaMem?: number
+  QuotaCpuUsage?: number
+  QuotaMemUsage?: number
+  CpuUtil?: number
+  MemUsage?: number
+  SystemDiskSize?: number
+  DataDiskSize?: number
+  mvm_num?: number
   MetaDataUpdateAt?: string
   ReportedReady?: boolean
   Healthy?: boolean

@@ -3,7 +3,7 @@ import { KeyRound, Trash2, X } from 'lucide-react'
 import { useState } from 'react'
 
 import { ConfirmDialog } from '../../components/confirm-dialog'
-import { Alert } from '../../components/ui/alert'
+import { ErrorAlert } from '../../components/ui/error-alert'
 import { Badge } from '../../components/ui/badge'
 import { Button } from '../../components/ui/button'
 import { CopyButton } from '../../components/ui/copy-button'
@@ -80,9 +80,7 @@ export function VolumeDetailCard({
 
       <div className="flex flex-col gap-3 p-3">
         {detail.isError ? (
-          <Alert variant="danger" title={describeError(detail.error).title}>
-            {describeError(detail.error).hint}
-          </Alert>
+          <ErrorAlert error={detail.error} />
         ) : detail.isPending ? (
           <Skeleton className="h-20 w-full" />
         ) : volume === undefined ? null : (
@@ -168,9 +166,7 @@ export function VolumeDetailCard({
               was kept deliberately, and there is no snapshot of it to roll back to.
             </p>
             {failure === undefined ? null : (
-              <Alert variant="danger" title={failure.title}>
-                {failure.hint}
-              </Alert>
+              <ErrorAlert failure={failure} />
             )}
           </div>
         }

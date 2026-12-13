@@ -2,7 +2,7 @@ import { useState } from 'react'
 
 import { CreateVolumeBodySchema, type VolumeDetail } from '@corevelos/contract'
 
-import { Alert } from '../../components/ui/alert'
+import { ErrorAlert } from '../../components/ui/error-alert'
 import { Button } from '../../components/ui/button'
 import {
   Dialog,
@@ -125,9 +125,7 @@ export function CreateVolumeDialog({
           </Field>
 
           {failure === undefined ? null : (
-            <Alert variant="danger" title={failure.title}>
-              {failure.hint}
-            </Alert>
+            <ErrorAlert failure={failure} />
           )}
         </div>
 

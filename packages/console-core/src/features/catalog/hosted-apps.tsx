@@ -13,6 +13,7 @@ import { useEffect, useId, useMemo, useState, type ReactNode } from 'react'
 import { z } from 'zod'
 import { PageBody, PageHeader, PageShell } from '../../components/layout/page'
 import { Alert } from '../../components/ui/alert'
+import { ErrorAlert } from '../../components/ui/error-alert'
 import { Badge } from '../../components/ui/badge'
 import { Button } from '../../components/ui/button'
 import { Field } from '../../components/ui/field'
@@ -26,6 +27,8 @@ import { coreApi as api } from '../../lib/api/core-endpoints'
 import { describeError } from '../../lib/api/errors'
 import { coreQueryKeys as queryKeys } from '../../lib/api/core-keys'
 import { formatAppResources } from '../../lib/unified-templates'
+import { resolveAppIconId } from '../../lib/template-icons'
+import { TemplateIconTile } from '../templates/template-icons'
 import {
   evaluateAppSizing,
   formatSizeSpec,
@@ -186,19 +189,24 @@ export function DeployCatalogView({
             <ArrowLeft className="size-3.5" aria-hidden />
             <span>{backLabel}</span>
           </button>
-          <div className="flex flex-wrap items-center gap-2">
-            <h1>Deploy {app.name}</h1>
-            <Badge variant="outline" size="sm" className="font-mono">
-              {app.version}
-            </Badge>
-            <Badge variant="cyan" size="sm">
-              {app.access === 'private' ? 'Private' : 'HTTPS'}
-            </Badge>
+          <div className="mt-1 flex items-start gap-3">
+            <TemplateIconTile id={resolveAppIconId(app)} size="lg" tone="app" />
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h1>Deploy {app.name}</h1>
+                <Badge variant="outline" size="sm" className="font-mono">
+                  {app.version}
+                </Badge>
+                <Badge variant="cyan" size="sm">
+                  {app.access === 'private' ? 'Private' : 'HTTPS'}
+                </Badge>
+              </div>
+              <p className="mt-0.5 text-xs text-text-muted">
+                {app.description} Starts in {project.name}.
+                {app.access === 'private' ? ' Private client config generated after launch.' : ''}
+              </p>
+            </div>
           </div>
-          <p className="mt-0.5 text-xs text-text-muted">
-            {app.description} Starts in {project.name}.
-            {app.access === 'private' ? ' Private client config generated after launch.' : ''}
-          </p>
         </div>
       </PageHeader>
 
@@ -487,15 +495,13 @@ export function DeployCatalogView({
                 </Alert>
               ) : null}
               {error ? (
-                <Alert variant="danger" title={error.title} className="mt-3">
-                  {error.hint}
+                <ErrorAlert failure={error} className="mt-3">
                   {volumeReady ? (
                     <>
-                      {' '}
                       The volume <code className="break-all">{volumeId}</code> is saved for retries.
                     </>
                   ) : null}
-                </Alert>
+                </ErrorAlert>
               ) : null}
 
               <div className="mt-4 flex items-center gap-2">

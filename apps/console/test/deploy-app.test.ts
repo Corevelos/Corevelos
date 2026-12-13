@@ -472,6 +472,9 @@ test('Apps source tab renders live pre-configured catalog apps and launches Depl
   assert.match(html, />Pre-configured apps</)
   assert.match(html, /role="radiogroup"[^>]*aria-label="Pre-configured apps"/)
   assert.equal((html.match(/data-catalog-app-card=/g) ?? []).length, 3)
+  assert.match(html, /data-template-icon="grafana"/)
+  assert.match(html, /data-template-icon="n8n"/)
+  assert.match(html, /data-template-icon="openclaw"/)
   // Enabled apps come before unavailable apps and the first enabled app (Grafana) is pre-selected.
   assert.ok(html.indexOf('data-catalog-app-card="grafana"') < html.indexOf('data-catalog-app-card="openclaw"'))
   const grafanaRadio = html.match(/<input\b[^>]*value="grafana"[^>]*>/)?.[0] ?? ''

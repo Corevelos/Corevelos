@@ -23,10 +23,12 @@ import { Skeleton } from '../../../components/ui/skeleton'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../../../components/ui/tabs'
 import { describeError, isApiError, isNotFound } from '../../../lib/api/errors'
 import { formatRelative } from '../../../lib/format'
+import { resolveAppIconId } from '../../../lib/template-icons'
 import { formatAppResources } from '../../../lib/unified-templates'
 import { cn } from '../../../lib/utils'
 import { useHostedCatalog, type CatalogApp } from '../../catalog/hosted-apps'
 import { SelectionDot, choiceCardClassName } from '../../sandboxes/create-vm/form-primitives'
+import { TemplateIcon, TemplateIconTile } from '../../templates/template-icons'
 import {
   inspectPublicGitHubRepo,
   resolveHostedImage,
@@ -1083,11 +1085,12 @@ function CatalogAppSource({
             const checked = !disabled && selectedApp?.id === app.id
             const AccessIcon = app.access === 'private' ? LockKeyhole : Globe
             const resources = formatAppResources(app)
+            const iconId = resolveAppIconId(app)
             return (
               <label
                 key={app.id}
                 data-catalog-app-card={app.id}
-                className={cn(choiceCardClassName(checked, disabled), 'items-start gap-3 p-3.5')}
+                className={cn(choiceCardClassName(checked, disabled), 'flex-col p-3.5')}
               >
                 <input
                   type="radio"
@@ -1101,28 +1104,31 @@ function CatalogAppSource({
                   }}
                   className="sr-only"
                 />
-                <span className="mt-0.5">
-                  <SelectionDot selected={checked} disabled={disabled} />
-                </span>
-                <span className="min-w-0 flex-1">
-                  <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                    <span className="text-sm font-semibold text-text-primary">{app.name}</span>
-                    <span className="font-mono text-xs text-text-faint">{app.version}</span>
-                    {disabled ? (
-                      <Badge variant="outline" size="sm">Unavailable</Badge>
-                    ) : null}
-                  </span>
-                  <span className="mt-1 block text-xs leading-relaxed text-text-muted">
-                    {app.description}
-                  </span>
-                  <span className="mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[0.75rem] text-text-faint">
-                    <span className="inline-flex items-center gap-1">
-                      <AccessIcon className="size-3 shrink-0" aria-hidden />
-                      {app.access === 'private' ? 'Private' : 'Public HTTPS'}
+                <span className="flex w-full min-w-0 items-center gap-3">
+                  <TemplateIconTile id={iconId} size="md" tone="app" selected={checked} />
+                  <span className="min-w-0 flex-1">
+                    <span className="flex items-center justify-between gap-2">
+                      <span className="flex min-w-0 items-baseline gap-1.5">
+                        <span className="truncate text-sm font-semibold text-text-primary">{app.name}</span>
+                        <span className="shrink-0 font-mono text-xs text-text-faint">{app.version}</span>
+                        {disabled ? (
+                          <Badge variant="outline" size="sm">Unavailable</Badge>
+                        ) : null}
+                      </span>
+                      <SelectionDot selected={checked} disabled={disabled} />
                     </span>
-                    <span className="font-mono">Port {app.port}</span>
-                    {resources ? <span className="font-mono">{resources}</span> : null}
+                    <span className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[0.72rem] leading-snug text-text-faint">
+                      <span className="inline-flex items-center gap-1">
+                        <AccessIcon className="size-3 shrink-0" aria-hidden />
+                        {app.access === 'private' ? 'Private' : 'Public HTTPS'}
+                      </span>
+                      <span className="font-mono">Port {app.port}</span>
+                      {resources ? <span className="font-mono">{resources}</span> : null}
+                    </span>
                   </span>
+                </span>
+                <span className="mt-2 block text-xs leading-relaxed text-text-muted">
+                  {app.description}
                 </span>
               </label>
             )
@@ -1135,12 +1141,13 @@ function CatalogAppSource({
       ) : null}
 
       <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border-subtle pt-4">
-        <p className="min-w-0 truncate text-xs text-text-muted">
+        <p className="flex min-w-0 items-center gap-1.5 truncate text-xs text-text-muted">
           {selectedApp ? (
             <>
-              Selected:{' '}
-              <span className="font-medium text-text-primary">{selectedApp.name}</span>{' '}
-              <span className="font-mono text-text-faint">{selectedApp.version}</span>
+              <span>Selected:</span>
+              <TemplateIcon id={resolveAppIconId(selectedApp)} className="size-4 shrink-0" />
+              <span className="truncate font-medium text-text-primary">{selectedApp.name}</span>
+              <span className="shrink-0 font-mono text-text-faint">{selectedApp.version}</span>
             </>
           ) : catalog.isPending ? (
             'Loading apps…'

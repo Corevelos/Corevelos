@@ -1,4 +1,4 @@
-import { Alert } from '../../components/ui/alert'
+import { ErrorAlert } from '../../components/ui/error-alert'
 import { ConfirmDialog } from '../../components/confirm-dialog'
 import { useCoreAction as useAction } from '../../lib/actions/core-use-action'
 import { describeError, isNotFound } from '../../lib/api/errors'
@@ -63,9 +63,7 @@ export function ReclaimSnapshotDialog({
             be rolled back to this moment afterwards, and nothing else keeps a copy.
           </span>
           {failure === undefined ? null : (
-            <Alert variant="danger" title={failure.title}>
-              {failure.hint}
-            </Alert>
+            <ErrorAlert failure={failure} />
           )}
         </span>
       }

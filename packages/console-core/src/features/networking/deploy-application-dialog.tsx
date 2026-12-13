@@ -36,6 +36,7 @@ import type { z } from 'zod'
 
 import { PageBody, PageHeader, PageShell } from '../../components/layout/page'
 import { Alert } from '../../components/ui/alert'
+import { ErrorAlert } from '../../components/ui/error-alert'
 import { Badge } from '../../components/ui/badge'
 import { Button } from '../../components/ui/button'
 import { Field } from '../../components/ui/field'
@@ -241,10 +242,12 @@ export function DeployApplicationView(props: DeployApplicationViewProps) {
                   setPick(next)
                 }}
               />
-              {connectError || connectGitHub.error ? (
+              {connectError ? (
                 <Alert variant="danger" role="alert">
-                  {connectError || describeError(connectGitHub.error).title}
+                  {connectError}
                 </Alert>
+              ) : connectGitHub.error ? (
+                <ErrorAlert error={connectGitHub.error} />
               ) : null}
               {!service && !initialPreset && hasAppsTab && activeTab !== 'apps' ? (
                 <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border-default bg-surface-base px-5 py-4">
@@ -739,7 +742,7 @@ function ConfigureDeployment({
     }),
     [service, projectId, name, reference, mode, autoPort, suggestedPort, port, environment, kind, githubSource, ref, builder, argv, selectedSize, readiness, canAutoPort, automationAvailable, autoDeploy, prPreviews],
   )
-  const failure = error || (deploy.error ? describeError(deploy.error).title : '')
+  const deployFailure = deploy.error ? describeError(deploy.error) : undefined
   const title = service ? `Deploy ${service.name}` : initialPreset?.title ?? 'Deploy an app'
   const advancedSummary = [
     directory.trim() ? `Root ${directory.trim()}` : null,
@@ -1375,11 +1378,15 @@ function ConfigureDeployment({
               })}
 
               <div className="space-y-3 border-t border-border-subtle p-4">
-                {failure ? (
+                {error ? (
                   <Alert variant="danger" role="alert">
-                    {failure}
+                    {error}
                     {!service && created.current ? <p className="mt-1">The app was created. Deploy again, or open it to review.</p> : null}
                   </Alert>
+                ) : deployFailure ? (
+                  <ErrorAlert failure={deployFailure}>
+                    {!service && created.current ? 'The app was created. Deploy again, or open it to review.' : null}
+                  </ErrorAlert>
                 ) : null}
                 <Button type="submit" variant="primary" size="lg" className="w-full justify-center" loading={busy}>
                   {busy ? 'Deploying…' : 'Deploy'}

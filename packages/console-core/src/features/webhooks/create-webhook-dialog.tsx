@@ -9,6 +9,7 @@ import {
 import { Check } from 'lucide-react'
 
 import { Alert } from '../../components/ui/alert'
+import { ErrorAlert } from '../../components/ui/error-alert'
 import { Badge } from '../../components/ui/badge'
 import { Button } from '../../components/ui/button'
 import { CodeBlock } from '../../components/ui/code-block'
@@ -245,9 +246,7 @@ export function CreateWebhookDialog({
               ) : null}
 
               {failure === undefined ? null : (
-                <Alert variant="danger" title={failure.title}>
-                  {failure.hint}
-                </Alert>
+                <ErrorAlert failure={failure} />
               )}
             </div>
 

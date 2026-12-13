@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 
 import { defaultRequestSchemas, type Schedule } from '@corevelos/contract'
 
-import { Alert } from '../../components/ui/alert'
+import { ErrorAlert } from '../../components/ui/error-alert'
 import { Button } from '../../components/ui/button'
 import {
   Dialog,
@@ -133,9 +133,7 @@ export function EditScheduleDialog({
           </Field>
 
           {failure === undefined ? null : (
-            <Alert variant="danger" title={failure.title}>
-              {failure.hint}
-            </Alert>
+            <ErrorAlert failure={failure} />
           )}
         </div>
 

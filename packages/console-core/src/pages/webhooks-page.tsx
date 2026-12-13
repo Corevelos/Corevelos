@@ -7,7 +7,7 @@ import type { CreateWebhookResponse, RotateWebhookResponse, WebhookEndpoint } fr
 import { Plus, RotateCcw, ShieldCheck, Webhook as WebhookIcon, Zap } from 'lucide-react'
 
 import { ConfirmDialog } from '../components/confirm-dialog'
-import { Alert } from '../components/ui/alert'
+import { ErrorAlert } from '../components/ui/error-alert'
 import { Badge } from '../components/ui/badge'
 import { Button } from '../components/ui/button'
 import { CodeBlock } from '../components/ui/code-block'
@@ -127,9 +127,7 @@ export function WebhooksPage({ selected }: { selected?: string }) {
       <PageBody aria-label="Webhooks content">
 
         {query.isError ? (
-          <Alert variant="danger" title={describeError(query.error).title}>
-            {describeError(query.error).hint}
-          </Alert>
+          <ErrorAlert error={query.error} />
         ) : null}
 
         {selectedRecord !== undefined ? (
@@ -277,9 +275,7 @@ export function WebhooksPage({ selected }: { selected?: string }) {
               receiver is ready to update, not before.
             </p>
             {rotationFailure === undefined ? null : (
-              <Alert variant="danger" title={rotationFailure.title}>
-                {rotationFailure.hint}
-              </Alert>
+              <ErrorAlert failure={rotationFailure} />
             )}
           </div>
         }

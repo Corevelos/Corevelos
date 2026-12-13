@@ -19,7 +19,7 @@ import { TooltipProvider } from '@corevelos/console-core/components/ui/tooltip'
 import { ApplicationWorkspace } from '@corevelos/console-core/features/networking/applications'
 import { hostingKeys } from '@corevelos/console-core/features/networking/api'
 import { ReleasesPanel, releaseStatusMeta } from '@corevelos/console-core/features/networking/releases-panel'
-import { ApiError, describeError } from '@corevelos/console-core/lib/api/errors'
+import { ApiError, describeBillingNoticeText, describeError } from '@corevelos/console-core/lib/api/errors'
 import { summarizeReleaseFailure } from '@corevelos/console-core/lib/hosting-display'
 import { SettingsPage } from '@corevelos/console-core/features/settings/settings-page'
 import { WorkspaceHeader } from '@corevelos/console-core/features/velos/workspace-header'
@@ -392,4 +392,35 @@ test('Free Trial cleanup, deadline, and disk-cap messages render calm guidance a
     }),
   )
   assert.match(pausedCapErr.hint ?? '', /automatic cleanup/i)
+  assert.equal(pausedCapErr.tone, 'neutral')
+  assert.equal(pausedCapErr.billingAction, true)
+
+  const trialExpiredErr = describeError(
+    new ApiError({
+      status: 402,
+      code: 'payment_required',
+      message: 'Free trial ended. Add credits in Billing to continue.',
+      details: { reason: 'trial_expired', trialExpired: true, enforcementState: 'pause_locked' },
+    }),
+  )
+  assert.equal(trialExpiredErr.title, 'Free trial ended')
+  assert.equal(trialExpiredErr.tone, 'neutral')
+  assert.equal(trialExpiredErr.billingAction, true)
+
+  const adminHoldErr = describeError(
+    new ApiError({
+      status: 402,
+      code: 'payment_required',
+      message: 'Workspace restricted.',
+      details: { enforcementState: 'suspended', enforcementSource: 'admin' },
+    }),
+  )
+  assert.equal(adminHoldErr.title, 'Workspace restricted')
+  assert.equal(adminHoldErr.tone, 'warn')
+  assert.equal(adminHoldErr.billingAction, undefined)
+
+  const velosTrialText = describeBillingNoticeText('Your 14-day Free Trial has expired. Purchase a credit pack to continue.')
+  assert.equal(velosTrialText?.title, 'Free trial ended')
+  assert.equal(velosTrialText?.tone, 'neutral')
+  assert.equal(velosTrialText?.billingAction, true)
 })

@@ -17,7 +17,7 @@ import { Suspense, lazy, useEffect, useState } from 'react'
 import { Group, Panel, Separator as PanelSeparator } from 'react-resizable-panels'
 import { z } from 'zod'
 
-import { Alert } from '../components/ui/alert'
+import { ErrorAlert } from '../components/ui/error-alert'
 import { Button } from '../components/ui/button'
 import { toolbarControlClassName } from '../components/ui/control-styles'
 import { CopyButton } from '../components/ui/copy-button'
@@ -31,7 +31,7 @@ import { Inspector } from '../features/sandboxes/inspector'
 import { SandboxActionsMenu } from '../features/sandboxes/sandbox-actions'
 import { Lifetime, StateBadge } from '../features/sandboxes/sandbox-state'
 import { SnapshotsPanel } from '../features/sandboxes/snapshots-panel'
-import { describeError, isNotFound } from '../lib/api/errors'
+import { isNotFound } from '../lib/api/errors'
 import { useGuestRoots, useSandbox } from '../lib/api/core-hooks'
 import { truncateId } from '../lib/format'
 import { WorkspaceSearchSchema } from '../lib/core-url-state'
@@ -129,12 +129,9 @@ function ExplorerPane({
   }
 
   if (roots.isError) {
-    const { title, hint } = describeError(roots.error)
     return (
       <div className="p-3">
-        <Alert variant="danger" title={title}>
-          {hint}
-        </Alert>
+        <ErrorAlert error={roots.error} />
       </div>
     )
   }
@@ -202,16 +199,13 @@ export function SandboxDetailPage({
             features.billing ? (
               <>
                 <span className="font-mono text-text-secondary">{sandboxId}</span> is no longer
-                active in this workspace. Temporary Free Trial machines automatically stop after 1
-                hour, auto-pause after 5 minutes idle, and are deleted after 4 hours paused to keep
-                shared capacity fast. Add credits in Billing for unlimited uptime and persistent
-                storage.
+                active. Temporary trial machines stop automatically — add credits in Billing for
+                unlimited uptime and persistent storage.
               </>
             ) : (
               <>
                 <span className="font-mono text-text-secondary">{sandboxId}</span> is no longer
-                available in this workspace. It may have been deleted or reclaimed at the end of
-                its lifetime or idle pause window.
+                available in this workspace.
               </>
             )
           }
@@ -234,12 +228,9 @@ export function SandboxDetailPage({
       )
     }
 
-    const { title, hint } = describeError(query.error)
     return (
       <div className="p-6">
-        <Alert variant="danger" title={title}>
-          {hint}
-        </Alert>
+        <ErrorAlert error={query.error} />
       </div>
     )
   }
