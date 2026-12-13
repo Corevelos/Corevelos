@@ -401,7 +401,7 @@ export class ManagedDatabaseService {
   ): Promise<string> {
     const startClass = (await this.policy.startClassFor?.(this.subjectOf(actor))) ?? 'paid'
     const cpu = Math.max(1000, Math.ceil(options.cpuMilli / 1000) * 1000)
-    const memory = Math.max(256, Math.ceil(options.memoryMib / 128) * 128)
+    const memory = Math.max(2048, Math.ceil(options.memoryMib / 128) * 128)
     const rootfsMib = Math.max(2048, Math.ceil((options.storageMib + 1024) / 512) * 512)
     const created = await this.sandboxes.createSandbox(
       actor,
@@ -416,8 +416,8 @@ export class ManagedDatabaseService {
         rootfsSize: `${rootfsMib}Mi`,
         restartPolicy: 'OnFailure',
         livenessProbe: {
-          tcpSocket: { port: 5432 },
-          initialDelaySecond: 30,
+          httpGet: { port: 49983, path: '/health' },
+          initialDelaySecond: 15,
           periodSecond: 15,
           probeTimeoutSecond: 3,
           failureThreshold: 3,

@@ -37,6 +37,7 @@ import json
 import os
 import pwd
 import re
+import resource
 import shutil
 import signal
 import socket
@@ -136,6 +137,13 @@ def run_as_postgres(
         merged_env.update(env)
 
     def demote() -> None:
+        try:
+            soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+            target = min(65536, hard if hard != resource.RLIM_INFINITY else 65536)
+            if soft < target:
+                resource.setrlimit(resource.RLIMIT_NOFILE, (target, hard))
+        except (OSError, ValueError):
+            pass
         os.setgid(gid)
         os.setuid(uid)
 
@@ -156,15 +164,66 @@ def run_as_postgres(
     return proc
 
 
+def detect_guest_resources() -> tuple[int, int]:
+    """Read live online vCPU count and MemTotal MiB inside the MicroVM (post-hotplug)."""
+    cpus = max(1, os.cpu_count() or 1)
+    mem_mib = 0
+    try:
+        with open("/proc/meminfo", encoding="utf-8") as fh:
+            for line in fh:
+                if line.startswith("MemTotal:"):
+                    parts = line.split()
+                    if len(parts) >= 2:
+                        mem_mib = max(256, int(parts[1]) // 1024)
+                    break
+    except OSError:
+        pass
+    return cpus, mem_mib
+
+
+def ensure_shm_size(memory_mib: int) -> None:
+    """
+    Ensure /dev/shm is large enough for PostgreSQL dynamic shared memory
+    segments (parallel queries, pgvector HNSW builds) on bigger hotplugged VMs
+    (4-32 GiB RAM), where container defaults are often only 64 MiB.
+    Best-effort and non-fatal in unprivileged containers.
+    """
+    if os.geteuid() != 0 or not os.path.isdir("/dev/shm"):
+        return
+    target_mib = max(256, min(memory_mib // 2, 8192))
+    try:
+        st = os.statvfs("/dev/shm")
+        current_mib = (st.f_frsize * st.f_blocks) // (1024 * 1024)
+        if current_mib >= target_mib:
+            return
+        subprocess.run(
+            ["mount", "-o", f"remount,size={target_mib}M", "/dev/shm"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
 def compute_pg_tuning(cpu_milli: int, memory_mib: int) -> dict[str, str]:
+    live_cpus, live_mem_mib = detect_guest_resources()
+    # Respect requested memory, but never tune above actual live guest MemTotal
+    # (prevents OOM if invoked in a constrained container/VM).
     mem = max(256, int(memory_mib))
-    cpus = max(1, int((cpu_milli + 500) // 1000))
+    if live_mem_mib > 0:
+        mem = min(mem, max(256, live_mem_mib))
+    cpus = max(1, min(live_cpus, int((cpu_milli + 500) // 1000)))
     shared_buffers_mb = max(64, min(mem // 4, 8192))
     effective_cache_mb = max(128, (mem * 3) // 4)
-    maintenance_mb = max(32, min(mem // 16, 1024))
+    maintenance_mb = max(32, min(mem // 16, 2048))
     max_conns = max(50, min(500, mem // 8))
-    work_mem_mb = max(2, min(32, (mem - shared_buffers_mb) // max(max_conns * 3, 1)))
+    work_mem_mb = max(2, min(64, (mem - shared_buffers_mb) // max(max_conns * 3, 1)))
     wal_buffers_mb = max(4, min(16, shared_buffers_mb // 32))
+    max_workers = max(4, min(32, cpus * 2))
+    max_parallel = max(2, min(16, cpus))
+    max_parallel_per_gather = max(1, min(8, max(1, cpus // 2) if cpus >= 2 else 1))
     return {
         "shared_buffers": f"{shared_buffers_mb}MB",
         "effective_cache_size": f"{effective_cache_mb}MB",
@@ -172,9 +231,10 @@ def compute_pg_tuning(cpu_milli: int, memory_mib: int) -> dict[str, str]:
         "work_mem": f"{work_mem_mb}MB",
         "wal_buffers": f"{wal_buffers_mb}MB",
         "max_connections": str(max_conns),
-        "max_worker_processes": str(max(4, cpus * 2)),
-        "max_parallel_workers_per_gather": str(max(1, min(4, cpus))),
-        "max_parallel_workers": str(max(2, cpus * 2)),
+        "max_worker_processes": str(max_workers),
+        "max_parallel_workers_per_gather": str(max_parallel_per_gather),
+        "max_parallel_workers": str(max_parallel),
+        "max_parallel_maintenance_workers": str(max(1, min(4, cpus // 2) if cpus >= 2 else 1)),
     }
 
 
@@ -224,7 +284,7 @@ def write_pgbackrest_conf(stanza: str, backup_cfg: dict[str, Any] | None) -> boo
         "compress-level=3",
         "archive-async=y",
         f"spool-path={SPOOL_DIR}",
-        "process-max=2",
+        f"process-max={max(1, min(4, (os.cpu_count() or 1) // 2 or 1))}",
         "start-fast=y",
         "delta=y",
         "",
@@ -246,6 +306,7 @@ def write_pg_configs(
     stanza: str,
     backup_enabled: bool,
 ) -> None:
+    ensure_shm_size(memory_mib)
     tuning = compute_pg_tuning(cpu_milli, memory_mib)
     archive_lines = (
         [
@@ -304,8 +365,8 @@ def write_pg_configs(
 
 
 def write_pgbouncer_config(username: str, scram_or_pass: str, memory_mib: int) -> None:
-    default_pool = max(15, min(100, memory_mib // 20))
-    max_client = max(200, min(2000, memory_mib))
+    default_pool = max(20, min(200, memory_mib // 32))
+    max_client = max(500, min(4000, memory_mib // 4))
     ini = "\n".join(
         [
             "[databases]",

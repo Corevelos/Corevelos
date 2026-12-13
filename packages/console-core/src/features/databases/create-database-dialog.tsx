@@ -26,10 +26,11 @@ import { Switch } from '../../components/ui/switch'
 import { createDatabase, databaseKeys } from './api'
 
 const COMPUTE_PRESETS = [
-  { id: 'nano', label: 'Nano', cpuMilli: 500, memoryMib: 512, storageMib: 2048, hint: '0.5 vCPU · 512 MiB · Dev & Trial' },
-  { id: 'micro', label: 'Micro', cpuMilli: 1000, memoryMib: 1024, storageMib: 4096, hint: '1 vCPU · 1 GiB · Apps' },
-  { id: 'small', label: 'Small', cpuMilli: 2000, memoryMib: 2048, storageMib: 10240, hint: '2 vCPU · 2 GiB · Production' },
-  { id: 'medium', label: 'Medium', cpuMilli: 4000, memoryMib: 4096, storageMib: 25600, hint: '4 vCPU · 4 GiB · High Load' },
+  { id: 'starter', label: 'Starter', cpuMilli: 1000, memoryMib: 2048, storageMib: 4096, hint: '1 vCPU · 2 GiB · Default & Trial' },
+  { id: 'small', label: 'Small', cpuMilli: 2000, memoryMib: 4096, storageMib: 10240, hint: '2 vCPU · 4 GiB · Production' },
+  { id: 'medium', label: 'Medium', cpuMilli: 4000, memoryMib: 8192, storageMib: 20480, hint: '4 vCPU · 8 GiB · High Load' },
+  { id: 'large', label: 'Large', cpuMilli: 8000, memoryMib: 16384, storageMib: 20480, hint: '8 vCPU · 16 GiB · Analytics' },
+  { id: 'scale', label: 'Scale', cpuMilli: 16000, memoryMib: 32768, storageMib: 20480, hint: '16 vCPU · 32 GiB · Peak Throughput' },
 ] as const
 
 const QUICK_EXTENSIONS = ['vector', 'postgis', 'pg_trgm', 'pgcrypto', 'uuid-ossp', 'pg_cron', 'citext'] as const
@@ -50,7 +51,7 @@ export function CreateDatabaseDialog({
   const queryClient = useQueryClient()
   const [name, setName] = useState('')
   const [databaseName, setDatabaseName] = useState('app')
-  const [presetId, setPresetId] = useState<string>('micro')
+  const [presetId, setPresetId] = useState<string>('starter')
   const [storageMib, setStorageMib] = useState(4096)
   const [autoPause, setAutoPause] = useState(true)
   const [idleTimeoutSeconds, setIdleTimeoutSeconds] = useState(policy?.defaultIdlePauseSeconds ?? 300)
@@ -61,7 +62,7 @@ export function CreateDatabaseDialog({
   const [nameError, setNameError] = useState<string | null>(null)
   const [createdDb, setCreatedDb] = useState<ManagedDatabaseDetail | null>(null)
 
-  const selectedPreset = COMPUTE_PRESETS.find((p) => p.id === presetId) ?? COMPUTE_PRESETS[1]
+  const selectedPreset = COMPUTE_PRESETS.find((p) => p.id === presetId) ?? COMPUTE_PRESETS[0]
 
   const mutation = useMutation({
     mutationFn: () =>

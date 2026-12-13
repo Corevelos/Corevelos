@@ -158,6 +158,10 @@ jobs:
                   "tag": tag_override or m.get("tag", "v1"),
                   "platforms": m.get("platforms", "linux/amd64"),
                   "build_context": m.get("buildContext", f"templates/{slug}"),
+                  "cpu": str(m.get("cpu", 1000)),
+                  "memory": str(m.get("memory", 2048)),
+                  "max_cpu": str(m.get("maxCpu", 16000)),
+                  "max_memory": str(m.get("maxMemory", 32768)),
                   "disk": m.get("disk", "2G"),
                   "ports": json.dumps(m.get("ports", [49983])),
                   "probe_port": str(m.get("probePort", 49983)),
@@ -309,9 +313,11 @@ jobs:
             echo "\`\`\`bash"
             echo "cubemastercli tpl create-from-image \\"
             echo "  --image ${DIGEST_REF} \\"
-            echo "  --cpu 1000 --memory 2048 \\"
-            echo "  --max-cpu 16000 --max-memory 32768 \\"
+            echo "  --alias ${{ matrix.alias }} \\"
+            echo "  --cpu ${{ matrix.cpu }} --memory ${{ matrix.memory }} \\"
+            echo "  --max-cpu ${{ matrix.max_cpu }} --max-memory ${{ matrix.max_memory }} \\"
             echo "  --writable-layer-size ${{ matrix.disk }} \\"
+            echo "  --allow-internet-access \\"
             echo "  ${PORT_FLAGS} \\"
             echo "  --probe ${{ matrix.probe_port }} --probe-path ${{ matrix.probe_path }}"
             echo "\`\`\`"

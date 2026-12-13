@@ -139,7 +139,7 @@ export const CreateDatabaseBodySchema = z.object({
   databaseName: SqlIdentifierSchema.default('app'),
   username: SqlIdentifierSchema.default('corevelos_admin'),
   cpuMilli: z.number().int().min(500).max(16_000).default(1_000),
-  memoryMib: z.number().int().min(256).max(32_768).default(1_024),
+  memoryMib: z.number().int().min(256).max(32_768).default(2_048),
   storageMib: z.number().int().min(512).max(262_144).default(4_096),
   autoPause: z.boolean().default(true),
   idleTimeoutSeconds: z.number().int().min(60).max(86_400).default(300),
