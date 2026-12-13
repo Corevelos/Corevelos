@@ -10,9 +10,11 @@ import {
   DirectPgDatabaseExecutor,
   ManagedPgProxy,
   buildPgErrorResponse,
+  createRemotePgBackend,
   isClientIpAllowed,
   noopResourcePolicyHooks,
   parsePgEndpointLabel,
+  type BackendTcpEndpoint,
   type DatabasePolicy,
   type ResourcePolicyHooks,
 } from '@corevelos/control-plane'
@@ -65,7 +67,8 @@ function generateSelfSignedCert(): { cert: Buffer; key: Buffer; cleanup: () => v
 async function createTestHarness(options?: {
   backupConfigured?: boolean
   databasePolicy?: DatabasePolicy | null
-  resolveBackend?: (record: { id: string; slug: string }, opts: { pooled: boolean }) => Promise<{ host: string; port: number }>
+  edgeToken?: string
+  resolveBackend?: (record: { id: string; slug: string }, opts: { pooled: boolean }) => Promise<BackendTcpEndpoint>
 }) {
   const schema = await createOssSchemaDb({ connectionString: TEST_DB_URL })
   const studioSchema = `studio_${schema.schema.slice(5)}`
@@ -93,6 +96,7 @@ async function createTestHarness(options?: {
     MANAGED_PG_ENABLED: 'true',
     MANAGED_PG_TEMPLATE_ID: 'tpl-base',
     MANAGED_PG_DOMAIN: 'db.corevelos.test',
+    ...(options?.edgeToken ? { MANAGED_PG_EDGE_TOKEN: options.edgeToken } : {}),
     MANAGED_PG_PUBLIC_PORT: '5432',
     MANAGED_PG_PROXY_PORT: '0',
     ...(options?.backupConfigured
@@ -673,4 +677,112 @@ test('MCP server exposes Managed PostgreSQL tools in full/agent profiles', async
     await h.close()
   }
 })
+
+test('remote Managed PG edge endpoints enforce bearer auth, wake on resolve, and route localNodeIp via sandboxHost', async () => {
+  const edgeToken = 'test-managed-pg-edge-token-0123456789abcdef'
+  const pgTarget = parsePgConnectionUrl(TEST_DB_URL)
+  const h = await createTestHarness({
+    edgeToken,
+    // Simulate a same-host Cube compute node where hostIP:hostPort is PREROUTING DNAT
+    // (unreachable locally on port 1) while sandboxHost:sandboxPort reaches PostgreSQL directly.
+    resolveBackend: async () => ({
+      host: '10.72.1.2',
+      port: 1,
+      sandboxHost: pgTarget.host,
+      sandboxPort: pgTarget.port,
+    }),
+  })
+  const tlsCreds = generateSelfSignedCert()
+  let proxy: ManagedPgProxy | undefined
+  try {
+    // Missing or wrong bearer token must return 404 (not reveal internal edge endpoint)
+    const noAuth = await h.app.inject({ method: 'POST', url: '/api/v1/databases/edge/health', payload: {} })
+    assert.equal(noAuth.statusCode, 404)
+    const badAuth = await h.app.inject({
+      method: 'POST',
+      url: '/api/v1/databases/edge/health',
+      headers: { authorization: 'Bearer wrong-token-0123456789abcdef' },
+      payload: {},
+    })
+    assert.equal(badAuth.statusCode, 404)
+
+    // Start real HTTP listener so createRemotePgBackend can talk over fetch()
+    const baseUrl = await h.app.listen({ host: '127.0.0.1', port: 0 })
+
+    // Create + pause a database
+    const createRes = await h.app.inject({
+      method: 'POST',
+      url: '/api/v1/databases',
+      payload: { name: 'edge-wake-db' },
+    })
+    assert.equal(createRes.statusCode, 201, createRes.body)
+    const db = createRes.json<{ id: string; slug: string }>()
+
+    const pauseRes = await h.app.inject({ method: 'POST', url: `/api/v1/databases/${db.id}/pause` })
+    assert.equal(pauseRes.statusCode, 200)
+
+    const remoteBackend = createRemotePgBackend({
+      controlUrl: baseUrl,
+      token: edgeToken,
+    })
+    await remoteBackend.checkHealth()
+
+    // Direct postgres superuser probe must fail with 403 BEFORE waking
+    await assert.rejects(
+      () =>
+        remoteBackend.resolveProxyConnection({
+          slug: db.slug,
+          pooled: false,
+          clientIp: '203.0.113.10',
+          startupUser: 'postgres',
+        }),
+      /superuser/i,
+    )
+    const stillPaused = (
+      await h.app.inject({ method: 'GET', url: `/api/v1/databases/${db.id}` })
+    ).json<{ state: string }>()
+    assert.equal(stillPaused.state, 'paused')
+
+    // Start ManagedPgProxy with remoteBackend + localNodeIp='10.72.1.2'
+    proxy = new ManagedPgProxy({
+      service: remoteBackend,
+      domain: 'db.corevelos.test',
+      host: '127.0.0.1',
+      port: 0,
+      tls: { cert: tlsCreds.cert, key: tlsCreds.key },
+      requireTls: true,
+      localNodeIp: '10.72.1.2',
+      logger: h.app.log,
+    })
+    const addr = await proxy.listen()
+
+    // Connect real node-pg client with TLS SNI -> wakes VM + dials sandboxHost directly!
+    const client = new Client({
+      host: '127.0.0.1',
+      port: addr.port,
+      user: pgTarget.user,
+      password: pgTarget.password,
+      database: pgTarget.database,
+      ssl: {
+        rejectUnauthorized: false,
+        servername: `${db.slug}.db.corevelos.test`,
+      },
+    })
+    await client.connect()
+    const res = await client.query('SELECT 42 AS answer')
+    assert.equal(res.rows[0]?.answer, 42)
+    await client.end()
+
+    const nowRunning = (
+      await h.app.inject({ method: 'GET', url: `/api/v1/databases/${db.id}` })
+    ).json<{ state: string }>()
+    assert.equal(nowRunning.state, 'running')
+  } finally {
+    if (proxy) await proxy.close()
+    tlsCreds.cleanup()
+    h.app.server.closeAllConnections?.()
+    await h.close()
+  }
+})
+
 

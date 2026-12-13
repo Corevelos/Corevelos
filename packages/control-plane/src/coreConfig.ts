@@ -181,6 +181,8 @@ export const CoreEnvSchema = z.object({
   MANAGED_PG_TLS_CERT_PATH: z.string().trim().default(''),
   MANAGED_PG_TLS_KEY_PATH: z.string().trim().default(''),
   MANAGED_PG_ENCRYPTION_KEY: z.string().trim().default(''),
+  /** Bearer secret authenticating remote `databases/edge.js` SNI proxies calling `/api/v1/databases/edge/*`. */
+  MANAGED_PG_EDGE_TOKEN: z.string().trim().default(''),
   MANAGED_PG_REAPER_POLL_MS: z.coerce.number().int().min(0).max(3_600_000).default(30_000),
   MANAGED_PG_DEFAULT_IDLE_PAUSE_SECONDS: z.coerce.number().int().min(60).max(86_400).default(300),
   MANAGED_PG_DEFAULT_COLD_ARCHIVE_SECONDS: z.coerce.number().int().min(0).max(90 * 86_400).default(1_800),

@@ -125,6 +125,7 @@ export * from './databases/ipAllowlist.js'
 export * from './databases/service.js'
 export * from './databases/reaper.js'
 export * from './databases/pgProxy.js'
+export * from './databases/edge.js'
 
 // Fastify plugins & routes
 export { default as openapiPlugin, DOCS_ROUTE_PREFIX, type OpenApiPluginOptions } from './plugins/openapi.js'

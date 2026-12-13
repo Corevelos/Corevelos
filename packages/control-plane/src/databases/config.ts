@@ -27,6 +27,7 @@ const ManagedDatabaseEnvSchema = z.object({
   MANAGED_PG_PROXY_PORT: z.coerce.number().int().min(0).max(65_535).default(0),
   MANAGED_PG_TLS_CERT_PATH: z.string().trim().default(''),
   MANAGED_PG_TLS_KEY_PATH: z.string().trim().default(''),
+  MANAGED_PG_EDGE_TOKEN: z.string().trim().default(''),
   MANAGED_PG_REAPER_POLL_MS: z.coerce.number().int().min(5_000).max(3_600_000).default(30_000),
   MANAGED_PG_DEFAULT_IDLE_PAUSE_SECONDS: z.coerce.number().int().min(0).max(86_400).default(300),
   MANAGED_PG_DEFAULT_COLD_ARCHIVE_SECONDS: z.coerce.number().int().min(0).max(30 * 86_400).default(900),
@@ -59,6 +60,7 @@ export interface ManagedDatabaseConfig {
   proxyPort: number
   tlsCertPath: string
   tlsKeyPath: string
+  edgeToken: string
   reaperPollMs: number
   defaultIdlePauseSeconds: number
   defaultColdArchiveSeconds: number
@@ -76,6 +78,7 @@ type ManagedDatabaseConfigFields = Pick<
   | 'MANAGED_PG_PROXY_PORT'
   | 'MANAGED_PG_TLS_CERT_PATH'
   | 'MANAGED_PG_TLS_KEY_PATH'
+  | 'MANAGED_PG_EDGE_TOKEN'
   | 'MANAGED_PG_REAPER_POLL_MS'
   | 'MANAGED_PG_DEFAULT_IDLE_PAUSE_SECONDS'
   | 'MANAGED_PG_DEFAULT_COLD_ARCHIVE_SECONDS'
@@ -114,6 +117,7 @@ export function readManagedDatabaseConfig(config: ManagedDatabaseConfigFields): 
     proxyPort: config.MANAGED_PG_PROXY_PORT,
     tlsCertPath: config.MANAGED_PG_TLS_CERT_PATH,
     tlsKeyPath: config.MANAGED_PG_TLS_KEY_PATH,
+    edgeToken: config.MANAGED_PG_EDGE_TOKEN,
     reaperPollMs: config.MANAGED_PG_REAPER_POLL_MS,
     defaultIdlePauseSeconds: config.MANAGED_PG_DEFAULT_IDLE_PAUSE_SECONDS,
     defaultColdArchiveSeconds: config.MANAGED_PG_DEFAULT_COLD_ARCHIVE_SECONDS,

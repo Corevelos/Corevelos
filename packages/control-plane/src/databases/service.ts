@@ -74,6 +74,10 @@ import type { ManagedDatabaseRecord, PgManagedDatabaseStore } from './store.js'
 export interface BackendTcpEndpoint {
   host: string
   port: number
+  /** Direct in-node MicroVM IP (`sandboxIP`) for same-host edge proxies that bypass PREROUTING DNAT. */
+  sandboxHost?: string
+  /** Direct in-node MicroVM port (`5432` or `6432`) paired with `sandboxHost`. */
+  sandboxPort?: number
 }
 
 export type ResolveBackendEndpoint = (
@@ -715,7 +719,7 @@ export class ManagedDatabaseService {
     }
 
     try {
-      const wantPrePauseBackup = Boolean(this.config.backup && claimed.pitrEnabled && claimed.coldArchiveAfterPauseSeconds > 0)
+      const wantPrePauseBackup = Boolean(this.config.backup && claimed.pitrEnabled)
       const quiesce = await this.executor.quiesce(this.targetFor(actor, claimed), {
         stanza: claimed.backupStanza,
         takeBackup: wantPrePauseBackup,
@@ -1676,7 +1680,11 @@ export class ManagedDatabaseService {
     const targetPort = options.pooled ? 6432 : 5432
     const mapped = await this.cubeApi.getExposedPort(record.sandboxId, targetPort)
     if (mapped.hostIP && mapped.hostPort) {
-      return { host: mapped.hostIP, port: mapped.hostPort }
+      return {
+        host: mapped.hostIP,
+        port: mapped.hostPort,
+        ...(mapped.sandboxIP ? { sandboxHost: mapped.sandboxIP, sandboxPort: targetPort } : {}),
+      }
     }
     if (mapped.sandboxIP) {
       return { host: mapped.sandboxIP, port: targetPort }
@@ -1686,7 +1694,21 @@ export class ManagedDatabaseService {
     if (!host || !Number.isInteger(port) || port < 1) {
       throw new AppError(502, 'upstream_error', `Invalid backend endpoint returned for database '${record.id}'.`)
     }
-    return { host, port }
+    return {
+      host,
+      port,
+      ...(mapped.sandboxIP ? { sandboxHost: mapped.sandboxIP, sandboxPort: targetPort } : {}),
+    }
+  }
+
+  /** Configured bearer secret for remote `databases/edge.js` proxies (empty disables `/edge/*`). */
+  get edgeToken(): string {
+    return this.config.edgeToken
+  }
+
+  /** Lightweight store check called by remote edge proxies on startup. */
+  async checkEdgeHealth(): Promise<void> {
+    await this.store.getBySlug('__edge_healthcheck__')
   }
 
   async recordProxyConnectionDelta(databaseId: string, delta: 1 | -1): Promise<void> {

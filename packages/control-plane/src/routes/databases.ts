@@ -6,6 +6,7 @@
  * backups & restore, curated extensions, live metrics/logs, and the Database
  * Studio SQL / Table / Row CRUD surface.
  */
+import { timingSafeEqual } from 'node:crypto'
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod'
 import {
   BranchDatabaseBodySchema,
@@ -44,7 +45,7 @@ import {
 } from '@corevelos/contract'
 import { z } from 'zod'
 
-import { AppError } from '../errors.js'
+import { AppError, notFound } from '../errors.js'
 import { requireUser } from '../ports/auth.js'
 
 const ERRORS = {
@@ -63,9 +64,40 @@ const TableDetailQuerySchema = z.object({
   schema: SqlIdentifierSchema.default('public'),
 })
 
-const databaseRoutes: FastifyPluginAsyncZod = async (fastify) => {
-  fastify.addHook('preHandler', fastify.authenticate)
+const EdgeResolveBodySchema = z.object({
+  slug: z.string().trim().min(1).max(128),
+  pooled: z.boolean().default(false),
+  clientIp: z.string().trim().max(128).optional(),
+  startupUser: z.string().trim().max(128).optional(),
+  startupDatabase: z.string().trim().max(128).optional(),
+})
 
+const EdgeResolveResponseSchema = z.object({
+  databaseId: z.string(),
+  endpoint: z.object({
+    host: z.string(),
+    port: z.number().int(),
+    sandboxHost: z.string().optional(),
+    sandboxPort: z.number().int().optional(),
+  }),
+  wokeMs: z.number().nullable(),
+})
+
+const EdgeConnectionBodySchema = z.object({
+  databaseId: z.string().trim().min(1).max(128),
+  delta: z.union([z.literal(1), z.literal(-1)]),
+})
+
+function pgEdgeAuthorized(header: string | undefined, configuredToken: string): boolean {
+  if (!configuredToken || configuredToken.length < 16 || !header) return false
+  const prefix = 'Bearer '
+  if (!header.startsWith(prefix)) return false
+  const provided = Buffer.from(header.slice(prefix.length))
+  const expected = Buffer.from(configuredToken)
+  return provided.length === expected.length && timingSafeEqual(provided, expected)
+}
+
+const databaseRoutes: FastifyPluginAsyncZod = async (fastify) => {
   const svc = () => {
     if (!fastify.databases) {
       throw new AppError(503, 'upstream_unavailable', 'Managed PostgreSQL service is not enabled on this server.')
@@ -73,9 +105,68 @@ const databaseRoutes: FastifyPluginAsyncZod = async (fastify) => {
     return fastify.databases
   }
 
+  const assertEdgeAuth = async (authorization: string | undefined) => {
+    const token = fastify.databases?.edgeToken ?? ''
+    if (!pgEdgeAuthorized(authorization, token)) {
+      throw notFound('Route not found.')
+    }
+  }
+
+  // ── Internal Edge Proxy Endpoints (authenticated by MANAGED_PG_EDGE_TOKEN) ─
+
+  fastify.post(
+    '/edge/health',
+    {
+      config: { rateLimit: false },
+      bodyLimit: 1024,
+      onRequest: async (request) => assertEdgeAuth(request.headers.authorization),
+      schema: { hide: true, response: { 200: z.object({ ok: z.literal(true) }) } },
+    },
+    async (_request, reply) => {
+      reply.header('Cache-Control', 'no-store')
+      await svc().checkEdgeHealth()
+      return { ok: true as const }
+    },
+  )
+
+  fastify.post(
+    '/edge/resolve',
+    {
+      config: { rateLimit: false },
+      bodyLimit: 2048,
+      onRequest: async (request) => assertEdgeAuth(request.headers.authorization),
+      schema: { hide: true, body: EdgeResolveBodySchema, response: { 200: EdgeResolveResponseSchema, ...ERRORS } },
+    },
+    async (request, reply) => {
+      reply.header('Cache-Control', 'no-store')
+      return svc().resolveProxyConnection(request.body)
+    },
+  )
+
+  fastify.post(
+    '/edge/connection',
+    {
+      config: { rateLimit: false },
+      bodyLimit: 1024,
+      onRequest: async (request) => assertEdgeAuth(request.headers.authorization),
+      schema: { hide: true, body: EdgeConnectionBodySchema, response: { 200: z.object({ ok: z.literal(true) }) } },
+    },
+    async (request, reply) => {
+      reply.header('Cache-Control', 'no-store')
+      await svc().recordProxyConnectionDelta(request.body.databaseId, request.body.delta)
+      return { ok: true as const }
+    },
+  )
+
+  // ── User-Authenticated Management & Studio Routes ─────────────────────────
+
+  await fastify.register(async (authed) => {
+    authed.addHook('preHandler', fastify.authenticate)
+    const routes = authed.withTypeProvider<import('fastify-type-provider-zod').ZodTypeProvider>()
+
   // ── Core CRUD & Lifecycle ─────────────────────────────────────────────────
 
-  fastify.get(
+  routes.get(
     '/',
     {
       schema: {
@@ -89,7 +180,7 @@ const databaseRoutes: FastifyPluginAsyncZod = async (fastify) => {
     async (request) => svc().list(requireUser(request), request.query),
   )
 
-  fastify.post(
+  routes.post(
     '/',
     {
       schema: {
@@ -106,7 +197,7 @@ const databaseRoutes: FastifyPluginAsyncZod = async (fastify) => {
     },
   )
 
-  fastify.get(
+  routes.get(
     '/:databaseId',
     {
       schema: {
@@ -120,7 +211,7 @@ const databaseRoutes: FastifyPluginAsyncZod = async (fastify) => {
     async (request) => svc().get(requireUser(request), request.params.databaseId),
   )
 
-  fastify.patch(
+  routes.patch(
     '/:databaseId',
     {
       schema: {
@@ -135,7 +226,7 @@ const databaseRoutes: FastifyPluginAsyncZod = async (fastify) => {
     async (request) => svc().update(requireUser(request), request.params.databaseId, request.body),
   )
 
-  fastify.delete(
+  routes.delete(
     '/:databaseId',
     {
       schema: {
@@ -151,7 +242,7 @@ const databaseRoutes: FastifyPluginAsyncZod = async (fastify) => {
 
   // ── Credentials ───────────────────────────────────────────────────────────
 
-  fastify.post(
+  routes.post(
     '/:databaseId/connection-string',
     {
       schema: {
@@ -165,7 +256,7 @@ const databaseRoutes: FastifyPluginAsyncZod = async (fastify) => {
     async (request) => svc().revealConnection(requireUser(request), request.params.databaseId),
   )
 
-  fastify.post(
+  routes.post(
     '/:databaseId/rotate-password',
     {
       schema: {
@@ -181,7 +272,7 @@ const databaseRoutes: FastifyPluginAsyncZod = async (fastify) => {
 
   // ── Pause / Resume / Cold Archive ─────────────────────────────────────────
 
-  fastify.post(
+  routes.post(
     '/:databaseId/pause',
     {
       schema: {
@@ -195,7 +286,7 @@ const databaseRoutes: FastifyPluginAsyncZod = async (fastify) => {
     async (request) => svc().pause(requireUser(request), request.params.databaseId, { reason: 'manual' }),
   )
 
-  fastify.post(
+  routes.post(
     '/:databaseId/resume',
     {
       schema: {
@@ -209,7 +300,7 @@ const databaseRoutes: FastifyPluginAsyncZod = async (fastify) => {
     async (request) => svc().resume(requireUser(request), request.params.databaseId),
   )
 
-  fastify.post(
+  routes.post(
     '/:databaseId/archive',
     {
       schema: {
@@ -225,7 +316,7 @@ const databaseRoutes: FastifyPluginAsyncZod = async (fastify) => {
 
   // ── Instant CoW & PITR Branching ──────────────────────────────────────────
 
-  fastify.post(
+  routes.post(
     '/:databaseId/branches',
     {
       schema: {
@@ -245,7 +336,7 @@ const databaseRoutes: FastifyPluginAsyncZod = async (fastify) => {
 
   // ── Backups & PITR Restore ────────────────────────────────────────────────
 
-  fastify.get(
+  routes.get(
     '/:databaseId/backups',
     {
       schema: {
@@ -259,7 +350,7 @@ const databaseRoutes: FastifyPluginAsyncZod = async (fastify) => {
     async (request) => svc().listBackups(requireUser(request), request.params.databaseId),
   )
 
-  fastify.post(
+  routes.post(
     '/:databaseId/backups',
     {
       schema: {
@@ -277,7 +368,7 @@ const databaseRoutes: FastifyPluginAsyncZod = async (fastify) => {
     },
   )
 
-  fastify.post(
+  routes.post(
     '/:databaseId/restore',
     {
       schema: {
@@ -297,7 +388,7 @@ const databaseRoutes: FastifyPluginAsyncZod = async (fastify) => {
 
   // ── Extensions ────────────────────────────────────────────────────────────
 
-  fastify.get(
+  routes.get(
     '/:databaseId/extensions',
     {
       schema: {
@@ -311,7 +402,7 @@ const databaseRoutes: FastifyPluginAsyncZod = async (fastify) => {
     async (request) => svc().listExtensions(requireUser(request), request.params.databaseId),
   )
 
-  fastify.post(
+  routes.post(
     '/:databaseId/extensions',
     {
       schema: {
@@ -326,7 +417,7 @@ const databaseRoutes: FastifyPluginAsyncZod = async (fastify) => {
     async (request) => svc().enableExtension(requireUser(request), request.params.databaseId, request.body),
   )
 
-  fastify.delete(
+  routes.delete(
     '/:databaseId/extensions/:extensionName',
     {
       schema: {
@@ -343,7 +434,7 @@ const databaseRoutes: FastifyPluginAsyncZod = async (fastify) => {
 
   // ── Database Studio (Tables, Rows, SQL Editor, Metrics, Logs) ─────────────
 
-  fastify.get(
+  routes.get(
     '/:databaseId/studio/tables',
     {
       schema: {
@@ -359,7 +450,7 @@ const databaseRoutes: FastifyPluginAsyncZod = async (fastify) => {
       svc().listTables(requireUser(request), request.params.databaseId, request.query.schema),
   )
 
-  fastify.get(
+  routes.get(
     '/:databaseId/studio/tables/:tableName',
     {
       schema: {
@@ -380,7 +471,7 @@ const databaseRoutes: FastifyPluginAsyncZod = async (fastify) => {
       ),
   )
 
-  fastify.get(
+  routes.get(
     '/:databaseId/studio/tables/:tableName/rows',
     {
       schema: {
@@ -401,7 +492,7 @@ const databaseRoutes: FastifyPluginAsyncZod = async (fastify) => {
       ),
   )
 
-  fastify.post(
+  routes.post(
     '/:databaseId/studio/tables/:tableName/rows',
     {
       schema: {
@@ -424,7 +515,7 @@ const databaseRoutes: FastifyPluginAsyncZod = async (fastify) => {
     },
   )
 
-  fastify.patch(
+  routes.patch(
     '/:databaseId/studio/tables/:tableName/rows',
     {
       schema: {
@@ -445,7 +536,7 @@ const databaseRoutes: FastifyPluginAsyncZod = async (fastify) => {
       ),
   )
 
-  fastify.delete(
+  routes.delete(
     '/:databaseId/studio/tables/:tableName/rows',
     {
       schema: {
@@ -466,7 +557,7 @@ const databaseRoutes: FastifyPluginAsyncZod = async (fastify) => {
       ),
   )
 
-  fastify.post(
+  routes.post(
     '/:databaseId/studio/query',
     {
       schema: {
@@ -481,7 +572,7 @@ const databaseRoutes: FastifyPluginAsyncZod = async (fastify) => {
     async (request) => svc().runQuery(requireUser(request), request.params.databaseId, request.body),
   )
 
-  fastify.get(
+  routes.get(
     '/:databaseId/metrics',
     {
       schema: {
@@ -495,7 +586,7 @@ const databaseRoutes: FastifyPluginAsyncZod = async (fastify) => {
     async (request) => svc().getMetrics(requireUser(request), request.params.databaseId),
   )
 
-  fastify.get(
+  routes.get(
     '/:databaseId/logs',
     {
       schema: {
@@ -509,6 +600,7 @@ const databaseRoutes: FastifyPluginAsyncZod = async (fastify) => {
     },
     async (request) => svc().getLogs(requireUser(request), request.params.databaseId, request.query.tail),
   )
+  })
 }
 
 export default databaseRoutes

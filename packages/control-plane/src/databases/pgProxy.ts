@@ -33,8 +33,19 @@ export interface ManagedPgProxyTlsOptions {
   key: string | Buffer
 }
 
+export interface ManagedPgProxyBackend {
+  resolveProxyConnection(options: {
+    slug: string
+    pooled: boolean
+    clientIp?: string
+    startupUser?: string
+    startupDatabase?: string
+  }): Promise<{ databaseId: string; endpoint: BackendTcpEndpoint; wokeMs: number | null }>
+  recordProxyConnectionDelta(databaseId: string, delta: 1 | -1): Promise<void>
+}
+
 export interface ManagedPgProxyOptions {
-  service: ManagedDatabaseService
+  service: ManagedPgProxyBackend
   domain: string
   host?: string
   port?: number
@@ -42,6 +53,8 @@ export interface ManagedPgProxyOptions {
   tlsCertPath?: string
   tlsKeyPath?: string
   requireTls?: boolean
+  /** Compute node IP of this edge host; dials `sandboxHost:sandboxPort` directly when `endpoint.host` matches. */
+  localNodeIp?: string
   maxConnections?: number
   backendConnectRetryMs?: number
   logger: FastifyBaseLogger
@@ -268,12 +281,15 @@ async function connectBackendWithRetry(
 }
 
 export class ManagedPgProxy {
-  private readonly service: ManagedDatabaseService
+  private readonly service: ManagedPgProxyBackend
   private readonly domain: string
   private readonly host: string
   private readonly port: number
-  private readonly tlsCreds?: ManagedPgProxyTlsOptions
+  private tlsCreds?: ManagedPgProxyTlsOptions
+  private readonly tlsCertPath?: string
+  private readonly tlsKeyPath?: string
   private readonly requireTls: boolean
+  private readonly localNodeIp?: string
   private readonly maxConnections: number
   private readonly backendConnectRetryMs: number
   private readonly log: FastifyBaseLogger
@@ -286,7 +302,10 @@ export class ManagedPgProxy {
     this.domain = options.domain
     this.host = options.host ?? '0.0.0.0'
     this.port = options.port ?? 5432
+    this.tlsCertPath = options.tlsCertPath
+    this.tlsKeyPath = options.tlsKeyPath
     this.requireTls = options.requireTls ?? false
+    this.localNodeIp = options.localNodeIp?.trim() || undefined
     this.maxConnections = options.maxConnections ?? 2048
     this.backendConnectRetryMs = options.backendConnectRetryMs ?? 5_000
     this.log = options.logger
@@ -304,6 +323,16 @@ export class ManagedPgProxy {
       void this.handleClient(socket)
     })
     this.server.maxConnections = this.maxConnections
+  }
+
+  /** Reload TLS certificate and key from disk without dropping active connections. */
+  reloadTls(): boolean {
+    if (!this.tlsCertPath || !this.tlsKeyPath) return false
+    const cert = readFileSync(this.tlsCertPath)
+    const key = readFileSync(this.tlsKeyPath)
+    this.tlsCreds = { cert, key }
+    this.log.info('reloaded managed PostgreSQL proxy TLS certificate from disk')
+    return true
   }
 
   get address(): { host: string; port: number } {
@@ -488,7 +517,15 @@ export class ManagedPgProxy {
       trackedDatabaseId = resolved.databaseId
       await this.service.recordProxyConnectionDelta(trackedDatabaseId, 1)
 
-      backendSocket = await connectBackendWithRetry(resolved.endpoint, this.backendConnectRetryMs)
+      const dialEndpoint: BackendTcpEndpoint =
+        this.localNodeIp &&
+        resolved.endpoint.host === this.localNodeIp &&
+        resolved.endpoint.sandboxHost &&
+        resolved.endpoint.sandboxPort
+          ? { host: resolved.endpoint.sandboxHost, port: resolved.endpoint.sandboxPort }
+          : resolved.endpoint
+
+      backendSocket = await connectBackendWithRetry(dialEndpoint, this.backendConnectRetryMs)
       backendSocket.on('error', () => {})
 
       const cleanupBoth = () => {
