@@ -181,3 +181,55 @@ export async function purgeDatabaseBackupPrefix(
 
   return { deletedCount }
 }
+
+/**
+ * Measures the exact total bytes stored under `<prefix>/<databaseId>/` in
+ * S3 / Cloudflare R2 (including compressed pgBackRest bundles, WAL archives,
+ * and manifests) so billing meters real authoritative object-storage usage.
+ */
+export async function measureDatabaseBackupPrefixBytes(
+  cfg: ManagedDatabaseBackupS3Config,
+  databaseId: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<{ totalBytes: number; objectCount: number }> {
+  const cleanPrefix = cfg.prefix.replace(/^\/+|\/+$/g, '')
+  if (!databaseId || !cleanPrefix || !cleanPrefix.endsWith(`/${databaseId}`)) {
+    throw new Error(`Refusing to measure unsafe backup prefix '${cfg.prefix}' for database '${databaseId}'.`)
+  }
+  const objectPrefix = `${cleanPrefix}/`
+  let totalBytes = 0
+  let objectCount = 0
+  let continuationToken: string | undefined
+
+  for (let page = 0; page < 100; page++) {
+    const query: Record<string, string> = {
+      'list-type': '2',
+      prefix: objectPrefix,
+      'max-keys': '1000',
+    }
+    if (continuationToken) query['continuation-token'] = continuationToken
+
+    const listRes = await signedS3Request(cfg, 'GET', query, Buffer.alloc(0), {}, fetchImpl)
+    if (!listRes.ok) {
+      throw new Error(`S3 ListObjectsV2 failed (HTTP ${listRes.status})`)
+    }
+    const xml = await listRes.text()
+    for (const block of xml.matchAll(/<Contents>([\s\S]*?)<\/Contents>/g)) {
+      const inner = block[1] ?? ''
+      const keyMatch = /<Key>([\s\S]*?)<\/Key>/.exec(inner)
+      const sizeMatch = /<Size>(\d+)<\/Size>/.exec(inner)
+      const key = keyMatch?.[1] ? decodeXmlEntities(keyMatch[1]) : ''
+      if (key.startsWith(objectPrefix)) {
+        objectCount += 1
+        totalBytes += Number(sizeMatch?.[1] ?? 0)
+      }
+    }
+
+    const truncated = /<IsTruncated>true<\/IsTruncated>/i.test(xml)
+    const nextTokenMatch = /<NextContinuationToken>([\s\S]*?)<\/NextContinuationToken>/.exec(xml)
+    if (!truncated || !nextTokenMatch?.[1]) break
+    continuationToken = decodeXmlEntities(nextTokenMatch[1])
+  }
+
+  return { totalBytes, objectCount }
+}

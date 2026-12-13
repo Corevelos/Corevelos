@@ -69,7 +69,7 @@ import {
   type DatabaseExecutor,
 } from './executor.js'
 import { isClientIpAllowed } from './ipAllowlist.js'
-import { purgeDatabaseBackupPrefix } from './s3Cleanup.js'
+import { measureDatabaseBackupPrefixBytes, purgeDatabaseBackupPrefix } from './s3Cleanup.js'
 import type { ManagedDatabaseRecord, PgManagedDatabaseStore } from './store.js'
 
 export interface BackendTcpEndpoint {
@@ -559,7 +559,13 @@ export class ManagedDatabaseService {
       })
 
       const nowIso = new Date().toISOString()
+      let initialRepoBytes = 0
       if (initResult.initialBackup) {
+        initialRepoBytes = await this.resolveAuthoritativeBackupBytes(record, {
+          repoSizeBytes: initResult.initialBackup.repoSizeBytes,
+          sizeBytes: initResult.initialBackup.sizeBytes,
+          diskUsedMib: initResult.diskUsedMib,
+        })
         await this.store.createBackup({
           id: newBackupId(),
           databaseId: id,
@@ -571,7 +577,7 @@ export class ManagedDatabaseService {
           lsnStart: initResult.initialBackup.lsnStart ?? null,
           lsnStop: initResult.initialBackup.lsnStop ?? null,
           sizeBytes: initResult.initialBackup.sizeBytes,
-          repoSizeBytes: initResult.initialBackup.repoSizeBytes,
+          repoSizeBytes: initialRepoBytes,
           completedAt: nowIso,
         })
       }
@@ -594,11 +600,11 @@ export class ManagedDatabaseService {
         resourceId: id,
         projectId: projectId ?? undefined,
         allocation: { cpuMilli: record.cpuMilli, memoryMib: record.memoryMib, diskMib: record.storageMib },
-        ...(initResult.initialBackup?.repoSizeBytes ? { backupSizeBytes: initResult.initialBackup.repoSizeBytes } : {}),
+        ...(initialRepoBytes > 0 ? { backupSizeBytes: initialRepoBytes } : {}),
         at: nowIso,
       })
-      if (initResult.initialBackup && initResult.initialBackup.repoSizeBytes > 0) {
-        await this.reportBackupStorage(record, initResult.initialBackup.repoSizeBytes, nowIso)
+      if (initialRepoBytes > 0) {
+        await this.reportBackupStorage(record, initialRepoBytes, nowIso)
       }
       await this.events.publish({
         type: 'database.created',
@@ -732,7 +738,13 @@ export class ManagedDatabaseService {
       })
 
       const nowIso = new Date().toISOString()
+      let pauseRepoBytes = 0
       if (quiesce.backup) {
+        pauseRepoBytes = await this.resolveAuthoritativeBackupBytes(claimed, {
+          repoSizeBytes: quiesce.backup.repoSizeBytes,
+          sizeBytes: quiesce.backup.sizeBytes,
+          diskUsedMib: quiesce.diskUsedMib,
+        })
         await this.store.createBackup({
           id: newBackupId(),
           databaseId,
@@ -744,7 +756,7 @@ export class ManagedDatabaseService {
           lsnStart: quiesce.backup.lsnStart ?? null,
           lsnStop: quiesce.backup.lsnStop ?? null,
           sizeBytes: quiesce.backup.sizeBytes,
-          repoSizeBytes: quiesce.backup.repoSizeBytes,
+          repoSizeBytes: pauseRepoBytes,
           completedAt: nowIso,
         })
       }
@@ -766,8 +778,8 @@ export class ManagedDatabaseService {
       })
 
       await this.policy.recorder.databasePaused?.({ resourceId: databaseId, at: nowIso })
-      if (quiesce.backup && quiesce.backup.repoSizeBytes > 0) {
-        await this.reportBackupStorage(claimed, quiesce.backup.repoSizeBytes, nowIso)
+      if (pauseRepoBytes > 0) {
+        await this.reportBackupStorage(claimed, pauseRepoBytes, nowIso)
       }
       await this.events.publish({
         type: 'database.paused',
@@ -820,7 +832,11 @@ export class ManagedDatabaseService {
         if (!quiesce.backup) {
           throw new AppError(502, 'upstream_error', 'Final backup did not complete before cold archive.')
         }
-        backupSizeBytes = quiesce.backup.repoSizeBytes
+        backupSizeBytes = await this.resolveAuthoritativeBackupBytes(claimed, {
+          repoSizeBytes: quiesce.backup.repoSizeBytes,
+          sizeBytes: quiesce.backup.sizeBytes,
+          diskUsedMib: quiesce.diskUsedMib,
+        })
         await this.store.createBackup({
           id: newBackupId(),
           databaseId,
@@ -832,7 +848,7 @@ export class ManagedDatabaseService {
           lsnStart: quiesce.backup.lsnStart ?? null,
           lsnStop: quiesce.backup.lsnStop ?? null,
           sizeBytes: quiesce.backup.sizeBytes,
-          repoSizeBytes: quiesce.backup.repoSizeBytes,
+          repoSizeBytes: backupSizeBytes,
           completedAt: nowIso,
         })
         await this.store.update(databaseId, {
@@ -1162,7 +1178,13 @@ export class ManagedDatabaseService {
       })
 
       const nowIso = new Date().toISOString()
+      let branchRepoBytes = 0
       if (reinit.initialBackup) {
+        branchRepoBytes = await this.resolveAuthoritativeBackupBytes(child, {
+          repoSizeBytes: reinit.initialBackup.repoSizeBytes,
+          sizeBytes: reinit.initialBackup.sizeBytes,
+          diskUsedMib: reinit.diskUsedMib,
+        })
         await this.store.createBackup({
           id: newBackupId(),
           databaseId: id,
@@ -1174,7 +1196,7 @@ export class ManagedDatabaseService {
           lsnStart: reinit.initialBackup.lsnStart ?? null,
           lsnStop: reinit.initialBackup.lsnStop ?? null,
           sizeBytes: reinit.initialBackup.sizeBytes,
-          repoSizeBytes: reinit.initialBackup.repoSizeBytes,
+          repoSizeBytes: branchRepoBytes,
           completedAt: nowIso,
         })
       }
@@ -1191,8 +1213,8 @@ export class ManagedDatabaseService {
         lastError: null,
       })) ?? child
 
-      if (reinit.initialBackup && reinit.initialBackup.repoSizeBytes > 0) {
-        await this.reportBackupStorage(child, reinit.initialBackup.repoSizeBytes, nowIso)
+      if (branchRepoBytes > 0) {
+        await this.reportBackupStorage(child, branchRepoBytes, nowIso)
       }
 
       await this.events.publish({
@@ -1251,13 +1273,18 @@ export class ManagedDatabaseService {
         type: body.type,
       })
       const nowIso = new Date().toISOString()
+      const measuredRepoBytes = await this.resolveAuthoritativeBackupBytes(record, {
+        repoSizeBytes: result.repoSizeBytes,
+        sizeBytes: result.sizeBytes,
+        diskUsedMib: record.diskUsedMib,
+      })
       const completed = await this.store.updateBackup(backupId, {
         status: 'completed',
         stanzaLabel: result.stanzaLabel ?? null,
         lsnStart: result.lsnStart ?? null,
         lsnStop: result.lsnStop ?? null,
         sizeBytes: result.sizeBytes,
-        repoSizeBytes: result.repoSizeBytes,
+        repoSizeBytes: measuredRepoBytes,
         completedAt: nowIso,
       })
       await this.store.update(databaseId, {
@@ -1266,8 +1293,8 @@ export class ManagedDatabaseService {
         pitrEarliestAt: record.pitrEarliestAt ?? result.pitrEarliestAt ?? nowIso,
         pitrLatestAt: result.pitrLatestAt ?? nowIso,
       })
-      if (result.repoSizeBytes > 0) {
-        await this.reportBackupStorage(record, result.repoSizeBytes, nowIso)
+      if (measuredRepoBytes > 0) {
+        await this.reportBackupStorage(record, measuredRepoBytes, nowIso)
       }
       await this.events.publish({
         type: 'database.backup_completed',
@@ -1758,6 +1785,31 @@ export class ManagedDatabaseService {
   /** Active non-deleted databases with object-storage backups for billing reconciliation. */
   async listActiveBackupSizes() {
     return this.store.listActiveBackupSizes()
+  }
+
+  /**
+   * Resolves true object-storage bytes stored for a database stanza. Prefers
+   * an authoritative S3/R2 `ListObjectsV2` byte sum (covers compressed bundles +
+   * WAL segments + manifests), gracefully falling back to pgBackRest-reported
+   * repository/database size when S3 is unreachable (e.g., offline unit tests).
+   */
+  private async resolveAuthoritativeBackupBytes(
+    record: ManagedDatabaseRecord,
+    reported: { repoSizeBytes?: number; sizeBytes?: number; diskUsedMib?: number },
+  ): Promise<number> {
+    const backupCfg = this.backupConfigFor(record)
+    if (backupCfg && backupCfg.prefix.endsWith(`/${record.id}`)) {
+      try {
+        const measured = await measureDatabaseBackupPrefixBytes(backupCfg, record.id)
+        if (measured.totalBytes > 0) return measured.totalBytes
+      } catch (error) {
+        this.log.debug({ databaseId: record.id, err: error }, 'S3/R2 prefix byte measurement unavailable; falling back to pgBackRest size')
+      }
+    }
+    if (reported.repoSizeBytes && reported.repoSizeBytes > 0) return Math.round(reported.repoSizeBytes)
+    if (reported.sizeBytes && reported.sizeBytes > 0) return Math.round(reported.sizeBytes)
+    if (reported.diskUsedMib && reported.diskUsedMib > 0) return Math.round(reported.diskUsedMib * 1024 * 1024)
+    return 0
   }
 
   private async reportBackupStorage(

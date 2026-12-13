@@ -631,12 +631,22 @@ def run_pgbackrest_backup(stanza: str, backup_type: str) -> dict[str, Any]:
     archives = stanza_info.get("archive") or []
     earliest_ts = backups[0].get("timestamp", {}).get("start") if backups else None
     latest_ts = latest.get("timestamp", {}).get("stop") if latest else None
+    repo_info = (latest.get("info") or {}).get("repository") or {}
+    stanza_repo_bytes = sum(
+        int(
+            ((b.get("info") or {}).get("repository") or {}).get("delta")
+            or ((b.get("info") or {}).get("repository") or {}).get("size")
+            or 0
+        )
+        for b in backups
+    )
+    repo_size_bytes = stanza_repo_bytes or int(repo_info.get("size") or repo_info.get("delta") or 0)
     return {
         "stanzaLabel": latest.get("label"),
         "lsnStart": (latest.get("lsn") or {}).get("start"),
         "lsnStop": (latest.get("lsn") or {}).get("stop"),
         "sizeBytes": int((latest.get("info") or {}).get("size") or 0),
-        "repoSizeBytes": int(((latest.get("info") or {}).get("repository") or {}).get("size") or 0),
+        "repoSizeBytes": repo_size_bytes,
         "pitrEarliestAt": (
             datetime.datetime.fromtimestamp(earliest_ts, tz=datetime.timezone.utc).isoformat()
             if earliest_ts
