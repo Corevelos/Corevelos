@@ -11,8 +11,10 @@ import {
 import { createElement, type ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 
-import { NEVER_TIMEOUT, defaultRequestSchemas, type TemplateDetail } from '@corevelos/contract'
+import { DEFAULT_LIMITS, NEVER_TIMEOUT, defaultRequestSchemas, type TemplateDetail } from '@corevelos/contract'
 import { CreateSandboxView } from '@corevelos/console-core/features/sandboxes/create-sandbox-dialog'
+import { effectiveSandboxEndAt, isEffectiveUnlimited, Lifetime } from '@corevelos/console-core/features/sandboxes/sandbox-state'
+import { TooltipProvider } from '@corevelos/console-core/components/ui/tooltip'
 import { queryKeys } from '@corevelos/console-core/lib/api/core-keys'
 import {
   DEFAULT_VM_SIZE_ID,
@@ -458,4 +460,68 @@ test('evaluateTemplateSizing and resolveSizeChoiceForTemplate handle v0.9 hotplu
   assert.equal(formatFullSizeSpec(VM_SIZES[0]!, 51_200), '1 vCPU · 2 GB · 50 GB disk')
   assert.equal(formatCompactCompute(2000, 4096, '20Gi'), '2 vCPU · 4 GB · 20 GB disk')
   assert.equal(formatTemplateBaseSpec({ cpu: 1000, memory: 2048, diskMib: 6144 }), '1 vCPU / 2 GB RAM / 6 GB disk')
+})
+
+test('CreateSandboxView disables Keep running and defaults to Stop automatically when workspace policy disallows unlimited lifetimes', async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  client.setQueryData(queryKeys.limits, {
+    ...DEFAULT_LIMITS,
+    maxSandboxTimeoutSeconds: 3_600,
+    defaultSandboxTimeoutSeconds: 600,
+    allowUnlimitedSandboxTimeout: false,
+    hardMaxSandboxLifetimeSeconds: 3_600,
+  })
+
+  const html = await renderWithRouter(() =>
+    createElement(
+      QueryClientProvider,
+      { client },
+      createElement(CreateSandboxView, {
+        onClose: () => {},
+        initialPreset: { id: 'app', runMode: 'always-on' },
+      }),
+    ),
+  )
+
+  assert.equal(radioChecked(html, 'timed'), true, 'Stop automatically MUST be selected when unlimited is disallowed')
+  assert.equal(radioChecked(html, 'always-on'), false, 'Keep running MUST NOT be selected when unlimited is disallowed')
+  const alwaysOnRadio = [...html.matchAll(/<input[^>]*type="radio"[^>]*>/g)].find(([tag]) =>
+    tag.includes('value="always-on"'),
+  )?.[0]
+  assert.ok(alwaysOnRadio?.includes('disabled=""'), 'Keep running radio MUST be disabled')
+  assert.equal(html.includes('Paid plans'), true)
+  assert.equal(html.includes('Up to 1 hr'), true)
+  assert.equal(html.includes('timeoutSeconds": -1'), false, 'launch code preview must not emit -1')
+})
+
+test('Lifetime and effectiveSandboxEndAt never claim No expiry when hard_max_lifetime_seconds metadata is stamped', () => {
+  const startedAt = new Date(Date.now() + 60_000).toISOString()
+  const boundedLegacy = {
+    sandboxId: 'sbx-legacy-trial',
+    template: 'tpl-base',
+    state: 'running' as const,
+    startedAt,
+    timeoutSeconds: NEVER_TIMEOUT,
+    metadata: { 'corevelos.hard_max_lifetime_seconds': '3600' },
+  }
+  assert.equal(isEffectiveUnlimited(boundedLegacy), false)
+  assert.ok(effectiveSandboxEndAt(boundedLegacy))
+  const boundedHtml = renderToStaticMarkup(
+    createElement(TooltipProvider, null, createElement(Lifetime, { sandbox: boundedLegacy })),
+  )
+  assert.equal(boundedHtml.includes('No expiry'), false, 'hard-capped sandbox must never display No expiry')
+
+  const trueUnlimited = {
+    sandboxId: 'sbx-paid-unlimited',
+    template: 'tpl-base',
+    state: 'running' as const,
+    startedAt,
+    timeoutSeconds: NEVER_TIMEOUT,
+    metadata: {},
+  }
+  assert.equal(isEffectiveUnlimited(trueUnlimited), true)
+  const unlimitedHtml = renderToStaticMarkup(
+    createElement(TooltipProvider, null, createElement(Lifetime, { sandbox: trueUnlimited })),
+  )
+  assert.equal(unlimitedHtml.includes('No expiry'), true)
 })

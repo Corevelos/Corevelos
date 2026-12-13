@@ -19,13 +19,18 @@ import { useHosting } from '../networking/api'
 import { ExistingAppAccess } from '../networking/existing-app-access'
 import { EgressPolicy } from './egress-policy'
 import { describeError, isNotFound } from '../../lib/api/errors'
+import { useLimits } from '../../lib/api/core-hooks'
 import { formatMiB } from '../../lib/format'
 import { SERVICE_ACCESS, serviceBindingState, servicesForMachine } from '../../lib/hosting'
+import { formatCompactDuration } from '../../lib/vm-creation'
+import { useConsoleFeatures } from '../../runtime/console-context'
 import { InspectRow, InspectSection } from './inspect-layout'
-import { Lifetime } from './sandbox-state'
+import { isEffectiveUnlimited, Lifetime } from './sandbox-state'
 
 export function MachineOverview({ sandbox }: { sandbox: SandboxDetailDto }) {
   const navigate = useConsoleNavigate()
+  const features = useConsoleFeatures()
+  const { limits } = useLimits()
   const [settingUpAccess, setSettingUpAccess] = useState(false)
   const hosting = useHosting(sandbox.projectId)
   const services = servicesForMachine(hosting.data?.services ?? [], sandbox.sandboxId)
@@ -33,7 +38,8 @@ export function MachineOverview({ sandbox }: { sandbox: SandboxDetailDto }) {
   const cpu =
     sandbox.cpuCount ?? (sandbox.cpuMilli === undefined ? undefined : sandbox.cpuMilli / 1000)
   const mounts = sandbox.volumeMounts ?? []
-  const alwaysOn = sandbox.timeoutSeconds === -1
+  const alwaysOn = isEffectiveUnlimited(sandbox)
+  const allowUnlimited = limits.allowUnlimitedSandboxTimeout !== false
   const link = (tab: 'terminal' | 'metrics') => ({
     to: '/machines/$sandboxId' as const,
     params: { sandboxId: sandbox.sandboxId },
@@ -130,7 +136,11 @@ export function MachineOverview({ sandbox }: { sandbox: SandboxDetailDto }) {
           <p className="mt-3 text-xs leading-5 text-text-muted">
             {alwaysOn
               ? 'No scheduled pause or expiry. Usage is billed while active.'
-              : 'For a continuous service, set no expiry from the machine actions.'}{' '}
+              : allowUnlimited
+                ? 'For a continuous service, set no expiry from the machine actions.'
+                : features.billing
+                  ? `Your current plan limits machines to ${formatCompactDuration(limits.maxSandboxTimeoutSeconds)}. Add credits in Billing for always-on machines.`
+                  : `This deployment limits machines to ${formatCompactDuration(limits.maxSandboxTimeoutSeconds)}.`}{' '}
             Restart policies restart the whole VM on its current node.
           </p>
         </InspectSection>

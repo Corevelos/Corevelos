@@ -12,7 +12,8 @@
  * billing workspace, while execution ceilings remain deployment-wide.
  */
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod'
-import { DEFAULT_LIMITS, ErrorResponseSchema, LimitsResponseSchema, type ContractLimits } from '@corevelos/contract'
+import { DEFAULT_LIMITS, ErrorResponseSchema, LimitsResponseSchema, type ContractLimits, type EffectiveLimits } from '@corevelos/contract'
+import { requireUser } from '../ports/auth.js'
 
 export interface LimitsRoutesOptions {
   limits?: ContractLimits
@@ -29,7 +30,7 @@ const limitsRoutes: FastifyPluginAsyncZod<LimitsRoutesOptions> = async (fastify,
         tags: ['platform'],
         security: [{ bearerAuth: [] }],
         summary: "This deployment's execution and payload ceilings",
-        description: 'Deployment execution and payload size ceilings.',
+        description: 'Deployment execution and payload size ceilings, including caller-scoped sandbox lifetime policy bounds.',
         response: {
           200: LimitsResponseSchema,
           401: ErrorResponseSchema,
@@ -38,9 +39,27 @@ const limitsRoutes: FastifyPluginAsyncZod<LimitsRoutesOptions> = async (fastify,
         },
       },
     },
-    async (_request, reply) => {
+    async (request, reply) => {
       reply.header('Cache-Control', 'private, no-store')
-      return limits
+      const lifetime = await fastify.sandboxes?.resolveLifetimeLimitsFor?.(requireUser(request))
+      if (!lifetime) {
+        return {
+          ...limits,
+          allowUnlimitedSandboxTimeout: true,
+          hardMaxSandboxLifetimeSeconds: null,
+        } satisfies EffectiveLimits
+      }
+      const effectiveMaxTimeout =
+        lifetime.hardMaxSandboxLifetimeSeconds !== null && lifetime.hardMaxSandboxLifetimeSeconds > 0
+          ? Math.max(1, Math.min(limits.maxSandboxTimeoutSeconds, lifetime.hardMaxSandboxLifetimeSeconds))
+          : limits.maxSandboxTimeoutSeconds
+      return {
+        ...limits,
+        maxSandboxTimeoutSeconds: effectiveMaxTimeout,
+        defaultSandboxTimeoutSeconds: Math.min(limits.defaultSandboxTimeoutSeconds, effectiveMaxTimeout),
+        allowUnlimitedSandboxTimeout: lifetime.allowUnlimitedSandboxTimeout,
+        hardMaxSandboxLifetimeSeconds: lifetime.hardMaxSandboxLifetimeSeconds,
+      } satisfies EffectiveLimits
     },
   )
 }

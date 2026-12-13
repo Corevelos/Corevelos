@@ -1,8 +1,9 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 
 import {
   DEFAULT_LIMITS,
-  defaultRequestSchemas,
+  NEVER_TIMEOUT,
+  createRequestSchemas,
   type Schedule,
 } from '@corevelos/contract'
 
@@ -19,11 +20,12 @@ import {
 import { Field } from '../../components/ui/field'
 import { Input, Textarea } from '../../components/ui/input'
 import { useCoreAction as useAction } from '../../lib/actions/core-use-action'
+import { useLimits } from '../../lib/api/core-hooks'
 import { describeError } from '../../lib/api/errors'
 import { CRON_DIALECT_HINT, cronStructureError } from '../../lib/schedules'
+import { formatCompactDuration } from '../../lib/vm-creation'
+import { useConsoleFeatures } from '../../runtime/console-context'
 import { useActiveProject } from '../workspace/workspace-state'
-
-const { CreateScheduleBodySchema, CreateSandboxBodySchema } = defaultRequestSchemas
 
 /**
  * Register a schedule — a cron expression plus the create body it fires.
@@ -51,6 +53,22 @@ export function CreateScheduleDialog({
   const [envsText, setEnvsText] = useState('')
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [failure, setFailure] = useState<ReturnType<typeof describeError> | undefined>(undefined)
+  const features = useConsoleFeatures()
+  const { limits } = useLimits()
+  const allowUnlimited = limits.allowUnlimitedSandboxTimeout !== false
+  const hardMax = limits.hardMaxSandboxLifetimeSeconds ?? null
+  const maxTimeoutSeconds =
+    hardMax !== null && hardMax > 0
+      ? Math.min(limits.maxSandboxTimeoutSeconds, hardMax)
+      : limits.maxSandboxTimeoutSeconds
+  const { CreateScheduleBodySchema, CreateSandboxBodySchema } = useMemo(
+    () =>
+      createRequestSchemas({
+        ...limits,
+        maxSandboxTimeoutSeconds: maxTimeoutSeconds,
+      }),
+    [limits, maxTimeoutSeconds],
+  )
   // Fired sandboxes belong to the schedule's project; bind it to the active one
   // so a console-created schedule lands where the operator is working.
   const active = useActiveProject()
@@ -111,12 +129,22 @@ export function CreateScheduleDialog({
       return
     }
 
+    const parsedTimeout = timeout.trim().length === 0 ? undefined : Number(timeout.trim())
+    if (parsedTimeout === NEVER_TIMEOUT && !allowUnlimited) {
+      setErrors({
+        timeoutSeconds: features.billing
+          ? `Unlimited lifetime requires paid credits. Enter up to ${maxTimeoutSeconds}s.`
+          : `Unlimited lifetime is disabled by workspace policy. Enter up to ${maxTimeoutSeconds}s.`,
+      })
+      return
+    }
+
     // The sandbox body parses through the contract's own create schema, so
     // what this schedule stores is exactly what a live create would send —
     // defaults applied, bounds enforced, `envs: {}` dropped entirely.
     const sandbox = CreateSandboxBodySchema.safeParse({
       ...(template.trim().length === 0 ? {} : { template: template.trim() }),
-      ...(timeout.trim().length === 0 ? {} : { timeoutSeconds: Number(timeout.trim()) }),
+      ...(parsedTimeout === undefined ? {} : { timeoutSeconds: parsedTimeout }),
       ...(Object.keys(envs).length === 0 ? {} : { envs }),
       ...(active.activeProjectId === null ? {} : { projectId: active.activeProjectId }),
     })
@@ -212,7 +240,13 @@ export function CreateScheduleDialog({
 
           <Field
             label="Timeout seconds (optional)"
-            hint={`Wall-clock lifetime of each fired machine. Use -1 for unlimited while funded; each run continues billing until paused or deleted. Omitted means the deployment default (${DEFAULT_LIMITS.defaultSandboxTimeoutSeconds}s).`}
+            hint={
+              allowUnlimited
+                ? `Wall-clock lifetime of each fired machine. Use -1 for unlimited while funded; each run continues billing until paused or deleted. Omitted means the deployment default (${limits.defaultSandboxTimeoutSeconds ?? DEFAULT_LIMITS.defaultSandboxTimeoutSeconds}s).`
+                : features.billing
+                  ? `Wall-clock lifetime of each fired machine (up to ${formatCompactDuration(maxTimeoutSeconds)}). Unlimited lifetime requires paid credits. Omitted means ${limits.defaultSandboxTimeoutSeconds ?? DEFAULT_LIMITS.defaultSandboxTimeoutSeconds}s.`
+                  : `Wall-clock lifetime of each fired machine (up to ${formatCompactDuration(maxTimeoutSeconds)}). Omitted means ${limits.defaultSandboxTimeoutSeconds ?? DEFAULT_LIMITS.defaultSandboxTimeoutSeconds}s.`
+            }
             error={errors.timeoutSeconds}
           >
             {(control) => (
@@ -221,7 +255,7 @@ export function CreateScheduleDialog({
                 value={timeout}
                 inputMode="numeric"
                 autoComplete="off"
-                placeholder={String(DEFAULT_LIMITS.defaultSandboxTimeoutSeconds)}
+                placeholder={String(Math.min(limits.defaultSandboxTimeoutSeconds ?? DEFAULT_LIMITS.defaultSandboxTimeoutSeconds, maxTimeoutSeconds))}
                 onChange={(event) => setTimeoutValue(event.target.value)}
               />
             )}

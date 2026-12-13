@@ -19,8 +19,8 @@ import {
   type BulkKillSandboxesBodyInput,
   type BulkKillSandboxesResponse,
   type CodeLanguagesResponse,
-  type ContractLimits,
   type CreateVelosCredentialBody,
+  type EffectiveLimits,
   type FileEntry,
   type HealthResponse,
   type ListSandboxGroupsQueryInput,
@@ -85,7 +85,7 @@ export function useHealth(): UseQueryResult<HealthResponse> {
 
 /** The served ceilings, and whether they were actually served. */
 export interface DeploymentLimits {
-  limits: ContractLimits
+  limits: EffectiveLimits
   /**
    * False when the read failed and `limits` is the contract's own default set.
    * Surfaced rather than hidden: a ceiling this console cannot confirm is worth
@@ -96,19 +96,20 @@ export interface DeploymentLimits {
 }
 
 /**
- * What this deployment will accept, read from the service rather than assumed.
+ * What this deployment and workspace policy will accept, read from the service
+ * rather than assumed.
  *
- * Cached for the session: a limit changes when someone deploys, not while a page
- * is open. A failed read falls back to `DEFAULT_LIMITS` — the contract's own
- * published defaults, not an invented number — and says so through `served`, so a
- * view can show the ceiling it knows about and still admit where it came from.
+ * Refreshed after 60s (and invalidated on billing/workspace changes) so tier
+ * upgrades unlock higher runtime ceilings without a full reload. A failed read
+ * falls back to `DEFAULT_LIMITS` — the contract's own published defaults, not
+ * an invented number — and says so through `served`.
  */
 export function useLimits(): DeploymentLimits {
   const query = useQuery({
     queryKey: queryKeys.limits,
     queryFn: ({ signal }) => api.limits(signal),
-    staleTime: Infinity,
-    gcTime: Infinity,
+    staleTime: 60_000,
+    gcTime: 5 * 60_000,
     retry: 1,
   })
   return { limits: query.data ?? DEFAULT_LIMITS, served: query.data !== undefined }

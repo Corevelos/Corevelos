@@ -6,6 +6,7 @@ import { formatAbsolute, formatMiB } from '../../lib/format'
 import { useConsoleFeatures, useConsoleSlots } from '../../runtime/console-context'
 
 import { InspectRow, InspectSection } from './inspect-layout'
+import { effectiveSandboxEndAt, isEffectiveUnlimited } from './sandbox-state'
 
 /** Customer-provided labels only; infrastructure annotations never reach this view. */
 export function sandboxUserLabels(metadata: Readonly<Record<string, string>>) {
@@ -21,6 +22,8 @@ export function Inspector({ sandbox }: { sandbox: SandboxDetailDto }) {
   const name = sandbox.metadata.name?.trim()
   const mounts = sandbox.volumeMounts ?? []
   const cpu = sandbox.cpuCount ?? (sandbox.cpuMilli === undefined ? undefined : sandbox.cpuMilli / 1000)
+  const effectiveEndAt = effectiveSandboxEndAt(sandbox)
+  const unlimited = isEffectiveUnlimited(sandbox)
 
   const extraInspectorRows =
     slots.sandboxInspectorRows !== undefined ? slots.sandboxInspectorRows(sandbox) : null
@@ -45,15 +48,15 @@ export function Inspector({ sandbox }: { sandbox: SandboxDetailDto }) {
       <InspectSection title="Runtime">
         <dl className="divide-y divide-border-subtle">
           <InspectRow label="Scheduled expiry">
-            {sandbox.timeoutSeconds === -1
+            {unlimited
               ? features.billing
                 ? 'Unlimited while funded'
                 : 'Unlimited'
-              : sandbox.endAt
-                ? formatAbsolute(sandbox.endAt)
+              : effectiveEndAt
+                ? formatAbsolute(effectiveEndAt)
                 : 'Not available'}
           </InspectRow>
-          {sandbox.timeoutSeconds !== -1 ? (
+          {!unlimited ? (
             <InspectRow label="When time expires">
               {sandbox.autoPause === undefined ? 'Not available' : sandbox.autoPause ? 'Pause machine' : 'Delete machine'}
             </InspectRow>

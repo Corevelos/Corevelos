@@ -160,12 +160,15 @@ export interface SandboxEntitlementCheck {
   isTemplateBuilder?: boolean
   /** True only for internal Velos Agent conversation VMs (never customer-supplied metadata). */
   isVelos?: boolean
+  /** True only for internal Managed PostgreSQL VMs governed by `DatabasePolicy`. */
+  isManagedDatabase?: boolean
   isReplacement?: boolean
   activeSandboxes?: number
   activeVelosSandboxes?: number
   requestedCpuMilli?: number | undefined
   requestedMemoryMib?: number | undefined
   requestedRootfsSizeMib?: number | undefined
+  requestedTimeoutSeconds?: number | undefined
 }
 
 export interface BuildEntitlementsPolicy {
@@ -259,6 +262,8 @@ export interface ResourcePolicyHooks {
   assertCanResumeDatabase?(subjectId: string, databaseId: string): Promise<void>
   /** Hard max VM lifetime (seconds) for the subject's effective policy, or null if unlimited. */
   hardMaxLifetimeSecondsFor?(subjectId: string): Promise<number | null>
+  /** Refuses a requested VM lifetime (e.g. `-1` unlimited or above tier ceiling) before provisioning or updating timeout. */
+  assertSandboxTimeoutAllowed?(subjectId: string, timeoutSeconds: number): Promise<void>
   /** Default/ceiling inactivity auto-pause threshold (seconds) enforced by policy (e.g. aggressive Free Trial idle cleanup). */
   defaultIdleTimeoutSecondsFor?(subjectId: string): Promise<number | undefined>
   /** Default/ceiling paused-sandbox reclaim TTL (seconds) enforced by policy (e.g. aggressive Free Trial paused cleanup). */

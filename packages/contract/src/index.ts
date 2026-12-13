@@ -181,7 +181,7 @@ import {
 } from './responses.js'
 
 export { DEFAULT_LIMITS, NEVER_TIMEOUT, LimitsResponseSchema } from './limits.js'
-export type { ContractLimits } from './limits.js'
+export type { ContractLimits, EffectiveLimits } from './limits.js'
 export * from './primitives.js'
 export * from './authLocal.js'
 export * from './projects.js'

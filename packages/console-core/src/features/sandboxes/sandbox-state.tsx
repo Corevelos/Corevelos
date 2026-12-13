@@ -53,6 +53,39 @@ export function StateBadge({ state, className }: { state: string; className?: st
 }
 
 /**
+ * Parses an optional hard-max wall-clock lifetime metadata stamp (seconds)
+ * enforced by the runtime. Used as a defense-in-depth honesty check so a
+ * sandbox with a runtime hard deadline never renders as "No expiry".
+ */
+export function parseHardMaxLifetimeSeconds(
+  metadata: Readonly<Record<string, string>> | undefined,
+): number | undefined {
+  const raw = metadata?.['corevelos.hard_max_lifetime_seconds']
+  if (raw === undefined) return undefined
+  const parsed = Number(raw)
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : undefined
+}
+
+export function effectiveSandboxEndAt(
+  sandbox: Pick<SandboxDto, 'endAt' | 'startedAt' | 'metadata'>,
+): string | undefined {
+  const hardMax = parseHardMaxLifetimeSeconds(sandbox.metadata)
+  const startedMs = Date.parse(sandbox.startedAt)
+  const hardEndMs = hardMax !== undefined && Number.isFinite(startedMs) ? startedMs + hardMax * 1000 : Number.NaN
+  const existingEndMs = sandbox.endAt !== undefined ? Date.parse(sandbox.endAt) : Number.NaN
+  if (Number.isFinite(hardEndMs) && (!Number.isFinite(existingEndMs) || existingEndMs > hardEndMs)) {
+    return new Date(hardEndMs).toISOString()
+  }
+  return sandbox.endAt
+}
+
+export function isEffectiveUnlimited(
+  sandbox: Pick<SandboxDto, 'timeoutSeconds' | 'endAt' | 'startedAt' | 'metadata'>,
+): boolean {
+  return sandbox.timeoutSeconds === NEVER_TIMEOUT && effectiveSandboxEndAt(sandbox) === undefined
+}
+
+/**
  * Time left before the MicroVM is reclaimed, counting down live.
  *
  * Unlimited is an explicit lifetime setting. A missing deadline alone is unknown.
@@ -62,18 +95,19 @@ export function StateBadge({ state, className }: { state: string; className?: st
  * early return would change the hook order under the operator's cursor.
  */
 export function Lifetime({ sandbox, className }: { sandbox: SandboxDto; className?: string }) {
-  if (sandbox.timeoutSeconds === NEVER_TIMEOUT) {
+  const endAt = effectiveSandboxEndAt(sandbox)
+  if (sandbox.timeoutSeconds === NEVER_TIMEOUT && endAt === undefined) {
     return <Tooltip content="No scheduled expiry. Usage billing and spend caps still apply.">
       <span className={cn('text-text-secondary', className)}>No expiry</span>
     </Tooltip>
   }
-  if (sandbox.endAt === undefined) {
+  if (endAt === undefined) {
     return <span className={cn('text-text-faint', className)}>unknown</span>
   }
 
   return (
     <Countdown
-      endAt={sandbox.endAt}
+      endAt={endAt}
       autoPause={sandbox.autoPause}
       paused={sandbox.state !== 'running'}
       className={className}

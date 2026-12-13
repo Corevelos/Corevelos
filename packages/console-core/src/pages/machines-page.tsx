@@ -24,7 +24,7 @@ import { FleetTable } from '../features/sandboxes/fleet-table'
 import { RunsGroupTable } from '../features/sandboxes/runs-group-table'
 import { useActiveProject } from '../features/workspace/workspace-state'
 import { describeError, isNotFound } from '../lib/api/errors'
-import { useApiKeys, useDismissQuickstart, useOnboarding, useSandboxPage, useTemplates } from '../lib/api/core-hooks'
+import { useApiKeys, useDismissQuickstart, useLimits, useOnboarding, useSandboxPage, useTemplates } from '../lib/api/core-hooks'
 import { buildFleetQuery, describeLabelFilter, parseLabelFilters } from '../lib/fleet-filter'
 import {
   DEFAULT_MACHINE_PAGE_SIZE,
@@ -71,6 +71,7 @@ function ProjectResources({ search }: { search: MachinesPageSearch }) {
   const locallyGraduated = useIsUserGraduatedLocal(userId)
   const markGraduated = useOnboardingStore((state) => state.markGraduated)
   const onboarding = useOnboarding()
+  useLimits()
   const dismissQuickstart = useDismissQuickstart()
   const projectId = search.project ?? active.activeProjectId
   const project = active.projects.find(item => item.id === projectId)

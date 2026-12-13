@@ -95,6 +95,7 @@ const SECURITY = [{ bearerAuth: [] }]
 const ERRORS = {
   400: ErrorResponseSchema,
   401: ErrorResponseSchema,
+  402: ErrorResponseSchema,
   404: ErrorResponseSchema,
   429: ErrorResponseSchema,
   500: ErrorResponseSchema,
@@ -1118,7 +1119,7 @@ const sandboxRoutes: FastifyPluginAsyncZod<SandboxRoutesOptions> = async (fastif
           'Measured from now, not from creation, and it *replaces* rather than extends \u2014 sending 60 to a sandbox with an hour left leaves it a minute. Capped by MAX_SANDBOX_TIMEOUT_SECONDS. For a keepalive that adds to what is left, use `POST /refresh`.',
         params: SandboxIdParamsSchema,
         body: SetTimeoutBodySchema,
-        response: { 200: SandboxSchema, ...ERRORS },
+        response: { 200: SandboxSchema, 409: ErrorResponseSchema, ...ERRORS },
       },
     },
     async (request) =>

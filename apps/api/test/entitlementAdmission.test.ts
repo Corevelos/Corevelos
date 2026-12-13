@@ -268,3 +268,221 @@ test('CubeSandboxService isolates internal Velos Agent active slots from regular
     await schema.drop()
   }
 })
+
+test('hardMaxLifetimeSeconds policy blocks unlimited (-1) and over-cap lifetimes across create, timeout, refresh, resume, fork, schedules, and /limits while exempting internal managed databases', async () => {
+  const schema = await createOssSchemaDb({ connectionString: TEST_DB_URL })
+  const driver = new InMemorySandboxDriver()
+  const cube = await startInMemoryCubeDouble(driver)
+
+  const env: NodeJS.ProcessEnv = {
+    NODE_ENV: 'test',
+    COREVELOS_AUTH_MODE: 'none',
+    DATABASE_URL: TEST_DB_URL,
+    DATABASE_SCHEMA: schema.schema,
+    E2B_API_URL: cube.baseUrl,
+    E2B_API_KEY: 'oss-test-cube-key',
+    PUBLIC_API_URL: 'http://localhost:8787',
+    MAX_SANDBOX_TIMEOUT_SECONDS: '86400',
+    DEFAULT_SANDBOX_TIMEOUT_SECONDS: '600',
+  }
+
+  let hardMax: number | null = 3_600
+  const policy: ResourcePolicyHooks = {
+    ...noopResourcePolicyHooks,
+    enabled: true,
+    enforcesEntitlements: true,
+    hardMaxLifetimeSecondsFor: async () => hardMax,
+    defaultIdleTimeoutSecondsFor: async () => (hardMax ? 300 : undefined),
+    defaultPausedTtlSecondsFor: async () => (hardMax ? 14_400 : undefined),
+  }
+  const config = parseOssConfig(env)
+  const app = await createOssApp({
+    config,
+    env,
+    db: schema.db,
+    ownsDb: false,
+    driver,
+    cubeApi: cube.client,
+    serviceOverrides: { billing: policy },
+    logger: false,
+  })
+  try {
+    await runOssBootstrap({ db: schema.db, keys: app.keys, projects: app.projects, config })
+
+    // 1. GET /api/v1/limits reflects the caller's bounded lifetime policy (clamped from 86400 -> 3600).
+    const limBounded = await app.inject({ method: 'GET', url: '/api/v1/limits', remoteAddress: '127.0.0.1' })
+    assert.equal(limBounded.statusCode, 200, limBounded.body)
+    assert.equal(limBounded.json().allowUnlimitedSandboxTimeout, false)
+    assert.equal(limBounded.json().hardMaxSandboxLifetimeSeconds, 3_600)
+    assert.equal(limBounded.json().maxSandboxTimeoutSeconds, 3_600)
+
+    // 2. POST /api/v1/sandboxes refuses timeoutSeconds: -1 and > 3600 with 402 payment_required, booting zero VMs.
+    const rejectUnlimited = await app.inject({
+      method: 'POST',
+      url: '/api/v1/sandboxes',
+      remoteAddress: '127.0.0.1',
+      payload: { timeoutSeconds: -1 },
+    })
+    assert.equal(rejectUnlimited.statusCode, 402, rejectUnlimited.body)
+    assert.equal(rejectUnlimited.json().error.code, 'payment_required')
+    assert.equal(rejectUnlimited.json().error.details.entitlement, 'hardMaxLifetimeSeconds')
+
+    const rejectOverCap = await app.inject({
+      method: 'POST',
+      url: '/api/v1/sandboxes',
+      remoteAddress: '127.0.0.1',
+      payload: { timeoutSeconds: 7_200 },
+    })
+    assert.equal(rejectOverCap.statusCode, 402, rejectOverCap.body)
+    assert.equal(rejectOverCap.json().error.details.entitlement, 'hardMaxLifetimeSeconds')
+    assert.equal((await driver.list()).length, 0, 'rejected creates must not boot any sandbox')
+
+    // 3. Finite lifetime <= 3600 succeeds with a concrete endAt and timeoutSeconds.
+    const okCreate = await app.inject({
+      method: 'POST',
+      url: '/api/v1/sandboxes',
+      remoteAddress: '127.0.0.1',
+      payload: { timeoutSeconds: 600 },
+    })
+    assert.equal(okCreate.statusCode, 201, okCreate.body)
+    const created = okCreate.json<{ sandboxId: string; timeoutSeconds: number; endAt?: string }>()
+    assert.equal(created.timeoutSeconds, 600)
+    assert.ok(created.endAt, 'finite sandbox must expose endAt')
+
+    // 4. POST /timeout refuses -1 and > 3600 with 402; finite extension succeeds within hardMax.
+    const rejectSetUnlimited = await app.inject({
+      method: 'POST',
+      url: `/api/v1/sandboxes/${created.sandboxId}/timeout`,
+      remoteAddress: '127.0.0.1',
+      payload: { timeoutSeconds: -1 },
+    })
+    assert.equal(rejectSetUnlimited.statusCode, 402, rejectSetUnlimited.body)
+
+    const rejectSetOver = await app.inject({
+      method: 'POST',
+      url: `/api/v1/sandboxes/${created.sandboxId}/timeout`,
+      remoteAddress: '127.0.0.1',
+      payload: { timeoutSeconds: 7_200 },
+    })
+    assert.equal(rejectSetOver.statusCode, 402, rejectSetOver.body)
+
+    // 5. POST /refresh clamps to remaining wall-clock budget (never exceeds hardMax).
+    const refreshRes = await app.inject({
+      method: 'POST',
+      url: `/api/v1/sandboxes/${created.sandboxId}/refresh`,
+      remoteAddress: '127.0.0.1',
+      payload: { extendBySeconds: 10_000 },
+    })
+    assert.equal(refreshRes.statusCode, 200, refreshRes.body)
+    assert.equal(refreshRes.json().clamped, true)
+    assert.ok(refreshRes.json().appliedSeconds <= 3_600 && refreshRes.json().appliedSeconds > 0)
+
+    // 6. POST /fork refuses -1 with 402 before taking any snapshot.
+    const rejectFork = await app.inject({
+      method: 'POST',
+      url: `/api/v1/sandboxes/${created.sandboxId}/fork`,
+      remoteAddress: '127.0.0.1',
+      payload: { timeoutSeconds: -1 },
+    })
+    assert.equal(rejectFork.statusCode, 402, rejectFork.body)
+
+    // 7. Pause & POST /resume refuses -1 with 402; omitted body resumes with finite bounded timeout.
+    const pauseRes = await app.inject({
+      method: 'POST',
+      url: `/api/v1/sandboxes/${created.sandboxId}/pause`,
+      remoteAddress: '127.0.0.1',
+    })
+    assert.equal(pauseRes.statusCode, 200, pauseRes.body)
+
+    const rejectResume = await app.inject({
+      method: 'POST',
+      url: `/api/v1/sandboxes/${created.sandboxId}/resume`,
+      remoteAddress: '127.0.0.1',
+      payload: { timeoutSeconds: -1 },
+    })
+    assert.equal(rejectResume.statusCode, 402, rejectResume.body)
+
+    const okResume = await app.inject({
+      method: 'POST',
+      url: `/api/v1/sandboxes/${created.sandboxId}/resume`,
+      remoteAddress: '127.0.0.1',
+      payload: {},
+    })
+    assert.equal(okResume.statusCode, 200, okResume.body)
+    assert.ok(okResume.json().timeoutSeconds > 0 && okResume.json().timeoutSeconds <= 3_600)
+
+    // 8. Schedules refuse sandbox.timeoutSeconds: -1 and > 3600 on POST and PATCH.
+    const whRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/webhooks',
+      remoteAddress: '127.0.0.1',
+      payload: { url: 'https://example.test/hook', events: ['schedule.fired'] },
+    })
+    assert.equal(whRes.statusCode, 201, whRes.body)
+
+    const rejectSched = await app.inject({
+      method: 'POST',
+      url: '/api/v1/schedules',
+      remoteAddress: '127.0.0.1',
+      payload: { cron: '0 9 * * *', sandbox: { timeoutSeconds: -1 } },
+    })
+    assert.equal(rejectSched.statusCode, 402, rejectSched.body)
+
+    const okSched = await app.inject({
+      method: 'POST',
+      url: '/api/v1/schedules',
+      remoteAddress: '127.0.0.1',
+      payload: { cron: '0 9 * * *', sandbox: { timeoutSeconds: 600 } },
+    })
+    assert.equal(okSched.statusCode, 201, okSched.body)
+
+    const rejectPatchSched = await app.inject({
+      method: 'PATCH',
+      url: `/api/v1/schedules/${okSched.json().scheduleId}`,
+      remoteAddress: '127.0.0.1',
+      payload: { sandbox: { timeoutSeconds: -1 } },
+    })
+    assert.equal(rejectPatchSched.statusCode, 402, rejectPatchSched.body)
+
+    // 9. Internal Managed PostgreSQL sandbox (isManagedDatabase) is governed by DatabasePolicy
+    //    and MUST NOT be rejected or stamped with sandbox hard_max_lifetime_seconds.
+    const internalUser = { sub: 'local-admin', claims: { sub: 'local-admin' } }
+    const dbVm = await app.sandboxes.createSandbox(
+      internalUser,
+      {
+        timeoutSeconds: 86_400,
+        autoPause: false,
+        exposure: 'restricted',
+        metadata: {
+          corevelos_managed_service: 'postgres',
+          corevelos_managed_database_id: 'pg_test_1',
+        },
+      },
+      true,
+    )
+    assert.equal(dbVm.timeoutSeconds, 86_400)
+    const dbDriverInfo = await driver.getInfo(dbVm.sandboxId)
+    assert.equal(dbDriverInfo.metadata['corevelos.hard_max_lifetime_seconds'], undefined)
+
+    // 10. Upgrading policy to unlimited (hardMax = null) unlocks -1 on /limits and creates.
+    hardMax = null
+    const limUnlimited = await app.inject({ method: 'GET', url: '/api/v1/limits', remoteAddress: '127.0.0.1' })
+    assert.equal(limUnlimited.statusCode, 200)
+    assert.equal(limUnlimited.json().allowUnlimitedSandboxTimeout, true)
+    assert.equal(limUnlimited.json().hardMaxSandboxLifetimeSeconds, null)
+    assert.equal(limUnlimited.json().maxSandboxTimeoutSeconds, 86_400)
+
+    const okUnlimited = await app.inject({
+      method: 'POST',
+      url: '/api/v1/sandboxes',
+      remoteAddress: '127.0.0.1',
+      payload: { timeoutSeconds: -1 },
+    })
+    assert.equal(okUnlimited.statusCode, 201, okUnlimited.body)
+    assert.equal(okUnlimited.json().timeoutSeconds, -1)
+  } finally {
+    await app.close()
+    await cube.close()
+    await schema.drop()
+  }
+})

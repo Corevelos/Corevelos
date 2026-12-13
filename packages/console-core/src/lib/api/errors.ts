@@ -284,6 +284,14 @@ export function describeError(error: unknown): ErrorDescription {
         billingAction: true,
       }
     }
+    if (details?.entitlement === 'hardMaxLifetimeSeconds') {
+      return {
+        title: fallback,
+        hint: 'Choose a shorter timed duration, or add credits in Billing for unlimited uptime.',
+        tone: 'neutral',
+        billingAction: true,
+      }
+    }
     if (details?.entitlement === 'allowPersistentVolumes') {
       return {
         title: 'Requires paid credits',

@@ -4,7 +4,7 @@ import {
   createRequestSchemas,
 } from '@corevelos/contract'
 import { useConsoleFeatures, useConsoleSlots } from '../../runtime/console-context'
-import { useConsoleNavigate } from '../../runtime/console-link'
+import { ConsoleLink, useConsoleNavigate } from '../../runtime/console-link'
 import {
   ArrowLeft,
   ChevronRight,
@@ -166,17 +166,31 @@ export function CreateSandboxView({
   const slots = useConsoleSlots()
   const formRef = useRef<HTMLFormElement>(null)
   const { limits } = useLimits()
+  const allowUnlimited = limits.allowUnlimitedSandboxTimeout !== false
+  const hardMaxLifetimeSeconds = limits.hardMaxSandboxLifetimeSeconds ?? null
+  const maxTimeoutSeconds =
+    hardMaxLifetimeSeconds !== null && hardMaxLifetimeSeconds > 0
+      ? Math.min(limits.maxSandboxTimeoutSeconds, hardMaxLifetimeSeconds)
+      : limits.maxSandboxTimeoutSeconds
   const CreateSandboxBodySchema = useMemo(
-    () => createRequestSchemas(limits).CreateSandboxBodySchema,
-    [limits],
+    () =>
+      createRequestSchemas({
+        ...limits,
+        maxSandboxTimeoutSeconds: maxTimeoutSeconds,
+      }).CreateSandboxBodySchema,
+    [limits, maxTimeoutSeconds],
   )
   const durationPresets = useMemo(
-    () => buildDurationPresets(limits.maxSandboxTimeoutSeconds),
-    [limits.maxSandboxTimeoutSeconds],
+    () => buildDurationPresets(maxTimeoutSeconds),
+    [maxTimeoutSeconds],
   )
 
+  const defaultTimeoutSeconds = Math.min(
+    limits.defaultSandboxTimeoutSeconds ?? DEFAULT_LIMITS.defaultSandboxTimeoutSeconds,
+    maxTimeoutSeconds,
+  )
   const initialDuration = initialDurationState(
-    initialPreset?.timeoutSeconds ?? DEFAULT_LIMITS.defaultSandboxTimeoutSeconds,
+    initialPreset?.timeoutSeconds ?? defaultTimeoutSeconds,
   )
 
   const [name, setName] = useState(() => initialPreset?.name ?? generateMachineName())
@@ -207,7 +221,8 @@ export function CreateSandboxView({
   const templates = useTemplates({ kind: 'template' })
   const envs = parseKeyValues(envsText)
   const environmentCount = Object.keys(envs.values ?? {}).length
-  const { unlimited, restartPolicy } = machineLifecycle(runMode, restartOverride)
+  const effectiveRunMode: MachineRunMode | undefined = !allowUnlimited ? 'timed' : runMode
+  const { unlimited, restartPolicy } = machineLifecycle(effectiveRunMode, restartOverride)
   const creationProjectId = projectId ?? active.activeProjectId ?? undefined
   const projectName =
     suppliedProjectName ?? active.projects.find((project) => project.id === creationProjectId)?.name
@@ -361,11 +376,15 @@ export function CreateSandboxView({
     if (!name.trim()) fieldErrors.name = 'Give your machine a name.'
     if (name.trim().length > 128) fieldErrors.name = 'Use 128 characters or fewer.'
     if (envs.error !== undefined) fieldErrors.envs = envs.error
-    if (!unlimited) {
+    if (unlimited && !allowUnlimited) {
+      fieldErrors.timeoutSeconds = features.billing
+        ? `Unlimited runtime requires paid credits. Choose up to ${formatCompactDuration(maxTimeoutSeconds)}.`
+        : `Unlimited runtime is disabled by workspace policy. Choose up to ${formatCompactDuration(maxTimeoutSeconds)}.`
+    } else if (!unlimited) {
       if (resolvedSeconds === undefined) {
         fieldErrors.timeoutSeconds = `Enter a whole number of ${durationUnit === 'min' ? 'minutes' : 'seconds'}.`
-      } else if (resolvedSeconds > limits.maxSandboxTimeoutSeconds) {
-        fieldErrors.timeoutSeconds = `The longest allowed is ${formatCompactDuration(limits.maxSandboxTimeoutSeconds)}.`
+      } else if (resolvedSeconds > maxTimeoutSeconds) {
+        fieldErrors.timeoutSeconds = `The longest allowed is ${formatCompactDuration(maxTimeoutSeconds)}.`
       }
     }
     if (!parsedMounts.success) {
@@ -421,7 +440,8 @@ export function CreateSandboxView({
   // Soft, live readiness so the summary can say "Ready" before anyone submits.
   const liveIssues = [
     !name.trim() ? 'name' : null,
-    !unlimited && (resolvedSeconds === undefined || resolvedSeconds > limits.maxSandboxTimeoutSeconds)
+    (!unlimited && (resolvedSeconds === undefined || resolvedSeconds > maxTimeoutSeconds)) ||
+    (unlimited && !allowUnlimited)
       ? 'duration'
       : null,
     envs.error !== undefined ? 'environment' : null,
@@ -674,13 +694,29 @@ export function CreateSandboxView({
                     name={`${formId}-lifetime`}
                     value="always-on"
                     checked={unlimited}
+                    disabled={!allowUnlimited}
+                    tooltip={
+                      !allowUnlimited
+                        ? features.billing
+                          ? `Your current plan limits machines to ${formatCompactDuration(maxTimeoutSeconds)}. Add credits in Billing for unlimited uptime.`
+                          : `Unlimited uptime is disabled by this deployment's lifetime policy (maximum ${formatCompactDuration(maxTimeoutSeconds)}).`
+                        : undefined
+                    }
+                    badge={!allowUnlimited ? <Badge variant="outline">{features.billing ? 'Paid plans' : 'Disabled'}</Badge> : undefined}
                     onSelect={() => {
+                      if (!allowUnlimited) return
                       setRunMode('always-on')
                       clearFieldError('timeoutSeconds')
                     }}
                     icon={InfinityIcon}
                     title="Keep running"
-                    description="Runs until you stop or delete it. Best for apps and long-lived work."
+                    description={
+                      !allowUnlimited
+                        ? features.billing
+                          ? `Requires paid credits. Your current plan caps machines at ${formatCompactDuration(maxTimeoutSeconds)}.`
+                          : `Disabled by policy. Machines are capped at ${formatCompactDuration(maxTimeoutSeconds)}.`
+                        : 'Runs until you stop or delete it. Best for apps and long-lived work.'
+                    }
                   />
                   <ChoiceCard
                     name={`${formId}-lifetime`}
@@ -695,6 +731,28 @@ export function CreateSandboxView({
                     description="Stops after a set time. Best for experiments, agents and jobs."
                   />
                 </div>
+
+                {!allowUnlimited ? (
+                  <p className="mt-2.5 text-xs leading-relaxed text-text-muted">
+                    {features.billing ? (
+                      <>
+                        Your current plan limits VM runtime to{' '}
+                        <span className="font-medium text-text-secondary">{formatCompactDuration(maxTimeoutSeconds)}</span>{' '}
+                        from creation.{' '}
+                        <ConsoleLink to="/billing" className="text-text-link underline underline-offset-2 hover:text-text-primary">
+                          Add credits in Billing
+                        </ConsoleLink>{' '}
+                        to unlock always-on machines.
+                      </>
+                    ) : (
+                      <>
+                        Workspace policy limits VM runtime to{' '}
+                        <span className="font-medium text-text-secondary">{formatCompactDuration(maxTimeoutSeconds)}</span>{' '}
+                        from creation.
+                      </>
+                    )}
+                  </p>
+                ) : null}
 
                 {!unlimited ? (
                   <div className="mt-3 space-y-4 rounded-lg bg-surface-sunken/60 p-4 ring-1 ring-border-subtle ring-inset motion-safe:animate-[velos-status-in_150ms_ease-out]">
@@ -768,7 +826,7 @@ export function CreateSandboxView({
                           </button>
                         </div>
                         <span id={`${formId}-duration-hint`} data-numeric className="text-xs text-text-faint">
-                          Up to {formatCompactDuration(limits.maxSandboxTimeoutSeconds)}
+                          Up to {formatCompactDuration(maxTimeoutSeconds)}
                         </span>
                       </div>
                       {errors.timeoutSeconds ? (

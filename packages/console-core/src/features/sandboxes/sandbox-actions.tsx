@@ -1,5 +1,6 @@
 import { DEFAULT_LIMITS, NEVER_TIMEOUT } from '@corevelos/contract'
 import type { SandboxDto } from '@corevelos/contract'
+import { useConsoleFeatures } from '../../runtime/console-context'
 import { ConsoleLink } from '../../runtime/console-link'
 import {
   Camera,
@@ -44,10 +45,11 @@ import {
 } from '../../components/ui/select'
 import type { IntentResult } from '../../lib/actions/core-intents'
 import { useCoreAction as useAction } from '../../lib/actions/core-use-action'
+import { useLimits } from '../../lib/api/core-hooks'
 import { copyText } from '../../components/ui/copy-button'
 import { formatDuration, truncateId } from '../../lib/format'
 
-import { Lifetime } from './sandbox-state'
+import { isEffectiveUnlimited, Lifetime } from './sandbox-state'
 
 /**
  * Every lifecycle operation on one sandbox, in one menu.
@@ -214,8 +216,22 @@ function ExtendDialog({
   open: boolean
   onOpenChange: (open: boolean) => void
 }) {
-  const [mode, setMode] = useState<LifetimeMode>(sandbox.timeoutSeconds === NEVER_TIMEOUT ? 'unlimited' : 'set')
-  const [seconds, setSeconds] = useState(String(DEFAULT_LIMITS.defaultSandboxTimeoutSeconds))
+  const features = useConsoleFeatures()
+  const { limits } = useLimits()
+  const allowUnlimited = limits.allowUnlimitedSandboxTimeout !== false
+  const hardMax = limits.hardMaxSandboxLifetimeSeconds ?? null
+  const maxSeconds =
+    hardMax !== null && hardMax > 0
+      ? Math.min(limits.maxSandboxTimeoutSeconds, hardMax)
+      : limits.maxSandboxTimeoutSeconds
+  const currentlyUnlimited = isEffectiveUnlimited(sandbox)
+  const [mode, setMode] = useState<LifetimeMode>(
+    allowUnlimited && currentlyUnlimited ? 'unlimited' : 'set',
+  )
+  const effectiveMode: LifetimeMode = !allowUnlimited && mode === 'unlimited' ? 'set' : mode
+  const [seconds, setSeconds] = useState(
+    String(Math.min(limits.defaultSandboxTimeoutSeconds ?? DEFAULT_LIMITS.defaultSandboxTimeoutSeconds, maxSeconds)),
+  )
 
   const setLifetime = useAction('sandbox.extend', { onSuccess: () => onOpenChange(false) })
   const addLifetime = useAction('sandbox.refresh', {
@@ -249,26 +265,32 @@ function ExtendDialog({
 
         <div className="flex flex-col gap-1.5">
           <Label>Mode</Label>
-          <Select value={mode} onValueChange={(next) => setMode(next as LifetimeMode)}>
+          <Select value={effectiveMode} onValueChange={(next) => setMode(next as LifetimeMode)}>
             <SelectTrigger aria-label="How to change the lifetime">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="set">Set a new lifetime, measured from now</SelectItem>
-              <SelectItem value="add" disabled={sandbox.timeoutSeconds === NEVER_TIMEOUT}>Add to what is left</SelectItem>
-              <SelectItem value="unlimited">Unlimited lifetime</SelectItem>
+              <SelectItem value="add" disabled={currentlyUnlimited}>Add to what is left</SelectItem>
+              <SelectItem value="unlimited" disabled={!allowUnlimited}>
+                {allowUnlimited
+                  ? 'Unlimited lifetime'
+                  : features.billing
+                    ? 'Unlimited lifetime (paid plans)'
+                    : 'Unlimited lifetime (disabled)'}
+              </SelectItem>
             </SelectContent>
           </Select>
         </div>
 
-        {mode === 'unlimited' ? (
+        {effectiveMode === 'unlimited' ? (
           <p className="text-xs text-text-muted">No scheduled expiry while funded. Runs until you pause or delete it; balance checks and usage billing still apply.</p>
         ) : <Field
-          label={mode === 'set' ? 'Seconds from now' : 'Seconds to add'}
+          label={effectiveMode === 'set' ? 'Seconds from now' : 'Seconds to add'}
           hint={
-            mode === 'set'
-              ? `Replaces whatever is left. Up to ${formatDuration(DEFAULT_LIMITS.maxSandboxTimeoutSeconds * 1000)}.`
-              : `Added to the remainder, and reported back clamped if the ceiling of ${formatDuration(DEFAULT_LIMITS.maxSandboxTimeoutSeconds * 1000)} is in the way.`
+            effectiveMode === 'set'
+              ? `Replaces whatever is left. Up to ${formatDuration(maxSeconds * 1000)}${hardMax !== null && hardMax > 0 ? ' (total runtime is capped from machine creation)' : ''}.`
+              : `Added to the remainder, and reported back clamped if the ceiling of ${formatDuration(maxSeconds * 1000)} is in the way.`
           }
           required
         >
@@ -277,7 +299,7 @@ function ExtendDialog({
               {...control}
               type="number"
               min={1}
-              max={DEFAULT_LIMITS.maxSandboxTimeoutSeconds}
+              max={maxSeconds}
               value={seconds}
               onChange={(event) => setSeconds(event.target.value)}
             />
@@ -293,8 +315,8 @@ function ExtendDialog({
             size="sm"
             loading={busy}
             onClick={() => {
-              if (mode !== 'add') {
-                setLifetime.mutate({ sandboxId: sandbox.sandboxId, timeoutSeconds: mode === 'unlimited' ? NEVER_TIMEOUT : seconds.trim() })
+              if (effectiveMode !== 'add') {
+                setLifetime.mutate({ sandboxId: sandbox.sandboxId, timeoutSeconds: effectiveMode === 'unlimited' ? NEVER_TIMEOUT : seconds.trim() })
               } else {
                 addLifetime.mutate({
                   sandboxId: sandbox.sandboxId,
@@ -303,7 +325,7 @@ function ExtendDialog({
               }
             }}
           >
-            {mode === 'unlimited' ? 'Set unlimited' : mode === 'set' ? 'Set lifetime' : 'Add time'}
+            {effectiveMode === 'unlimited' ? 'Set unlimited' : effectiveMode === 'set' ? 'Set lifetime' : 'Add time'}
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -355,8 +377,19 @@ function ForkDialog({
   open: boolean
   onOpenChange: (open: boolean) => void
 }) {
-  const [seconds, setSeconds] = useState(String(DEFAULT_LIMITS.defaultSandboxTimeoutSeconds))
+  const features = useConsoleFeatures()
+  const { limits } = useLimits()
+  const allowUnlimited = limits.allowUnlimitedSandboxTimeout !== false
+  const hardMax = limits.hardMaxSandboxLifetimeSeconds ?? null
+  const maxSeconds =
+    hardMax !== null && hardMax > 0
+      ? Math.min(limits.maxSandboxTimeoutSeconds, hardMax)
+      : limits.maxSandboxTimeoutSeconds
+  const [seconds, setSeconds] = useState(
+    String(Math.min(limits.defaultSandboxTimeoutSeconds ?? DEFAULT_LIMITS.defaultSandboxTimeoutSeconds, maxSeconds)),
+  )
   const [unlimited, setUnlimited] = useState(false)
+  const effectiveUnlimited = allowUnlimited && unlimited
   const [snapshotName, setSnapshotName] = useState('')
   const [child, setChild] = useState<IntentResult<'sandbox.fork'> | undefined>(undefined)
 
@@ -402,12 +435,25 @@ function ForkDialog({
 
             <div className="flex items-center justify-between gap-3">
               <Label htmlFor="unlimited-fork">Unlimited child lifetime</Label>
-              <Switch id="unlimited-fork" checked={unlimited} onCheckedChange={setUnlimited} />
+              <Switch
+                id="unlimited-fork"
+                checked={effectiveUnlimited}
+                disabled={!allowUnlimited}
+                onCheckedChange={(checked) => {
+                  if (allowUnlimited) setUnlimited(checked)
+                }}
+              />
             </div>
-            <p className="text-xs text-text-faint">Always-on machines have no scheduled expiry while funded. Usage continues to be billed.</p>
+            <p className="text-xs text-text-faint">
+              {allowUnlimited
+                ? 'Always-on machines have no scheduled expiry while funded. Usage continues to be billed.'
+                : features.billing
+                  ? `Unlimited lifetime requires paid credits. Current plan maximum is ${formatDuration(maxSeconds * 1000)}.`
+                  : `Unlimited lifetime is disabled by policy (maximum ${formatDuration(maxSeconds * 1000)}).`}
+            </p>
             <Field
               label="Child lifetime (seconds)"
-              hint="Deliberately not inherited — the parent's remaining time is an accident of when you forked."
+              hint={`Deliberately not inherited — the parent's remaining time is an accident of when you forked. Up to ${formatDuration(maxSeconds * 1000)}.`}
               required
             >
               {(control) => (
@@ -415,8 +461,8 @@ function ForkDialog({
                   {...control}
                   type="number"
                   min={1}
-                  max={DEFAULT_LIMITS.maxSandboxTimeoutSeconds}
-                  disabled={unlimited}
+                  max={maxSeconds}
+                  disabled={effectiveUnlimited}
                   value={seconds}
                   onChange={(event) => setSeconds(event.target.value)}
                 />
@@ -487,7 +533,7 @@ function ForkDialog({
               onClick={() =>
                 fork.mutate({
                   sandboxId: sandbox.sandboxId,
-                  timeoutSeconds: unlimited ? NEVER_TIMEOUT : seconds.trim(),
+                  timeoutSeconds: effectiveUnlimited ? NEVER_TIMEOUT : seconds.trim(),
                   snapshotName: snapshotName.trim() === '' ? undefined : snapshotName.trim(),
                   metadata: {
                     ...Object.fromEntries(kept),

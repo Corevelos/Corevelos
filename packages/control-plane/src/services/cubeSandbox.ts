@@ -351,6 +351,10 @@ interface SandboxRecord {
   isTemplateBuilder?: boolean
   /** Internal Velos Agent runtime VM — counted in the dedicated Velos Agent slot. */
   isVelos?: boolean
+  /** Internal Managed PostgreSQL runtime VM — governed by DatabasePolicy rather than sandbox hard TTL. */
+  isManagedDatabase?: boolean
+  /** Policy-enforced hard wall-clock lifetime (seconds) from creation, when bounded. */
+  hardMaxLifetimeSeconds?: number
   /** Absent until a policy is applied through this process. See `getNetwork`. */
   network?: AppliedNetworkPolicy
   /**
@@ -435,6 +439,25 @@ function assertNoReservedMetadata(metadata: Record<string, string> | undefined):
       throw badRequest(`Metadata key "${key}" is reserved by the platform.`)
     }
   }
+}
+
+function parseHardMaxFromMetadata(metadata: Record<string, string> | undefined): number | undefined {
+  const raw = metadata?.[HARD_MAX_LIFETIME_METADATA_KEY]
+  if (raw === undefined) return undefined
+  const parsed = Number(raw)
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : undefined
+}
+
+function formatPolicyLifetime(seconds: number): string {
+  if (seconds % 3_600 === 0) {
+    const hours = seconds / 3_600
+    return `${hours} ${hours === 1 ? 'hour' : 'hours'}`
+  }
+  if (seconds % 60 === 0) {
+    const minutes = seconds / 60
+    return `${minutes} ${minutes === 1 ? 'minute' : 'minutes'}`
+  }
+  return `${seconds}s`
 }
 
 const TEMPLATE_SPEC_CACHE_TTL_MS = 30_000
@@ -836,11 +859,16 @@ export class CubeSandboxService {
     ) {
       const last = this.lastUpstreamIdleRefreshAt.get(sandboxId) ?? 0
       if (now - last >= 30_000) {
-        this.lastUpstreamIdleRefreshAt.set(sandboxId, now)
-        const refreshFor = Math.min(
+        let refreshFor = Math.min(
           Math.max(record.timeoutSeconds ?? this.defaultSandboxTimeoutSeconds, record.idleTimeoutSeconds),
           this.maxSandboxTimeoutSeconds,
         )
+        if (record.hardMaxLifetimeSeconds !== undefined && record.hardMaxLifetimeSeconds > 0) {
+          const maxRemaining = this.remainingHardLifetimeSeconds(record.createdAt, record.hardMaxLifetimeSeconds, now)
+          if (maxRemaining <= 0) return
+          refreshFor = Math.min(refreshFor, maxRemaining)
+        }
+        this.lastUpstreamIdleRefreshAt.set(sandboxId, now)
         void this.cubeApi.refreshSandbox(sandboxId, refreshFor).catch(() => {})
       }
     }
@@ -1163,6 +1191,96 @@ export class CubeSandboxService {
     return paused
   }
 
+  private remainingHardLifetimeSeconds(createdAt: string, hardMaxSeconds: number, nowMs = Date.now()): number {
+    const createdMs = Date.parse(createdAt)
+    if (!Number.isFinite(createdMs)) return hardMaxSeconds
+    return Math.floor((createdMs + hardMaxSeconds * 1000 - nowMs) / 1000)
+  }
+
+  private async assertTimeoutPolicyAllowed(
+    subject: string,
+    timeoutSeconds: number,
+    hardMax: number | null | undefined,
+  ): Promise<void> {
+    if (!this.billing.enforcesEntitlements) return
+    if (this.billing.assertSandboxTimeoutAllowed) {
+      await this.billing.assertSandboxTimeoutAllowed(subject, timeoutSeconds)
+    }
+    if (hardMax !== null && hardMax !== undefined && hardMax > 0) {
+      if (timeoutSeconds === -1) {
+        throw new AppError(
+          402,
+          'payment_required',
+          `Unlimited VM lifetime is not enabled on this workspace (maximum ${formatPolicyLifetime(hardMax)} per machine).`,
+          {
+            details: {
+              entitlement: 'hardMaxLifetimeSeconds',
+              requestedTimeoutSeconds: timeoutSeconds,
+              hardMaxLifetimeSeconds: hardMax,
+            },
+          },
+        )
+      }
+      if (!this.billing.assertSandboxTimeoutAllowed && timeoutSeconds > hardMax) {
+        throw new AppError(
+          402,
+          'payment_required',
+          `Requested VM lifetime (${formatPolicyLifetime(timeoutSeconds)}) exceeds the workspace maximum (${formatPolicyLifetime(hardMax)}).`,
+          {
+            details: {
+              entitlement: 'hardMaxLifetimeSeconds',
+              requestedTimeoutSeconds: timeoutSeconds,
+              hardMaxLifetimeSeconds: hardMax,
+            },
+          },
+        )
+      }
+    }
+  }
+
+  /**
+   * Resolves caller-scoped VM lifetime policy for `GET /api/v1/limits` so UIs,
+   * SDKs, CLI, and MCP know whether unlimited (`-1`) lifetimes are allowed and
+   * what effective maximum timeout applies before sending a create/update call.
+   */
+  async resolveLifetimeLimitsFor(user: AuthenticatedUser): Promise<{
+    maxSandboxTimeoutSeconds: number
+    allowUnlimitedSandboxTimeout: boolean
+    hardMaxSandboxLifetimeSeconds: number | null
+  }> {
+    if (!this.billing.enforcesEntitlements) {
+      return {
+        maxSandboxTimeoutSeconds: this.maxSandboxTimeoutSeconds,
+        allowUnlimitedSandboxTimeout: true,
+        hardMaxSandboxLifetimeSeconds: null,
+      }
+    }
+    const subject = this.billing.subjectOf(user)
+    const hardMax = await this.billing.hardMaxLifetimeSecondsFor?.(subject)
+    if (hardMax !== null && hardMax !== undefined && hardMax > 0) {
+      return {
+        maxSandboxTimeoutSeconds: Math.max(1, Math.min(this.maxSandboxTimeoutSeconds, hardMax)),
+        allowUnlimitedSandboxTimeout: false,
+        hardMaxSandboxLifetimeSeconds: hardMax,
+      }
+    }
+    return {
+      maxSandboxTimeoutSeconds: this.maxSandboxTimeoutSeconds,
+      allowUnlimitedSandboxTimeout: true,
+      hardMaxSandboxLifetimeSeconds: null,
+    }
+  }
+
+  /** Validates a scheduled sandbox's requested lifetime against the subject's effective policy. */
+  async assertScheduleSandboxLifetimeAllowed(
+    subjectId: string,
+    timeoutSeconds: number | undefined,
+  ): Promise<void> {
+    if (!this.billing.enforcesEntitlements || timeoutSeconds === undefined) return
+    const hardMax = await this.billing.hardMaxLifetimeSecondsFor?.(subjectId)
+    await this.assertTimeoutPolicyAllowed(subjectId, timeoutSeconds, hardMax)
+  }
+
   /**
    * Checks billing & tier entitlements before creating/forking a sandbox.
    * If `maxActiveMachines` trips against the in-memory cache, reconciles once
@@ -1176,10 +1294,12 @@ export class CubeSandboxService {
       isBuilder?: boolean
       isTemplateBuilder?: boolean
       isVelos?: boolean
+      isManagedDatabase?: boolean
       isReplacement?: boolean
       requestedCpuMilli?: number
       requestedMemoryMib?: number
       requestedRootfsSizeMib?: number
+      requestedTimeoutSeconds?: number
     } = {},
   ): Promise<void> {
     try {
@@ -1257,13 +1377,14 @@ export class CubeSandboxService {
   private durableConfiguration(record: SandboxRecord): SandboxConfiguration {
     const {
       ownerSub, organizationId, projectId, template, createdAt,
-      timeoutSeconds, idleTimeoutSeconds, pausedTtlSeconds, pausedAt,
-      autoPause, autoResume, isBuilder, isTemplateBuilder, isVelos, metadata, network,
+      timeoutSeconds, hardMaxLifetimeSeconds, idleTimeoutSeconds, pausedTtlSeconds, pausedAt,
+      autoPause, autoResume, isBuilder, isTemplateBuilder, isVelos, isManagedDatabase, metadata, network,
     } = record
     return {
       ownerSub, organizationId, projectId, template, createdAt,
       ...(network === undefined ? {} : { network }),
       ...(timeoutSeconds === undefined ? {} : { timeoutSeconds }),
+      ...(hardMaxLifetimeSeconds === undefined ? {} : { hardMaxLifetimeSeconds }),
       ...(idleTimeoutSeconds === undefined ? {} : { idleTimeoutSeconds }),
       ...(pausedTtlSeconds === undefined ? {} : { pausedTtlSeconds }),
       ...(pausedAt === undefined ? {} : { pausedAt }),
@@ -1272,6 +1393,7 @@ export class CubeSandboxService {
       ...(isBuilder === true ? { isBuilder: true } : {}),
       ...(isTemplateBuilder === true ? { isTemplateBuilder: true } : {}),
       ...(isVelos === true ? { isVelos: true } : {}),
+      ...(isManagedDatabase === true ? { isManagedDatabase: true } : {}),
       ...(metadata === undefined ? {} : { metadata }),
     }
   }
@@ -1302,6 +1424,12 @@ export class CubeSandboxService {
         stored.exposure === 'restricted' &&
         (configuration.autoPause === false || info.autoPause === false))
     const recoveredVelos = configuration.isVelos === true || (typeof info.metadata['velos.conversation'] === 'string' && info.metadata['velos.conversation'].length > 0)
+    const recoveredManagedDatabase =
+      configuration.isManagedDatabase === true ||
+      (info.metadata.corevelos_managed_service === 'postgres' &&
+        typeof info.metadata.corevelos_managed_database_id === 'string' &&
+        info.metadata.corevelos_managed_database_id.length > 0)
+    const recoveredHardMax = configuration.hardMaxLifetimeSeconds ?? parseHardMaxFromMetadata(info.metadata)
     const record: SandboxRecord = {
       ...configuration,
       sandboxId: info.sandboxId,
@@ -1310,6 +1438,8 @@ export class CubeSandboxService {
       ...(recoveredBuilder ? { isBuilder: true } : {}),
       ...(recoveredTemplateBuilder ? { isTemplateBuilder: true } : {}),
       ...(recoveredVelos ? { isVelos: true } : {}),
+      ...(recoveredManagedDatabase ? { isManagedDatabase: true } : {}),
+      ...(recoveredHardMax !== undefined ? { hardMaxLifetimeSeconds: recoveredHardMax } : {}),
       ...(recoveredMeta === undefined ? {} : { metadata: recoveredMeta }),
       // A restart must never void previously delivered customer usage.
       firstGuestContactAt: info.startedAt, lastGuestContactAt: new Date().toISOString(),
@@ -1479,6 +1609,22 @@ export class CubeSandboxService {
     }
     if (info.endAt) dto.endAt = info.endAt
     if (record?.timeoutSeconds !== undefined) dto.timeoutSeconds = record.timeoutSeconds
+    if (this.billing.enforcesEntitlements && !record?.isManagedDatabase) {
+      const hardMax = record?.hardMaxLifetimeSeconds ?? parseHardMaxFromMetadata(info.metadata)
+      if (hardMax !== undefined && hardMax > 0) {
+        const startedMs = Date.parse(info.startedAt || record?.createdAt || '')
+        if (Number.isFinite(startedMs)) {
+          const hardEndMs = startedMs + hardMax * 1000
+          const existingEndMs = dto.endAt ? Date.parse(dto.endAt) : Number.NaN
+          if (!Number.isFinite(existingEndMs) || existingEndMs > hardEndMs) {
+            dto.endAt = new Date(hardEndMs).toISOString()
+          }
+        }
+        if (dto.timeoutSeconds === -1 || (dto.timeoutSeconds !== undefined && dto.timeoutSeconds > hardMax)) {
+          dto.timeoutSeconds = hardMax
+        }
+      }
+    }
     if (info.envdVersion) dto.envdVersion = info.envdVersion
     if (info.cpuCount !== undefined) dto.cpuCount = info.cpuCount
     if (info.memoryMB !== undefined) dto.memoryMB = info.memoryMB
@@ -1834,10 +1980,14 @@ export class CubeSandboxService {
           await this.assertCreateEntitlements(subject, user, {
             isBuilder,
             isVelos,
+            isManagedDatabase,
             isReplacement,
             ...(requestedCpuMilli !== undefined ? { requestedCpuMilli } : {}),
             ...(requestedMemoryMib !== undefined ? { requestedMemoryMib } : {}),
             ...(requestedRootfsSizeMib !== undefined ? { requestedRootfsSizeMib } : {}),
+            ...(!isBuilder && !isManagedDatabase && body.timeoutSeconds !== undefined
+              ? { requestedTimeoutSeconds: body.timeoutSeconds }
+              : {}),
           })
         }
         await this.assertProjectCapacity(subject, projectId, 'creating')
@@ -1860,25 +2010,48 @@ export class CubeSandboxService {
       }, subject)
 
       const hosted = hostedReleaseActor in user && hostedSandboxStart in user ? user[hostedSandboxStart] as HostedSandboxStart : undefined
-      const enforcePolicyLifecycle = !isBuilder && !isTemplateBuilder && !(hostedReleaseActor in user)
-      const [hardMaxLifetime, policyIdleTimeout, policyPausedTtl] = await Promise.all([
-        this.billing.hardMaxLifetimeSecondsFor?.(subject),
-        enforcePolicyLifecycle && autoPause ? this.billing.defaultIdleTimeoutSecondsFor?.(subject) : undefined,
-        enforcePolicyLifecycle ? this.billing.defaultPausedTtlSecondsFor?.(subject) : undefined,
-      ])
-      const effectiveHardMaxLifetime = isTemplateBuilder
-        ? (hardMaxLifetime !== null && hardMaxLifetime !== undefined && hardMaxLifetime > 0
-            ? Math.min(hardMaxLifetime, TEMPLATE_BUILD_MAX_SECONDS)
-            : TEMPLATE_BUILD_MAX_SECONDS)
-        : hardMaxLifetime
+      const enforcePolicyLifecycle = !isBuilder && !isTemplateBuilder && !isManagedDatabase && !(hostedReleaseActor in user)
+      let policyIdleTimeout: number | undefined
+      let policyPausedTtl: number | undefined
+      let effectiveHardMaxLifetime: number | null | undefined
+      let effectiveTimeoutSeconds = timeoutSeconds
       let createdSandboxId: string | undefined
       try {
+        const [hardMaxLifetime, resolvedIdleTimeout, resolvedPausedTtl] = await Promise.all([
+          isManagedDatabase ? null : this.billing.hardMaxLifetimeSecondsFor?.(subject),
+          enforcePolicyLifecycle && autoPause ? this.billing.defaultIdleTimeoutSecondsFor?.(subject) : undefined,
+          enforcePolicyLifecycle ? this.billing.defaultPausedTtlSecondsFor?.(subject) : undefined,
+        ])
+        policyIdleTimeout = resolvedIdleTimeout
+        policyPausedTtl = resolvedPausedTtl
+        effectiveHardMaxLifetime = isManagedDatabase
+          ? null
+          : isTemplateBuilder
+            ? (hardMaxLifetime !== null && hardMaxLifetime !== undefined && hardMaxLifetime > 0
+                ? Math.min(hardMaxLifetime, TEMPLATE_BUILD_MAX_SECONDS)
+                : TEMPLATE_BUILD_MAX_SECONDS)
+            : hardMaxLifetime
+        if (!isManagedDatabase && !isBuilder && !isTemplateBuilder && body.timeoutSeconds !== undefined) {
+          await this.assertTimeoutPolicyAllowed(subject, body.timeoutSeconds, effectiveHardMaxLifetime)
+        }
+        if (
+          this.billing.enforcesEntitlements &&
+          !isManagedDatabase &&
+          effectiveHardMaxLifetime !== null &&
+          effectiveHardMaxLifetime !== undefined &&
+          effectiveHardMaxLifetime > 0
+        ) {
+          effectiveTimeoutSeconds =
+            timeoutSeconds === -1
+              ? effectiveHardMaxLifetime
+              : Math.min(timeoutSeconds, effectiveHardMaxLifetime)
+        }
         info = await this.bootSandbox(effectiveStartClass, {
           template,
           ...(body.cpu === undefined ? {} : { cpu: body.cpu }),
           ...(body.memory === undefined ? {} : { memory: body.memory }),
           ...(upstreamRootfsSize === undefined ? {} : { rootfsSize: upstreamRootfsSize }),
-          timeoutMs: timeoutSeconds * 1000,
+          timeoutMs: effectiveTimeoutSeconds * 1000,
           // Stamp the owner and the billed subject upstream too, so an operator
           // reading CubeAPI directly can attribute a MicroVM without this process's
           // registry - and so a reconciler sweep after a restart can bill it. The
@@ -1947,7 +2120,10 @@ export class CubeSandboxService {
         projectId,
         template: info.templateId || template,
         createdAt: info.startedAt,
-        timeoutSeconds,
+        timeoutSeconds: effectiveTimeoutSeconds,
+        ...(effectiveHardMaxLifetime !== null && effectiveHardMaxLifetime !== undefined && effectiveHardMaxLifetime > 0
+          ? { hardMaxLifetimeSeconds: effectiveHardMaxLifetime }
+          : {}),
         exposure,
         autoPause,
         state: info.state ?? 'running',
@@ -1958,6 +2134,7 @@ export class CubeSandboxService {
         ...(isBuilder ? { isBuilder: true } : {}),
         ...(isTemplateBuilder ? { isTemplateBuilder: true } : {}),
         ...(isVelos ? { isVelos: true } : {}),
+        ...(isManagedDatabase ? { isManagedDatabase: true } : {}),
         ...(body.network === undefined || isEmptyPolicy(body.network) ? {} : { network: { policy: toPolicyView(body.network), appliedAt: new Date().toISOString() } }),
         ...(body.autoResume === undefined ? {} : { autoResume: body.autoResume }),
       }
@@ -2003,7 +2180,7 @@ export class CubeSandboxService {
     })
     if (!isBuilder) this.onboarding.markVmCreated(user.sub)
     this.log.info(
-      { sandboxId: info.sandboxId, template, ownerSub: user.sub, timeoutSeconds },
+      { sandboxId: info.sandboxId, template, ownerSub: user.sub, timeoutSeconds: record.timeoutSeconds },
       'sandbox created',
     )
 
@@ -2088,11 +2265,18 @@ export class CubeSandboxService {
     }
 
     const subject = parent.organizationId ?? parent.ownerSub
+    const isManagedDatabase = parent.isManagedDatabase === true
     const parentCpuMilli = parentInfo.cpuCount !== undefined ? Math.round(parentInfo.cpuCount * 1000) : undefined
     await this.assertCreateEntitlements(subject, user, {
+      isManagedDatabase,
       ...(parentCpuMilli !== undefined ? { requestedCpuMilli: parentCpuMilli } : {}),
       ...(parentInfo.memoryMB !== undefined ? { requestedMemoryMib: parentInfo.memoryMB } : {}),
+      ...(!isManagedDatabase ? { requestedTimeoutSeconds: body.timeoutSeconds } : {}),
     })
+    const hardMaxLifetime = isManagedDatabase ? null : await this.billing.hardMaxLifetimeSecondsFor?.(subject)
+    if (!isManagedDatabase) {
+      await this.assertTimeoutPolicyAllowed(subject, body.timeoutSeconds, hardMaxLifetime)
+    }
     if (this.billing.assertCanCreateSnapshot) {
       await this.billing.assertCanCreateSnapshot(subject)
     }
@@ -2170,7 +2354,14 @@ export class CubeSandboxService {
     if (claimedTenantKey !== null) {
       this.tenantPending.set(claimedTenantKey, (this.tenantPending.get(claimedTenantKey) ?? 0) + 1)
     }
-    const hardMaxLifetime = await this.billing.hardMaxLifetimeSecondsFor?.(subject)
+    const effectiveForkTimeoutSeconds =
+      this.billing.enforcesEntitlements &&
+      !isManagedDatabase &&
+      hardMaxLifetime !== null &&
+      hardMaxLifetime !== undefined &&
+      hardMaxLifetime > 0
+        ? (timeoutSeconds === -1 ? hardMaxLifetime : Math.min(timeoutSeconds, hardMaxLifetime))
+        : timeoutSeconds
     const effectiveStartClass: SandboxStartClass = startClass === 'paid'
       ? 'paid'
       : (await this.billing.startClassFor?.(subject)) ?? 'free'
@@ -2178,7 +2369,7 @@ export class CubeSandboxService {
     try {
       info = await this.bootSandbox(effectiveStartClass, {
         template: snapshot.snapshotID,
-        timeoutMs: timeoutSeconds * 1000,
+        timeoutMs: effectiveForkTimeoutSeconds * 1000,
         metadata: {
           ...(body.metadata ?? inherited),
           ...this.billing.attributionMetadata(user, parent.projectId ?? undefined),
@@ -2225,7 +2416,11 @@ export class CubeSandboxService {
       projectId: parent.projectId,
       template: info.templateId || snapshot.snapshotID,
       createdAt: info.startedAt,
-      timeoutSeconds,
+      timeoutSeconds: effectiveForkTimeoutSeconds,
+      ...(hardMaxLifetime !== null && hardMaxLifetime !== undefined && hardMaxLifetime > 0
+        ? { hardMaxLifetimeSeconds: hardMaxLifetime }
+        : {}),
+      ...(isManagedDatabase ? { isManagedDatabase: true } : {}),
       exposure: parentExposure,
       state: info.state ?? 'running',
       lastActivityAt: info.startedAt,
@@ -3185,10 +3380,23 @@ export class CubeSandboxService {
       }, subject)
       if (!claimed) return { woken: false }
 
-      const timeoutSeconds = record.timeoutSeconds ?? this.defaultSandboxTimeoutSeconds
-      const startClass: SandboxStartClass = (await this.billing.startClassFor?.(subject)) ?? 'free'
       const started = performance.now()
       try {
+        const baseTimeoutSeconds = record.timeoutSeconds ?? this.defaultSandboxTimeoutSeconds
+        let timeoutSeconds = baseTimeoutSeconds
+        if (this.billing.enforcesEntitlements && !record.isManagedDatabase) {
+          const hardMax = (await this.billing.hardMaxLifetimeSecondsFor?.(subject)) ?? record.hardMaxLifetimeSeconds ?? null
+          if (hardMax !== null && hardMax > 0) {
+            const maxRemaining = this.remainingHardLifetimeSeconds(record.createdAt, hardMax)
+            if (maxRemaining <= 0) {
+              throw conflict('This machine has reached its maximum runtime deadline.')
+            }
+            const finiteBase = baseTimeoutSeconds > 0 ? baseTimeoutSeconds : this.defaultSandboxTimeoutSeconds
+            timeoutSeconds = Math.min(finiteBase, maxRemaining)
+            record.hardMaxLifetimeSeconds = hardMax
+          }
+        }
+        const startClass: SandboxStartClass = (await this.billing.startClassFor?.(subject)) ?? 'free'
         try {
           await this.wakeSandbox(
             record.sandboxId,
@@ -3206,6 +3414,7 @@ export class CubeSandboxService {
         const wakeLatencyMs = Math.max(0, Math.round(performance.now() - started))
         this.driver.forget(record.sandboxId)
         record.state = 'running'
+        record.timeoutSeconds = timeoutSeconds
         delete record.pausedAt
         record.lastWakeLatencyMs = wakeLatencyMs
         record.lastActivityAt = new Date().toISOString()
@@ -4503,7 +4712,22 @@ export class CubeSandboxService {
         )
       }
     }
-    const timeoutSeconds = body.timeoutSeconds ?? (record.timeoutSeconds === -1 ? -1 : this.defaultSandboxTimeoutSeconds)
+    let timeoutSeconds = body.timeoutSeconds ?? (record.timeoutSeconds === -1 ? -1 : this.defaultSandboxTimeoutSeconds)
+    if (this.billing.enforcesEntitlements && !record.isManagedDatabase) {
+      const hardMax = (await this.billing.hardMaxLifetimeSecondsFor?.(subject)) ?? record.hardMaxLifetimeSeconds ?? null
+      if (body.timeoutSeconds !== undefined) {
+        await this.assertTimeoutPolicyAllowed(subject, body.timeoutSeconds, hardMax)
+      }
+      if (hardMax !== null && hardMax > 0) {
+        const maxRemaining = this.remainingHardLifetimeSeconds(record.createdAt, hardMax)
+        if (maxRemaining <= 0) {
+          throw conflict('This machine has reached its maximum runtime deadline.')
+        }
+        const finiteRequested = timeoutSeconds > 0 ? timeoutSeconds : this.defaultSandboxTimeoutSeconds
+        timeoutSeconds = Math.min(finiteRequested, maxRemaining)
+        record.hardMaxLifetimeSeconds = hardMax
+      }
+    }
     const wakeStarted = performance.now()
     // Resume is the one call besides create that carries the idle-timeout
     // disposition, and upstream treats an omitted `autoPause` as `false`. So a
@@ -4718,6 +4942,17 @@ export class CubeSandboxService {
         ? Math.max(1, Math.floor((createdMs + TEMPLATE_BUILD_MAX_SECONDS * 1000 - Date.now()) / 1000))
         : TEMPLATE_BUILD_MAX_SECONDS
       appliedSeconds = appliedSeconds === -1 ? maxRemaining : Math.min(appliedSeconds, maxRemaining)
+    } else if (this.billing.enforcesEntitlements && !record.isManagedDatabase) {
+      const subject = record.organizationId ?? record.ownerSub
+      const hardMax = (await this.billing.hardMaxLifetimeSecondsFor?.(subject)) ?? record.hardMaxLifetimeSeconds ?? null
+      if (hardMax !== null && hardMax > 0) {
+        const maxRemaining = this.remainingHardLifetimeSeconds(record.createdAt, hardMax)
+        if (maxRemaining <= 0) {
+          throw conflict('This machine has reached its maximum runtime deadline.')
+        }
+        appliedSeconds = appliedSeconds === -1 ? maxRemaining : Math.min(appliedSeconds, maxRemaining)
+        record.hardMaxLifetimeSeconds = hardMax
+      }
     }
     if (appliedSeconds === -1) await this.cubeApi.setSandboxTimeout(sandboxId, -1)
     else await this.cubeApi.refreshSandbox(sandboxId, appliedSeconds)
@@ -4732,7 +4967,7 @@ export class CubeSandboxService {
     return {
       sandboxId,
       appliedSeconds,
-      clamped: requested > appliedSeconds,
+      clamped: (requested === -1 && appliedSeconds !== -1) || requested > appliedSeconds,
       ...(previousEndAt === undefined ? {} : { previousEndAt }),
       ...(endAt === undefined
         ? {}
@@ -4780,6 +5015,16 @@ export class CubeSandboxService {
         : TEMPLATE_BUILD_MAX_SECONDS
       if (maxRemaining <= 0) throw conflict('The template build VM lifetime deadline (20 minutes) has expired.')
       timeoutSeconds = Math.min(timeoutSeconds, maxRemaining)
+    } else if (this.billing.enforcesEntitlements && !record.isManagedDatabase) {
+      const subject = record.organizationId ?? record.ownerSub
+      const hardMax = (await this.billing.hardMaxLifetimeSecondsFor?.(subject)) ?? record.hardMaxLifetimeSeconds ?? null
+      await this.assertTimeoutPolicyAllowed(subject, timeoutSeconds, hardMax)
+      if (hardMax !== null && hardMax > 0) {
+        const maxRemaining = this.remainingHardLifetimeSeconds(record.createdAt, hardMax)
+        if (maxRemaining <= 0) throw conflict('This machine has reached its maximum runtime deadline.')
+        timeoutSeconds = Math.min(timeoutSeconds, maxRemaining)
+        record.hardMaxLifetimeSeconds = hardMax
+      }
     }
     if (notAfter !== undefined) {
       timeoutSeconds = Math.min(timeoutSeconds, Math.floor((notAfter - Date.now()) / 1000))

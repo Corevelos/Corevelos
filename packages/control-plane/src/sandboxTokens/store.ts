@@ -37,6 +37,7 @@ const SandboxConfigurationSchema = z.object({
   ownerSub: z.string().min(1), organizationId: z.string().min(1).nullable(),
   projectId: z.string().min(1).nullable(), template: z.string().min(1), createdAt: z.string(),
   timeoutSeconds: z.number().int().refine((s) => s === -1 || s > 0).optional(),
+  hardMaxLifetimeSeconds: z.number().int().positive().optional(),
   idleTimeoutSeconds: z.number().int().positive().optional(),
   pausedTtlSeconds: z.number().int().nonnegative().optional(),
   pausedAt: z.string().optional(),
@@ -44,6 +45,7 @@ const SandboxConfigurationSchema = z.object({
   isBuilder: z.boolean().optional(),
   isTemplateBuilder: z.boolean().optional(),
   isVelos: z.boolean().optional(),
+  isManagedDatabase: z.boolean().optional(),
   metadata: z.record(z.string(), z.string()).optional(),
   network: z.object({ policy: SandboxNetworkPolicyViewSchema, appliedAt: z.string() }).optional(),
 })

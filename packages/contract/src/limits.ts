@@ -57,6 +57,19 @@ export const DEFAULT_LIMITS: ContractLimits = {
 }
 
 /**
+ * Effective ceilings served by `GET /api/v1/limits` for the authenticated caller.
+ * Extends static deployment ceilings with optional workspace lifetime policy
+ * bounds so clients (console, SDKs, CLI, MCP) know whether unlimited (`-1`)
+ * lifetimes are permitted before sending a request.
+ */
+export interface EffectiveLimits extends ContractLimits {
+  /** Whether the caller's policy permits unlimited (`-1` / `NEVER_TIMEOUT`) VM lifetimes. Defaults to `true` when omitted. */
+  allowUnlimitedSandboxTimeout?: boolean
+  /** Hard wall-clock VM lifetime ceiling (seconds) enforced for the caller's policy, or `null` when unlimited. */
+  hardMaxSandboxLifetimeSeconds?: number | null
+}
+
+/**
  * The same document, as a schema, so a deployment can serve its *own* ceilings.
  *
  * `DEFAULT_LIMITS` is what a client assumes before it has asked; this is what it
@@ -73,4 +86,6 @@ export const LimitsResponseSchema = z.object({
   bodyLimitBytes: z.number().int().positive(),
   maxUploadBytes: z.number().int().positive(),
   maxDownloadBytes: z.number().int().positive(),
-}) satisfies z.ZodType<ContractLimits>
+  allowUnlimitedSandboxTimeout: z.boolean().optional(),
+  hardMaxSandboxLifetimeSeconds: z.number().int().positive().nullable().optional(),
+}) satisfies z.ZodType<EffectiveLimits>

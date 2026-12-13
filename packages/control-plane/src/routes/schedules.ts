@@ -44,6 +44,7 @@ import {
 const ERRORS = {
   400: ErrorResponseSchema,
   401: ErrorResponseSchema,
+  402: ErrorResponseSchema,
   403: ErrorResponseSchema,
   404: ErrorResponseSchema,
   409: ErrorResponseSchema,

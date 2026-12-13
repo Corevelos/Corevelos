@@ -180,7 +180,13 @@ export class SchedulesService {
       throw new ScheduleQuotaError(this.maxPerSubject)
     const nextRunAt = this.validateCron(input.cron)
     const now = this.now()
-    if (input.job) jobSandbox(input.createBody, input.job, this.maxCommandTimeoutMs, this.maxSandboxTimeoutSeconds)
+    const effectiveSandbox = input.job
+      ? jobSandbox(input.createBody, input.job, this.maxCommandTimeoutMs, this.maxSandboxTimeoutSeconds)
+      : input.createBody
+    await this.sandboxes.assertScheduleSandboxLifetimeAllowed(
+      input.subjectId,
+      effectiveSandbox.timeoutSeconds,
+    )
     const record: ScheduleRecord = {
       scheduleId: randomBase62(10),
       subjectId: input.subjectId,
@@ -228,7 +234,16 @@ export class SchedulesService {
     const cron = input.cron ?? existing.cron
     const job = input.job === undefined ? existing.job : input.job
     const sandbox = input.createBody ?? (JSON.parse(existing.createBody) as CreateSandboxBody)
-    if (job && (input.createBody !== undefined || input.job !== undefined)) jobSandbox(sandbox, job, this.maxCommandTimeoutMs, this.maxSandboxTimeoutSeconds)
+    const effectiveSandbox =
+      job && (input.createBody !== undefined || input.job !== undefined)
+        ? jobSandbox(sandbox, job, this.maxCommandTimeoutMs, this.maxSandboxTimeoutSeconds)
+        : sandbox
+    if (input.createBody !== undefined || input.job !== undefined) {
+      await this.sandboxes.assertScheduleSandboxLifetimeAllowed(
+        subjectId,
+        effectiveSandbox.timeoutSeconds,
+      )
+    }
 
     // A new expression is validated exactly like a new schedule's — including
     // the never-fires check, so an update cannot produce a schedule that

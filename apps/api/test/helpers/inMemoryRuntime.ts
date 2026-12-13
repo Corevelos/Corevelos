@@ -326,6 +326,11 @@ export async function startInMemoryCubeDouble(
       const id = decodeURIComponent(resumeMatch[1]!)
       const entry = driver.sandboxes.get(id)
       if (!entry) return sendJson(res, 404, { message: 'sandbox not found' })
+      const body = await readJsonBody(req)
+      if (typeof body.timeout === 'number') {
+        if (body.timeout === -1) delete entry.info.endAt
+        else entry.info.endAt = new Date(Date.now() + body.timeout * 1000).toISOString()
+      }
       entry.info.state = 'running'
       resumeCalls.push(id)
       return sendJson(res, 200, {
@@ -335,6 +340,31 @@ export async function startInMemoryCubeDouble(
         startedAt: entry.info.startedAt,
         endAt: entry.info.endAt,
       })
+    }
+
+    const refreshMatch = /^\/sandboxes\/([^/]+)\/refreshes$/.exec(path)
+    if (method === 'POST' && refreshMatch) {
+      const id = decodeURIComponent(refreshMatch[1]!)
+      const entry = driver.sandboxes.get(id)
+      if (!entry) return sendJson(res, 404, { message: 'sandbox not found' })
+      const body = await readJsonBody(req)
+      const duration = typeof body.duration === 'number' ? body.duration : 600
+      entry.info.endAt = new Date(Date.now() + duration * 1000).toISOString()
+      res.writeHead(204)
+      return res.end()
+    }
+
+    const timeoutMatch = /^\/sandboxes\/([^/]+)\/timeout$/.exec(path)
+    if (method === 'POST' && timeoutMatch) {
+      const id = decodeURIComponent(timeoutMatch[1]!)
+      const entry = driver.sandboxes.get(id)
+      if (!entry) return sendJson(res, 404, { message: 'sandbox not found' })
+      const body = await readJsonBody(req)
+      const timeout = typeof body.timeout === 'number' ? body.timeout : 600
+      if (timeout === -1) delete entry.info.endAt
+      else entry.info.endAt = new Date(Date.now() + timeout * 1000).toISOString()
+      res.writeHead(204)
+      return res.end()
     }
 
     // Commit sandbox -> template (Corevelos-runtime CubeAPI v0.9.0+)
