@@ -779,14 +779,19 @@ def cmd_restore(payload: dict[str, Any]) -> None:
 
     stop_pg("immediate")
     PGDATA.mkdir(parents=True, exist_ok=True)
-    for child in PGDATA.iterdir():
-        if child.is_dir():
-            shutil.rmtree(child)
-        else:
-            child.unlink()
+    SPOOL_DIR.mkdir(parents=True, exist_ok=True)
+    PG_SOCKET_DIR.mkdir(parents=True, exist_ok=True)
+    for directory in (PGDATA, SPOOL_DIR):
+        for child in directory.iterdir():
+            if child.is_dir():
+                shutil.rmtree(child)
+            else:
+                child.unlink()
     if os.geteuid() == 0:
         uid, gid = postgres_uid_gid()
         os.chown(PGDATA, uid, gid)
+        os.chown(SPOOL_DIR, uid, gid)
+        os.chown(PG_SOCKET_DIR, uid, gid)
     os.chmod(PGDATA, 0o700)
 
     write_pgbackrest_conf(source_stanza, source_backup)
@@ -794,30 +799,64 @@ def cmd_restore(payload: dict[str, Any]) -> None:
         "pgbackrest",
         f"--stanza={source_stanza}",
         "--delta",
-        "--target-action=promote",
-        "restore",
     ]
+    # pgBackRest rejects --target-action=promote when --type is 'default' (full latest-WAL recovery
+    # automatically promotes at end of WAL). Only pass --target-action=promote for explicit PITR/label restores.
     if point_in_time:
-        args.extend(["--type=time", f"--target={point_in_time}"])
+        args.extend(["--type=time", f"--target={point_in_time}", "--target-action=promote"])
     elif stanza_label:
-        args.extend([f"--set={stanza_label}", "--type=immediate"])
+        args.extend([f"--set={stanza_label}", "--type=immediate", "--target-action=promote"])
+    args.append("restore")
     run_as_postgres(args, timeout=900)
 
-    # Start temporarily to complete recovery/promotion, then switch stanza to target
+    # Re-tune restored config for this VM's resources before recovery startup, and keep archive_mode=off
+    # during recovery when restoring into a DIFFERENT stanza so the new timeline is never pushed to source.
+    same_stanza = target_stanza == source_stanza
+    write_pg_configs(
+        cpu_milli=cpu_milli,
+        memory_mib=memory_mib,
+        database_name=dbname,
+        stanza=source_stanza,
+        backup_enabled=same_stanza,
+    )
+
+    # Start temporarily to complete WAL replay/promotion, then finalize target stanza
     start_pg()
-    for _ in range(120):
-        conn = connect_pg("postgres")
+    promoted = False
+    last_err: str | None = None
+    for _ in range(240):
         try:
-            with conn.cursor() as cur:
-                cur.execute("SELECT pg_is_in_recovery()")
-                in_recovery = bool(cur.fetchone()[0])
-            if not in_recovery:
-                break
-        finally:
-            conn.close()
+            conn = connect_pg("postgres")
+            try:
+                with conn.cursor() as cur:
+                    cur.execute("SELECT pg_is_in_recovery()")
+                    in_recovery = bool(cur.fetchone()[0])
+                if not in_recovery:
+                    promoted = True
+                    break
+            finally:
+                conn.close()
+        except Exception as exc:
+            last_err = str(exc)
         time.sleep(0.5)
 
+    if not promoted:
+        fail(
+            f"PostgreSQL did not complete recovery promotion within timeout ({last_err or 'still in recovery'})",
+            "restore_recovery_timeout",
+        )
+
     stop_pg("fast")
+    if not same_stanza:
+        auto_conf = PGDATA / "postgresql.auto.conf"
+        if auto_conf.exists():
+            cleaned = "\n".join(
+                line
+                for line in auto_conf.read_text(encoding="utf-8").splitlines()
+                if not line.lstrip().startswith(("restore_command", "recovery_target"))
+            )
+            write_owned_file(auto_conf, cleaned + ("\n" if cleaned else ""), mode=0o600)
+
     backup_enabled = write_pgbackrest_conf(target_stanza, target_backup)
     write_pg_configs(
         cpu_milli=cpu_milli,
