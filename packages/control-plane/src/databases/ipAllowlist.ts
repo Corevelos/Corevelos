@@ -5,7 +5,8 @@ import net from 'node:net'
 
 function normalizeIp(raw: string): string {
   const trimmed = raw.trim()
-  if (trimmed.startsWith('::ffff:')) {
+  // Case-insensitive IPv4-mapped IPv6 normalization (`::ffff:1.2.3.4` / `::FFFF:1.2.3.4`)
+  if (trimmed.length > 7 && trimmed.slice(0, 7).toLowerCase() === '::ffff:') {
     const v4 = trimmed.slice(7)
     if (net.isIPv4(v4)) return v4
   }
@@ -26,31 +27,68 @@ function ipv4ToBigInt(ip: string): bigint | null {
 
 function ipv6ToBigInt(ip: string): bigint | null {
   if (!net.isIPv6(ip)) return null
-  const [leftRaw, rightRaw] = ip.split('::')
-  const left = leftRaw ? leftRaw.split(':').filter(Boolean) : []
-  const right = rightRaw ? rightRaw.split(':').filter(Boolean) : []
-  const missing = 8 - (left.length + right.length)
-  if (missing < 0) return null
-  const groups = ip.includes('::') ? [...left, ...Array<string>(missing).fill('0'), ...right] : left
-  if (groups.length !== 8) return null
+  const doubleColons = ip.split('::')
+  if (doubleColons.length > 2) return null
+
+  const expandSide = (side: string, allowIpv4Tail: boolean): bigint[] | null => {
+    if (!side) return []
+    const parts = side.split(':')
+    const out: bigint[] = []
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i]!
+      if (allowIpv4Tail && i === parts.length - 1 && part.includes('.')) {
+        const v4 = ipv4ToBigInt(part)
+        if (v4 === null) return null
+        out.push((v4 >> 16n) & 0xffffn, v4 & 0xffffn)
+      } else {
+        if (!/^[0-9a-fA-F]{1,4}$/.test(part)) return null
+        out.push(BigInt(Number.parseInt(part, 16)))
+      }
+    }
+    return out
+  }
+
+  let groups: bigint[]
+  if (doubleColons.length === 1) {
+    const expanded = expandSide(doubleColons[0]!, true)
+    if (!expanded || expanded.length !== 8) return null
+    groups = expanded
+  } else {
+    const left = expandSide(doubleColons[0]!, false)
+    const right = expandSide(doubleColons[1]!, true)
+    if (!left || !right) return null
+    const missing = 8 - (left.length + right.length)
+    if (missing <= 0) return null
+    groups = [...left, ...Array<bigint>(missing).fill(0n), ...right]
+  }
+
   let acc = 0n
   for (const g of groups) {
-    const val = Number.parseInt(g, 16)
-    if (!Number.isFinite(val) || val < 0 || val > 0xffff) return null
-    acc = (acc << 16n) | BigInt(val)
+    acc = (acc << 16n) | g
   }
   return acc
 }
 
+function parseStrictPrefix(prefixRaw: string | undefined, defaultPrefix: number, maxPrefix: number): number | null {
+  if (prefixRaw === undefined) return defaultPrefix
+  // Reject empty string (`10.0.0.1/`), whitespace, sign, or leading-zero ambiguity
+  if (!/^(?:0|[1-9]\d{0,2})$/.test(prefixRaw)) return null
+  const prefix = Number(prefixRaw)
+  if (!Number.isInteger(prefix) || prefix < 0 || prefix > maxPrefix) return null
+  return prefix
+}
+
 export function ipMatchesCidr(clientIpRaw: string, cidrEntry: string): boolean {
   const clientIp = normalizeIp(clientIpRaw)
-  const [networkRaw, prefixRaw] = cidrEntry.trim().split('/')
+  const parts = cidrEntry.trim().split('/')
+  if (parts.length > 2) return false
+  const [networkRaw, prefixRaw] = parts
   if (!networkRaw) return false
   const network = normalizeIp(networkRaw)
 
   if (net.isIPv4(clientIp) && net.isIPv4(network)) {
-    const prefix = prefixRaw === undefined ? 32 : Number(prefixRaw)
-    if (!Number.isInteger(prefix) || prefix < 0 || prefix > 32) return false
+    const prefix = parseStrictPrefix(prefixRaw, 32, 32)
+    if (prefix === null) return false
     const a = ipv4ToBigInt(clientIp)
     const b = ipv4ToBigInt(network)
     if (a === null || b === null) return false
@@ -60,8 +98,8 @@ export function ipMatchesCidr(clientIpRaw: string, cidrEntry: string): boolean {
   }
 
   if (net.isIPv6(clientIp) && net.isIPv6(network)) {
-    const prefix = prefixRaw === undefined ? 128 : Number(prefixRaw)
-    if (!Number.isInteger(prefix) || prefix < 0 || prefix > 128) return false
+    const prefix = parseStrictPrefix(prefixRaw, 128, 128)
+    if (prefix === null) return false
     const a = ipv6ToBigInt(clientIp)
     const b = ipv6ToBigInt(network)
     if (a === null || b === null) return false

@@ -14,6 +14,7 @@ import type {
 } from '@corevelos/contract'
 
 import type { Db } from '../db/pool.js'
+import { conflict } from '../errors.js'
 import type { VelosCipher } from '../velos/crypto.js'
 
 export interface ManagedDatabaseRecord {
@@ -285,8 +286,10 @@ export class PgManagedDatabaseStore {
 
   async create(input: CreateDatabaseRecordInput): Promise<ManagedDatabaseRecord> {
     const sealed = this.cipher.seal(input.passwordPlaintext, this.aad(input.id))
-    const result = await this.db.query<RawDatabaseRow>(
-      `INSERT INTO managed_databases (
+    let result
+    try {
+      result = await this.db.query<RawDatabaseRow>(
+        `INSERT INTO managed_databases (
         id, subject_id, owner_id, project_id, name, slug, engine, version, state,
         sandbox_id, parent_database_id, branch_name, database_name, username,
         password_iv, password_tag, password_ciphertext,
@@ -304,37 +307,43 @@ export class PgManagedDatabaseStore {
         $26, $27, $28
       )
       RETURNING *`,
-      [
-        input.id,
-        input.subjectId,
-        input.ownerId,
-        input.projectId,
-        input.name,
-        input.slug,
-        input.version,
-        input.state,
-        input.sandboxId ?? null,
-        input.parentDatabaseId ?? null,
-        input.branchName ?? null,
-        input.databaseName,
-        input.username,
-        sealed.iv,
-        sealed.authTag,
-        sealed.ciphertext,
-        input.cpuMilli,
-        input.memoryMib,
-        input.storageMib,
-        input.autoPause,
-        input.idleTimeoutSeconds,
-        input.coldArchiveAfterPauseSeconds,
-        input.publicAccess,
-        input.poolingEnabled,
-        JSON.stringify(input.ipAllowlist),
-        input.backupStanza,
-        input.backupS3Prefix,
-        input.pitrEnabled,
-      ],
-    )
+        [
+          input.id,
+          input.subjectId,
+          input.ownerId,
+          input.projectId,
+          input.name,
+          input.slug,
+          input.version,
+          input.state,
+          input.sandboxId ?? null,
+          input.parentDatabaseId ?? null,
+          input.branchName ?? null,
+          input.databaseName,
+          input.username,
+          sealed.iv,
+          sealed.authTag,
+          sealed.ciphertext,
+          input.cpuMilli,
+          input.memoryMib,
+          input.storageMib,
+          input.autoPause,
+          input.idleTimeoutSeconds,
+          input.coldArchiveAfterPauseSeconds,
+          input.publicAccess,
+          input.poolingEnabled,
+          JSON.stringify(input.ipAllowlist),
+          input.backupStanza,
+          input.backupS3Prefix,
+          input.pitrEnabled,
+        ],
+      )
+    } catch (error) {
+      if ((error as { code?: string } | null)?.code === '23505') {
+        throw conflict(`A managed database named '${input.name}' already exists in this workspace.`)
+      }
+      throw error
+    }
     return mapDatabaseRow(result.rows[0]!)
   }
 
@@ -454,18 +463,29 @@ export class PgManagedDatabaseStore {
     return result.rows[0] ? mapDatabaseRow(result.rows[0]) : null
   }
 
-  /** Compare-and-set state transition for race-safe reaper / wake operations. */
+  /** Compare-and-set state transition with optional extra column patch for race-safe error recovery. */
   async transitionState(
     id: string,
     fromStates: readonly ManagedDatabaseState[],
     toState: ManagedDatabaseState,
+    extraPatch?: Pick<UpdateDatabaseRecordPatch, 'sandboxId' | 'lastError'>,
   ): Promise<ManagedDatabaseRecord | null> {
+    const sets: string[] = ['state = $1', 'updated_at = now()']
+    const values: unknown[] = [toState, id, [...fromStates]]
+    if (extraPatch?.sandboxId !== undefined) {
+      values.push(extraPatch.sandboxId)
+      sets.push(`sandbox_id = $${values.length}`)
+    }
+    if (extraPatch?.lastError !== undefined) {
+      values.push(extraPatch.lastError)
+      sets.push(`last_error = $${values.length}`)
+    }
     const result = await this.db.query<RawDatabaseRow>(
       `UPDATE managed_databases
-       SET state = $1, updated_at = now()
+       SET ${sets.join(', ')}
        WHERE id = $2 AND deleted_at IS NULL AND state = ANY($3::text[])
        RETURNING *`,
-      [toState, id, [...fromStates]],
+      values,
     )
     return result.rows[0] ? mapDatabaseRow(result.rows[0]) : null
   }

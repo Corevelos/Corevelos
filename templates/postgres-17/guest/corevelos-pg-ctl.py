@@ -249,6 +249,12 @@ def write_owned_file(path: Path, content: str, mode: int = 0o600) -> None:
     os.replace(tmp, path)
 
 
+def validate_ini_value(value: str, label: str) -> str:
+    if "\n" in value or "\r" in value or "\x00" in value:
+        fail(f"Invalid control character in {label}", "bad_request")
+    return value
+
+
 def write_pgbackrest_conf(stanza: str, backup_cfg: dict[str, Any] | None) -> bool:
     if not backup_cfg or not backup_cfg.get("endpoint") or not backup_cfg.get("bucket"):
         if PGBACKREST_CONF.exists():
@@ -256,12 +262,12 @@ def write_pgbackrest_conf(stanza: str, backup_cfg: dict[str, Any] | None) -> boo
         return False
 
     validate_stanza(stanza)
-    endpoint = str(backup_cfg["endpoint"]).strip()
-    bucket = str(backup_cfg["bucket"]).strip()
-    region = str(backup_cfg.get("region") or "auto").strip()
-    prefix = str(backup_cfg.get("prefix") or f"managed-pg/{stanza}").strip().strip("/")
-    access_key = str(backup_cfg["accessKeyId"]).strip()
-    secret_key = str(backup_cfg["secretAccessKey"]).strip()
+    endpoint = validate_ini_value(str(backup_cfg["endpoint"]).strip(), "backup.endpoint")
+    bucket = validate_ini_value(str(backup_cfg["bucket"]).strip(), "backup.bucket")
+    region = validate_ini_value(str(backup_cfg.get("region") or "auto").strip(), "backup.region")
+    prefix = validate_ini_value(str(backup_cfg.get("prefix") or f"managed-pg/{stanza}").strip().strip("/"), "backup.prefix")
+    access_key = validate_ini_value(str(backup_cfg["accessKeyId"]).strip(), "backup.accessKeyId")
+    secret_key = validate_ini_value(str(backup_cfg["secretAccessKey"]).strip(), "backup.secretAccessKey")
     verify_tls = "y" if backup_cfg.get("verifyTls", True) else "n"
 
     # Strip scheme for pgBackRest repo1-s3-endpoint if needed; pgBackRest accepts host[:port] or URL
@@ -269,7 +275,7 @@ def write_pgbackrest_conf(stanza: str, backup_cfg: dict[str, Any] | None) -> boo
 
     lines = [
         "[global]",
-        f"repo1-type=s3",
+        "repo1-type=s3",
         f"repo1-path=/{prefix}",
         f"repo1-s3-bucket={bucket}",
         f"repo1-s3-endpoint={endpoint_host}",
@@ -285,6 +291,7 @@ def write_pgbackrest_conf(stanza: str, backup_cfg: dict[str, Any] | None) -> boo
         "compress-type=zst",
         "compress-level=3",
         "archive-async=y",
+        "archive-push-queue-max=512MiB",
         f"spool-path={SPOOL_DIR}",
         f"process-max={max(4, min(8, os.cpu_count() or 1))}",
         "start-fast=y",
@@ -331,6 +338,8 @@ def write_pg_configs(
             "wal_level = replica",
             "max_wal_senders = 6",
             "max_replication_slots = 6",
+            "min_wal_size = 80MB",
+            "max_wal_size = 1GB",
             "checkpoint_completion_target = 0.9",
             "random_page_cost = 1.1",
             "effective_io_concurrency = 200",
@@ -378,7 +387,7 @@ def write_pg_configs(
 
 
 def write_pgbouncer_config(username: str, scram_or_pass: str, memory_mib: int) -> None:
-    default_pool = max(20, min(200, memory_mib // 32))
+    default_pool = max(16, min(150, memory_mib // 32))
     max_client = max(500, min(4000, memory_mib // 4))
     ini = "\n".join(
         [
@@ -392,6 +401,9 @@ def write_pgbouncer_config(username: str, scram_or_pass: str, memory_mib: int) -
             "auth_type = scram-sha-256",
             f"auth_file = {PGBOUNCER_USERLIST}",
             "pool_mode = transaction",
+            "server_reset_query = DISCARD ALL",
+            "server_tls_sslmode = disable",
+            "max_prepared_statements = 200",
             f"max_client_conn = {max_client}",
             f"default_pool_size = {default_pool}",
             "min_pool_size = 2",
@@ -662,6 +674,36 @@ def run_pgbackrest_backup(stanza: str, backup_type: str) -> dict[str, Any]:
     }
 
 
+def wait_for_wal_archive_drain(stanza: str, timeout_s: float = 20.0) -> None:
+    """
+    Because pgBackRest runs with `archive-async=y`, `pg_switch_wal()` returns as
+    soon as WAL is handed off to the local spool. Wait for any pending `.ready`
+    archive files in PGDATA/pg_wal/archive_status and pgBackRest's spool to flush
+    to R2/S3 before pausing the MicroVM.
+    """
+    deadline = time.monotonic() + timeout_s
+    archive_status_dir = PGDATA / "pg_wal" / "archive_status"
+    spool_out_dir = SPOOL_DIR / "archive" / stanza / "out"
+    while time.monotonic() < deadline:
+        pending_ready = (
+            any(p.name.endswith(".ready") for p in archive_status_dir.iterdir())
+            if archive_status_dir.exists()
+            else False
+        )
+        pending_spool = (
+            any(
+                not p.name.endswith(".ok") and not p.name.endswith(".error")
+                for p in spool_out_dir.iterdir()
+                if p.is_file()
+            )
+            if spool_out_dir.exists()
+            else False
+        )
+        if not pending_ready and not pending_spool:
+            return
+        time.sleep(0.25)
+
+
 def cmd_quiesce(payload: dict[str, Any]) -> None:
     dbname = validate_ident(payload.get("databaseName", "app"), "databaseName")
     stanza = payload.get("stanza")
@@ -684,6 +726,7 @@ def cmd_quiesce(payload: dict[str, Any]) -> None:
         if take_backup:
             backup_info = run_pgbackrest_backup(stanza, "incr")
         else:
+            wait_for_wal_archive_drain(stanza, timeout_s=20.0)
             run_as_postgres(["pgbackrest", f"--stanza={stanza}", "check"], check=False, timeout=60)
 
     subprocess.run(["sync"], check=False, timeout=30)
@@ -795,11 +838,15 @@ def cmd_restore(payload: dict[str, Any]) -> None:
     os.chmod(PGDATA, 0o700)
 
     write_pgbackrest_conf(source_stanza, source_backup)
+    same_stanza = target_stanza == source_stanza
     args = [
         "pgbackrest",
         f"--stanza={source_stanza}",
         "--delta",
     ]
+    if not same_stanza:
+        # Prevent PostgreSQL from ever pushing new-timeline WAL back into the source stanza during recovery.
+        args.append("--archive-mode=off")
     # pgBackRest rejects --target-action=promote when --type is 'default' (full latest-WAL recovery
     # automatically promotes at end of WAL). Only pass --target-action=promote for explicit PITR/label restores.
     if point_in_time:
@@ -811,7 +858,6 @@ def cmd_restore(payload: dict[str, Any]) -> None:
 
     # Re-tune restored config for this VM's resources before recovery startup, and keep archive_mode=off
     # during recovery when restoring into a DIFFERENT stanza so the new timeline is never pushed to source.
-    same_stanza = target_stanza == source_stanza
     write_pg_configs(
         cpu_milli=cpu_milli,
         memory_mib=memory_mib,
@@ -884,12 +930,22 @@ def cmd_restore(payload: dict[str, Any]) -> None:
     write_pgbouncer_config(username, scram, memory_mib)
     start_or_reload_pgbouncer()
 
+    initial_backup: dict[str, Any] | None = None
     if backup_enabled and target_stanza != source_stanza:
         run_as_postgres(["pgbackrest", f"--stanza={target_stanza}", "stanza-create"])
-        run_pgbackrest_backup(target_stanza, "full")
+        initial_backup = run_pgbackrest_backup(target_stanza, "full")
 
     lsn, disk_used_mib = current_lsn_and_size(dbname)
-    ok({"ready": True, "lsn": lsn, "diskUsedMib": disk_used_mib, "scramVerifier": scram})
+    ok(
+        {
+            "ready": True,
+            "lsn": lsn,
+            "diskUsedMib": disk_used_mib,
+            "scramVerifier": scram,
+            "pitrEnabled": backup_enabled,
+            "initialBackup": initial_backup,
+        }
+    )
 
 
 def cmd_rotate_password(payload: dict[str, Any]) -> None:
@@ -980,6 +1036,17 @@ def cmd_extensions(payload: dict[str, Any]) -> None:
                 """
             )
             rows = cur.fetchall()
+    except Exception as exc:
+        diag = getattr(exc, "diag", None)
+        fail(
+            str(exc).strip(),
+            "sql_error",
+            {
+                "pgCode": getattr(exc, "pgcode", None),
+                "detail": getattr(diag, "message_detail", None) if diag else None,
+                "hint": getattr(diag, "message_hint", None) if diag else None,
+            },
+        )
     finally:
         conn.close()
 
@@ -1240,6 +1307,159 @@ def cmd_studio_rows(payload: dict[str, Any]) -> None:
     )
 
 
+READ_ONLY_FORBIDDEN_KEYWORDS = {
+    "COMMIT", "END", "ROLLBACK", "ABORT", "BEGIN", "START", "SAVEPOINT", "RELEASE",
+    "PREPARE", "EXECUTE", "DEALLOCATE", "SET", "RESET", "DO", "CALL", "COPY", "LOCK",
+    "DISCARD", "LISTEN", "UNLISTEN", "NOTIFY", "VACUUM", "ANALYZE", "CLUSTER",
+    "REINDEX", "CHECKPOINT", "CREATE", "ALTER", "DROP", "TRUNCATE", "GRANT", "REVOKE",
+    "INSERT", "UPDATE", "DELETE", "MERGE", "COMMENT", "SECURITY", "IMPORT", "REFRESH",
+}
+_DOLLAR_TAG_RE = re.compile(r"^\$([A-Za-z_][A-Za-z0-9_]*)?\$")
+
+
+def split_postgres_statements(query_sql: str) -> list[str]:
+    """Split PostgreSQL SQL into top-level statements respecting quotes, dollar-quotes, and nested comments."""
+    statements: list[str] = []
+    buf: list[str] = []
+    i = 0
+    n = len(query_sql)
+
+    while i < n:
+        ch = query_sql[i]
+        nxt = query_sql[i + 1] if i + 1 < n else ""
+
+        if ch == "-" and nxt == "-":
+            i += 2
+            while i < n and query_sql[i] != "\n":
+                i += 1
+            buf.append(" ")
+            continue
+
+        if ch == "/" and nxt == "*":
+            depth = 1
+            i += 2
+            while i < n and depth > 0:
+                if i + 1 < n and query_sql[i] == "/" and query_sql[i + 1] == "*":
+                    depth += 1
+                    i += 2
+                elif i + 1 < n and query_sql[i] == "*" and query_sql[i + 1] == "/":
+                    depth -= 1
+                    i += 2
+                else:
+                    i += 1
+            if depth > 0:
+                fail("Unterminated block comment in SQL query.", "sql_error")
+            buf.append(" ")
+            continue
+
+        if ch == "'" or (
+            ch in ("e", "E")
+            and nxt == "'"
+            and (i == 0 or not (query_sql[i - 1].isalnum() or query_sql[i - 1] in ("_", "$")))
+        ):
+            is_escaped = ch in ("e", "E")
+            if is_escaped:
+                buf.append(ch)
+                i += 1
+            buf.append(query_sql[i])
+            i += 1
+            closed = False
+            while i < n:
+                c = query_sql[i]
+                buf.append(c)
+                i += 1
+                if is_escaped and c == "\\" and i < n:
+                    buf.append(query_sql[i])
+                    i += 1
+                    continue
+                if c == "'":
+                    if i < n and query_sql[i] == "'":
+                        buf.append("'")
+                        i += 1
+                        continue
+                    closed = True
+                    break
+            if not closed:
+                fail("Unterminated string literal in SQL query.", "sql_error")
+            continue
+
+        if ch == '"':
+            buf.append(ch)
+            i += 1
+            closed = False
+            while i < n:
+                c = query_sql[i]
+                buf.append(c)
+                i += 1
+                if c == '"':
+                    if i < n and query_sql[i] == '"':
+                        buf.append('"')
+                        i += 1
+                        continue
+                    closed = True
+                    break
+            if not closed:
+                fail("Unterminated quoted identifier in SQL query.", "sql_error")
+            continue
+
+        if ch == "$":
+            m = _DOLLAR_TAG_RE.match(query_sql[i:])
+            if m:
+                delim = m.group(0)
+                end_idx = query_sql.find(delim, i + len(delim))
+                if end_idx == -1:
+                    fail("Unterminated dollar-quoted string in SQL query.", "sql_error")
+                buf.append(query_sql[i : end_idx + len(delim)])
+                i = end_idx + len(delim)
+                continue
+
+        if ch == ";":
+            stmt = "".join(buf).strip()
+            if stmt:
+                statements.append(stmt)
+            buf = []
+            i += 1
+            continue
+
+        buf.append(ch)
+        i += 1
+
+    tail = "".join(buf).strip()
+    if tail:
+        statements.append(tail)
+    return statements
+
+
+def assert_read_only_sql_safe(query_sql: str) -> str:
+    """Prevent Simple Query Protocol transaction escapes when readOnly=True."""
+    stmts = split_postgres_statements(query_sql)
+    if not stmts:
+        fail("SQL query must contain at least one statement.", "sql_error")
+    if len(stmts) > 1:
+        fail("Read-only SQL mode only permits a single SQL statement per request.", "sql_error")
+    stmt = stmts[0]
+    normalized = stmt.lstrip("(").strip()
+    m = re.match(r"^[A-Za-z_]+", normalized)
+    lead = m.group(0).upper() if m else ""
+    if not lead or lead in READ_ONLY_FORBIDDEN_KEYWORDS:
+        fail(f"Statement '{lead or 'UNKNOWN'}' is not permitted in read-only SQL mode.", "sql_error")
+    return stmt
+
+
+def dedup_column_names(description: Any) -> tuple[list[dict[str, Any]], list[str]]:
+    seen: dict[str, int] = {}
+    columns: list[dict[str, Any]] = []
+    keys: list[str] = []
+    for d in description or []:
+        base = d.name or "column"
+        count = seen.get(base, 0) + 1
+        seen[base] = count
+        unique_name = base if count == 1 else f"{base}_{count}"
+        columns.append({"name": unique_name, "dataTypeId": int(d.type_code)})
+        keys.append(unique_name)
+    return columns, keys
+
+
 def cmd_studio_mutate(action: str, payload: dict[str, Any]) -> None:
     dbname = validate_ident(payload.get("databaseName", "app"), "databaseName")
     username = validate_ident(payload["username"], "username")
@@ -1253,7 +1473,9 @@ def cmd_studio_mutate(action: str, payload: dict[str, Any]) -> None:
     try:
         with conn.cursor() as cur:
             if action == "insert":
-                values: dict[str, Any] = payload["values"]
+                values: dict[str, Any] = payload.get("values") or {}
+                if not values:
+                    fail("values must include at least one column.", "bad_request")
                 cols = [validate_ident(k, "column") for k in values.keys()]
                 vals = [values[k] for k in cols]
                 q = sql.SQL("INSERT INTO {}.{} ({}) VALUES ({}) RETURNING *").format(
@@ -1264,8 +1486,15 @@ def cmd_studio_mutate(action: str, payload: dict[str, Any]) -> None:
                 )
                 cur.execute(q, vals)
             elif action == "update":
-                pk: dict[str, Any] = payload["primaryKey"]
-                values = payload["values"]
+                pk: dict[str, Any] = payload.get("primaryKey") or {}
+                values = payload.get("values") or {}
+                if not values:
+                    fail("values must include at least one column to update.", "bad_request")
+                if not pk:
+                    fail("primaryKey must identify the row to update.", "bad_request")
+                for k, v in pk.items():
+                    if v is None:
+                        fail(f"Primary key column {k!r} cannot be null.", "bad_request")
                 set_cols = [validate_ident(k, "column") for k in values.keys()]
                 pk_cols = [validate_ident(k, "primaryKey") for k in pk.keys()]
                 q = sql.SQL("UPDATE {}.{} SET {} WHERE {} RETURNING *").format(
@@ -1280,7 +1509,12 @@ def cmd_studio_mutate(action: str, payload: dict[str, Any]) -> None:
                 )
                 cur.execute(q, [values[c] for c in set_cols] + [pk[c] for c in pk_cols])
             else:
-                pk = payload["primaryKey"]
+                pk = payload.get("primaryKey") or {}
+                if not pk:
+                    fail("primaryKey must identify the row to delete.", "bad_request")
+                for k, v in pk.items():
+                    if v is None:
+                        fail(f"Primary key column {k!r} cannot be null.", "bad_request")
                 pk_cols = [validate_ident(k, "primaryKey") for k in pk.keys()]
                 q = sql.SQL("DELETE FROM {}.{} WHERE {} RETURNING *").format(
                     sql.Identifier(schema_name),
@@ -1296,11 +1530,21 @@ def cmd_studio_mutate(action: str, payload: dict[str, Any]) -> None:
             if cur.description:
                 row = cur.fetchone()
                 if row is not None:
-                    row_dict = dict(zip([d.name for d in cur.description], row))
+                    _, col_keys = dedup_column_names(cur.description)
+                    row_dict = dict(zip(col_keys, row))
         conn.commit()
     except Exception as exc:
         conn.rollback()
-        fail(str(exc), "sql_error")
+        diag = getattr(exc, "diag", None)
+        fail(
+            str(exc).strip(),
+            "sql_error",
+            {
+                "pgCode": getattr(exc, "pgcode", None),
+                "detail": getattr(diag, "message_detail", None) if diag else None,
+                "hint": getattr(diag, "message_hint", None) if diag else None,
+            },
+        )
     finally:
         conn.close()
     ok({"affectedRows": max(0, affected), "row": row_dict})
@@ -1315,32 +1559,36 @@ def cmd_studio_query(payload: dict[str, Any]) -> None:
     max_rows = max(1, min(1000, int(payload.get("maxRows", 250))))
     timeout_ms = max(500, min(30000, int(payload.get("timeoutMs", 10000))))
 
+    sql_to_run = assert_read_only_sql_safe(query_sql) if read_only else query_sql
+
     conn = connect_pg(dbname, user=username, password=password)
     t0 = time.monotonic()
     try:
         conn.set_session(readonly=read_only, autocommit=False)
         with conn.cursor() as cur:
+            if read_only:
+                cur.execute("SET LOCAL default_transaction_read_only = on")
             cur.execute("SET LOCAL statement_timeout = %s", (timeout_ms,))
-            cur.execute(query_sql)
+            cur.execute(sql_to_run)
             command = (cur.statusmessage or "OK").split(" ")[0]
-            columns = []
+            columns: list[dict[str, Any]] = []
             rows: list[dict[str, Any]] = []
             truncated = False
             if cur.description:
-                columns = [
-                    {"name": d.name, "dataTypeId": int(d.type_code)}
-                    for d in cur.description
-                ]
+                columns, col_names = dedup_column_names(cur.description)
                 fetched = cur.fetchmany(max_rows + 1)
                 if len(fetched) > max_rows:
                     truncated = True
                     fetched = fetched[:max_rows]
-                col_names = [c["name"] for c in columns]
                 rows = [dict(zip(col_names, r)) for r in fetched]
                 row_count = len(rows)
             else:
                 row_count = max(0, cur.rowcount)
-        conn.commit()
+        # Never commit a readOnly query; ROLLBACK guarantees zero side effects.
+        if read_only:
+            conn.rollback()
+        else:
+            conn.commit()
         duration_ms = round((time.monotonic() - t0) * 1000, 2)
         notice = "\n".join(conn.notices).strip() if getattr(conn, "notices", None) else None
         ok(
@@ -1418,7 +1666,19 @@ def cmd_logs(payload: dict[str, Any]) -> None:
     if not PG_LOG_FILE.exists():
         ok({"lines": []})
         return
-    lines = PG_LOG_FILE.read_text(encoding="utf-8", errors="replace").splitlines()
+    # Read only a bounded tail window (512 KiB) from EOF so a large log file never OOMs the VM.
+    max_window_bytes = 512 * 1024
+    with open(PG_LOG_FILE, "rb") as fh:
+        fh.seek(0, os.SEEK_END)
+        file_size = fh.tell()
+        start = max(0, file_size - max_window_bytes)
+        fh.seek(start)
+        raw = fh.read()
+    text = raw.decode("utf-8", errors="replace")
+    lines = text.splitlines()
+    if start > 0 and lines:
+        # Drop the partial first line when seeking mid-file.
+        lines = lines[1:]
     ok({"lines": lines[-tail:]})
 
 

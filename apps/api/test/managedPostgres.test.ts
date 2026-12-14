@@ -637,19 +637,62 @@ test('MCP server exposes Managed PostgreSQL tools in full/agent profiles', async
       'list_databases',
       'create_database',
       'get_database',
+      'update_database',
       'pause_database',
       'resume_database',
+      'archive_database',
       'branch_database',
-      'list_database_tables',
-      'run_database_sql',
-      'enable_database_extension',
+      'list_database_backups',
       'create_database_backup',
+      'restore_database',
+      'list_database_extensions',
+      'enable_database_extension',
+      'disable_database_extension',
+      'list_database_tables',
+      'get_database_table',
+      'run_database_sql',
+      'get_database_metrics',
+      'get_database_logs',
       'delete_database',
+      'attach_volume',
     ]) {
       assert.ok(toolNames.has(expectedTool), `missing MCP database tool: ${expectedTool}`)
     }
     const deleteTool = (listBody.result?.tools ?? []).find((t) => t.name === 'delete_database')
     assert.equal(deleteTool?.annotations?.destructiveHint, true)
+    const disableExtTool = (listBody.result?.tools ?? []).find((t) => t.name === 'disable_database_extension')
+    assert.equal(disableExtTool?.annotations?.destructiveHint, true)
+
+    // Invoke `create_database` via MCP and confirm plaintext password/URIs are scrubbed from output
+    const createCall = await h.app.inject({
+      method: 'POST',
+      url: '/mcp',
+      headers: {
+        authorization: `Bearer ${token}`,
+        accept: 'application/json, text/event-stream',
+        'content-type': 'application/json',
+      },
+      payload: {
+        jsonrpc: '2.0',
+        id: 21,
+        method: 'tools/call',
+        params: { name: 'create_database', arguments: { name: 'mcp-scrub-test' } },
+      },
+    })
+    assert.equal(createCall.statusCode, 200, createCall.body)
+    const createBody = parseMcpJson(createCall.body) as {
+      result?: { content?: Array<{ text?: string }>; isError?: boolean }
+    }
+    assert.notEqual(createBody.result?.isError, true, createCall.body)
+    const createdPayload = JSON.parse(createBody.result?.content?.[0]?.text ?? '{}') as {
+      data: { id: string; connection: Record<string, unknown> }
+    }
+    assert.ok(createdPayload.data.id.startsWith('db_'))
+    assert.equal(createdPayload.data.connection.password, undefined, 'MCP must withhold plaintext DB password')
+    assert.equal(createdPayload.data.connection.directUri, undefined, 'MCP must withhold plaintext directUri')
+    assert.equal(createdPayload.data.connection.poolerUri, undefined, 'MCP must withhold plaintext poolerUri')
+    assert.equal(typeof createdPayload.data.connection.directUriMasked, 'string')
+    await h.app.inject({ method: 'DELETE', url: `/api/v1/databases/${createdPayload.data.id}` })
 
     // Invoke `list_databases` through MCP tools/call to confirm end-to-end execution
     const callRes = await h.app.inject({

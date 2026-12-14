@@ -413,6 +413,250 @@ function quoteIdent(ident: string): string {
   return `"${ident}"`
 }
 
+function quoteExtIdent(name: string): string {
+  if (!/^[a-z][a-z0-9_-]{0,62}$/.test(name)) {
+    throw badRequest(`Invalid extension identifier: ${name}`)
+  }
+  return `"${name}"`
+}
+
+function mapPgError(error: unknown, fallbackMessage: string): never {
+  if (error instanceof AppError) throw error
+  const pgErr = error as { message?: string; code?: string; detail?: string; hint?: string }
+  throw badRequest(pgErr.message ?? fallbackMessage, {
+    ...(pgErr.code ? { pgCode: pgErr.code } : {}),
+    ...(pgErr.detail ? { detail: pgErr.detail } : {}),
+    ...(pgErr.hint ? { hint: pgErr.hint } : {}),
+  })
+}
+
+const READ_ONLY_FORBIDDEN_LEADING_KEYWORDS = new Set([
+  'COMMIT',
+  'END',
+  'ROLLBACK',
+  'ABORT',
+  'BEGIN',
+  'START',
+  'SAVEPOINT',
+  'RELEASE',
+  'PREPARE',
+  'EXECUTE',
+  'DEALLOCATE',
+  'SET',
+  'RESET',
+  'DO',
+  'CALL',
+  'COPY',
+  'LOCK',
+  'DISCARD',
+  'LISTEN',
+  'UNLISTEN',
+  'NOTIFY',
+  'VACUUM',
+  'ANALYZE',
+  'CLUSTER',
+  'REINDEX',
+  'CHECKPOINT',
+  'CREATE',
+  'ALTER',
+  'DROP',
+  'TRUNCATE',
+  'GRANT',
+  'REVOKE',
+  'INSERT',
+  'UPDATE',
+  'DELETE',
+  'MERGE',
+  'COMMENT',
+  'SECURITY',
+  'IMPORT',
+  'REFRESH',
+])
+
+/**
+ * Splits PostgreSQL SQL into top-level statements while properly respecting
+ * single-quoted strings (including `E'...'`), double-quoted identifiers,
+ * `$tag$...$tag$` dollar-quoted blocks, `--` line comments, and nested
+ * `/* ... *\/` block comments.
+ */
+export function splitPostgresStatements(sql: string): string[] {
+  const statements: string[] = []
+  let current = ''
+  let i = 0
+  const n = sql.length
+
+  while (i < n) {
+    const ch = sql[i]!
+    const next = i + 1 < n ? sql[i + 1] : ''
+
+    // Line comment `-- ...`
+    if (ch === '-' && next === '-') {
+      i += 2
+      while (i < n && sql[i] !== '\n') i++
+      current += ' '
+      continue
+    }
+
+    // Nested block comment `/* ... */`
+    if (ch === '/' && next === '*') {
+      let depth = 1
+      i += 2
+      while (i < n && depth > 0) {
+        if (sql[i] === '/' && sql[i + 1] === '*') {
+          depth++
+          i += 2
+        } else if (sql[i] === '*' && sql[i + 1] === '/') {
+          depth--
+          i += 2
+        } else {
+          i++
+        }
+      }
+      if (depth > 0) throw badRequest('Unterminated block comment in SQL query.')
+      current += ' '
+      continue
+    }
+
+    // Single-quoted string (including E'...' backslash escapes)
+    if (ch === '\'' || ((ch === 'e' || ch === 'E') && next === '\'' && (i === 0 || !/[A-Za-z0-9_$]/.test(sql[i - 1]!)))) {
+      const isEscaped = ch === 'e' || ch === 'E'
+      if (isEscaped) {
+        current += ch
+        i++
+      }
+      current += sql[i]!
+      i++
+      let closed = false
+      while (i < n) {
+        const c = sql[i]!
+        current += c
+        i++
+        if (isEscaped && c === '\\' && i < n) {
+          current += sql[i]!
+          i++
+          continue
+        }
+        if (c === '\'') {
+          if (i < n && sql[i] === '\'') {
+            current += '\''
+            i++
+            continue
+          }
+          closed = true
+          break
+        }
+      }
+      if (!closed) throw badRequest('Unterminated string literal in SQL query.')
+      continue
+    }
+
+    // Double-quoted identifier
+    if (ch === '"') {
+      current += ch
+      i++
+      let closed = false
+      while (i < n) {
+        const c = sql[i]!
+        current += c
+        i++
+        if (c === '"') {
+          if (i < n && sql[i] === '"') {
+            current += '"'
+            i++
+            continue
+          }
+          closed = true
+          break
+        }
+      }
+      if (!closed) throw badRequest('Unterminated quoted identifier in SQL query.')
+      continue
+    }
+
+    // Dollar-quoted string `$tag$...$tag$`
+    if (ch === '$') {
+      const tagMatch = /^\$([A-Za-z_][A-Za-z0-9_]*)?\$/.exec(sql.slice(i))
+      if (tagMatch) {
+        const delim = tagMatch[0]
+        const endIdx = sql.indexOf(delim, i + delim.length)
+        if (endIdx === -1) throw badRequest('Unterminated dollar-quoted string in SQL query.')
+        current += sql.slice(i, endIdx + delim.length)
+        i = endIdx + delim.length
+        continue
+      }
+    }
+
+    if (ch === ';') {
+      const trimmed = current.trim()
+      if (trimmed.length > 0) statements.push(trimmed)
+      current = ''
+      i++
+      continue
+    }
+
+    current += ch
+    i++
+  }
+
+  const tail = current.trim()
+  if (tail.length > 0) statements.push(tail)
+  return statements
+}
+
+/**
+ * Defense-in-depth guard preventing Simple Query Protocol read-only escapes
+ * (such as `COMMIT; SET SESSION CHARACTERISTICS AS TRANSACTION READ WRITE; ...`).
+ */
+export function assertReadOnlySqlSafe(sql: string): string {
+  const statements = splitPostgresStatements(sql)
+  if (statements.length === 0) {
+    throw badRequest('SQL query must contain at least one statement.')
+  }
+  if (statements.length > 1) {
+    throw badRequest('Read-only SQL mode only permits a single SQL statement per request.')
+  }
+  const stmt = statements[0]!
+  const normalized = stmt.replace(/^\(+/, '').trim()
+  const lead = /^[A-Za-z_]+/.exec(normalized)?.[0]?.toUpperCase()
+  if (!lead || READ_ONLY_FORBIDDEN_LEADING_KEYWORDS.has(lead)) {
+    throw badRequest(`Statement '${lead ?? 'UNKNOWN'}' is not permitted in read-only SQL mode.`)
+  }
+  return stmt
+}
+
+function normalizePgValue(value: unknown): unknown {
+  if (Buffer.isBuffer(value)) return `\\x${value.toString('hex')}`
+  if (value instanceof Uint8Array) return `\\x${Buffer.from(value).toString('hex')}`
+  return value
+}
+
+function normalizePgRow(row: Record<string, unknown> | undefined | null): Record<string, unknown> | null {
+  if (!row) return null
+  const out: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(row)) {
+    out[k] = normalizePgValue(v)
+  }
+  return out
+}
+
+function deduplicateColumnNames(fields: ReadonlyArray<{ name: string; dataTypeID: number }>): {
+  columns: Array<{ name: string; dataTypeId: number }>
+  keys: string[]
+} {
+  const seen = new Map<string, number>()
+  const columns: Array<{ name: string; dataTypeId: number }> = []
+  const keys: string[] = []
+  for (const field of fields) {
+    const base = field.name || 'column'
+    const count = (seen.get(base) ?? 0) + 1
+    seen.set(base, count)
+    const uniqueName = count === 1 ? base : `${base}_${count}`
+    columns.push({ name: uniqueName, dataTypeId: field.dataTypeID })
+    keys.push(uniqueName)
+  }
+  return { columns, keys }
+}
+
 /**
  * Real PostgreSQL 17 direct executor (useful for integration tests and single-host
  * direct-connection verification without a live CubeSandbox hypervisor).
@@ -537,11 +781,15 @@ export class DirectPgDatabaseExecutor implements DatabaseExecutor {
     _target: DatabaseExecTarget,
     options: { action: 'list' | 'enable' | 'disable'; name?: string; schema?: string },
   ): Promise<RawExtensionStatus[]> {
-    if (options.action === 'enable' && options.name) {
-      const schemaClause = options.schema ? ` SCHEMA ${quoteIdent(options.schema)}` : ''
-      await this.pool.query(`CREATE EXTENSION IF NOT EXISTS "${options.name}"${schemaClause} CASCADE`)
-    } else if (options.action === 'disable' && options.name) {
-      await this.pool.query(`DROP EXTENSION IF EXISTS "${options.name}"`)
+    try {
+      if (options.action === 'enable' && options.name) {
+        const schemaClause = options.schema ? ` SCHEMA ${quoteIdent(options.schema)}` : ''
+        await this.pool.query(`CREATE EXTENSION IF NOT EXISTS ${quoteExtIdent(options.name)}${schemaClause} CASCADE`)
+      } else if (options.action === 'disable' && options.name) {
+        await this.pool.query(`DROP EXTENSION IF EXISTS ${quoteExtIdent(options.name)}`)
+      }
+    } catch (error) {
+      mapPgError(error, `Failed to ${options.action} extension '${options.name ?? ''}'`)
     }
     const res = await this.pool.query<{
       name: string
@@ -728,7 +976,7 @@ export class DirectPgDatabaseExecutor implements DatabaseExecutor {
       table: options.table,
       columns,
       primaryKeyColumns,
-      rows: rowsRes.rows,
+      rows: rowsRes.rows.map((r) => normalizePgRow(r)!),
       totalRows: Number(countRes.rows[0]?.total ?? 0),
       limit: options.limit,
       offset: options.offset,
@@ -740,14 +988,19 @@ export class DirectPgDatabaseExecutor implements DatabaseExecutor {
     options: { schema: string; table: string; values: Record<string, unknown> },
   ): Promise<DatabaseTableMutationResponse> {
     const keys = Object.keys(options.values)
+    if (keys.length === 0) throw badRequest('values must include at least one column.')
     const cols = keys.map(quoteIdent).join(', ')
     const placeholders = keys.map((_, i) => `$${i + 1}`).join(', ')
     const qTable = `${quoteIdent(options.schema)}.${quoteIdent(options.table)}`
-    const res = await this.pool.query<Record<string, unknown>>(
-      `INSERT INTO ${qTable} (${cols}) VALUES (${placeholders}) RETURNING *`,
-      keys.map((k) => options.values[k]),
-    )
-    return { affectedRows: res.rowCount ?? 0, row: res.rows[0] ?? null }
+    try {
+      const res = await this.pool.query<Record<string, unknown>>(
+        `INSERT INTO ${qTable} (${cols}) VALUES (${placeholders}) RETURNING *`,
+        keys.map((k) => options.values[k]),
+      )
+      return { affectedRows: res.rowCount ?? 0, row: normalizePgRow(res.rows[0]) }
+    } catch (error) {
+      mapPgError(error, 'Failed to insert row')
+    }
   }
 
   async updateRow(
@@ -756,14 +1009,25 @@ export class DirectPgDatabaseExecutor implements DatabaseExecutor {
   ): Promise<DatabaseTableMutationResponse> {
     const setKeys = Object.keys(options.values)
     const pkKeys = Object.keys(options.primaryKey)
+    if (setKeys.length === 0) throw badRequest('values must include at least one column to update.')
+    if (pkKeys.length === 0) throw badRequest('primaryKey must identify the row to update.')
+    for (const k of pkKeys) {
+      if (options.primaryKey[k] === null || options.primaryKey[k] === undefined) {
+        throw badRequest(`Primary key column '${k}' cannot be null or undefined.`)
+      }
+    }
     const setSql = setKeys.map((k, i) => `${quoteIdent(k)} = $${i + 1}`).join(', ')
     const whereSql = pkKeys.map((k, i) => `${quoteIdent(k)} = $${setKeys.length + i + 1}`).join(' AND ')
     const qTable = `${quoteIdent(options.schema)}.${quoteIdent(options.table)}`
-    const res = await this.pool.query<Record<string, unknown>>(
-      `UPDATE ${qTable} SET ${setSql} WHERE ${whereSql} RETURNING *`,
-      [...setKeys.map((k) => options.values[k]), ...pkKeys.map((k) => options.primaryKey[k])],
-    )
-    return { affectedRows: res.rowCount ?? 0, row: res.rows[0] ?? null }
+    try {
+      const res = await this.pool.query<Record<string, unknown>>(
+        `UPDATE ${qTable} SET ${setSql} WHERE ${whereSql} RETURNING *`,
+        [...setKeys.map((k) => options.values[k]), ...pkKeys.map((k) => options.primaryKey[k])],
+      )
+      return { affectedRows: res.rowCount ?? 0, row: normalizePgRow(res.rows[0]) }
+    } catch (error) {
+      mapPgError(error, 'Failed to update row')
+    }
   }
 
   async deleteRow(
@@ -771,47 +1035,82 @@ export class DirectPgDatabaseExecutor implements DatabaseExecutor {
     options: { schema: string; table: string; primaryKey: Record<string, unknown> },
   ): Promise<DatabaseTableMutationResponse> {
     const pkKeys = Object.keys(options.primaryKey)
+    if (pkKeys.length === 0) throw badRequest('primaryKey must identify the row to delete.')
+    for (const k of pkKeys) {
+      if (options.primaryKey[k] === null || options.primaryKey[k] === undefined) {
+        throw badRequest(`Primary key column '${k}' cannot be null or undefined.`)
+      }
+    }
     const whereSql = pkKeys.map((k, i) => `${quoteIdent(k)} = $${i + 1}`).join(' AND ')
     const qTable = `${quoteIdent(options.schema)}.${quoteIdent(options.table)}`
-    const res = await this.pool.query<Record<string, unknown>>(
-      `DELETE FROM ${qTable} WHERE ${whereSql} RETURNING *`,
-      pkKeys.map((k) => options.primaryKey[k]),
-    )
-    return { affectedRows: res.rowCount ?? 0, row: res.rows[0] ?? null }
+    try {
+      const res = await this.pool.query<Record<string, unknown>>(
+        `DELETE FROM ${qTable} WHERE ${whereSql} RETURNING *`,
+        pkKeys.map((k) => options.primaryKey[k]),
+      )
+      return { affectedRows: res.rowCount ?? 0, row: normalizePgRow(res.rows[0]) }
+    } catch (error) {
+      mapPgError(error, 'Failed to delete row')
+    }
   }
 
   async runQuery(
     _target: DatabaseExecTarget,
     options: { sql: string; readOnly: boolean; maxRows: number; timeoutMs: number },
   ): Promise<DatabaseQueryResult> {
+    const sqlToRun = options.readOnly ? assertReadOnlySqlSafe(options.sql) : options.sql
     const client = await this.pool.connect()
     const t0 = performance.now()
     try {
       await client.query(options.readOnly ? 'BEGIN TRANSACTION READ ONLY' : 'BEGIN')
+      if (options.readOnly) {
+        await client.query('SET LOCAL default_transaction_read_only = on')
+      }
+      if (this.defaultSchema && this.defaultSchema !== 'public') {
+        await client.query(`SET LOCAL search_path TO ${quoteIdent(this.defaultSchema)}, public`)
+      }
       await client.query(`SET LOCAL statement_timeout = ${Math.max(500, Math.min(30_000, Math.floor(options.timeoutMs)))}`)
-      const res = await client.query(options.sql)
-      await client.query('COMMIT')
+      const rawRes = await client.query({ text: sqlToRun, rowMode: 'array' })
+      // Never commit a readOnly query (rollback guarantees zero side effects even from volatile funcs).
+      await client.query(options.readOnly ? 'ROLLBACK' : 'COMMIT')
       const durationMs = Math.round((performance.now() - t0) * 100) / 100
-      const allRows = (res.rows ?? []) as Record<string, unknown>[]
-      const truncated = allRows.length > options.maxRows
-      const rows = truncated ? allRows.slice(0, options.maxRows) : allRows
+
+      // node-postgres returns an array of QueryResult objects for multi-statement SQL
+      const resultsList = (Array.isArray(rawRes) ? rawRes : [rawRes]) as Array<{
+        command?: string
+        fields?: Array<{ name: string; dataTypeID: number }>
+        rows?: unknown[][]
+        rowCount?: number | null
+      }>
+      const res =
+        [...resultsList].reverse().find((r) => (r.fields?.length ?? 0) > 0) ??
+        resultsList.at(-1) ??
+        { command: 'OK', fields: [], rows: [], rowCount: 0 }
+
+      const fields = res.fields ?? []
+      const { columns, keys } = deduplicateColumnNames(fields)
+      const allRawRows = res.rows ?? []
+      const truncated = allRawRows.length > options.maxRows
+      const sliced = truncated ? allRawRows.slice(0, options.maxRows) : allRawRows
+      const rows: Record<string, unknown>[] = sliced.map((arr) => {
+        const obj: Record<string, unknown> = {}
+        for (let i = 0; i < keys.length; i++) {
+          obj[keys[i]!] = normalizePgValue(arr[i])
+        }
+        return obj
+      })
       return {
         command: res.command ?? 'OK',
-        columns: (res.fields ?? []).map((f) => ({ name: f.name, dataTypeId: f.dataTypeID })),
+        columns,
         rows,
-        rowCount: res.fields?.length ? rows.length : (res.rowCount ?? 0),
+        rowCount: fields.length > 0 ? rows.length : (res.rowCount ?? 0),
         truncated,
         durationMs,
         notice: null,
       }
     } catch (error) {
       await client.query('ROLLBACK').catch(() => {})
-      const pgErr = error as { message?: string; code?: string; detail?: string; hint?: string }
-      throw badRequest(pgErr.message ?? 'SQL query failed', {
-        ...(pgErr.code ? { pgCode: pgErr.code } : {}),
-        ...(pgErr.detail ? { detail: pgErr.detail } : {}),
-        ...(pgErr.hint ? { hint: pgErr.hint } : {}),
-      })
+      mapPgError(error, 'SQL query failed')
     } finally {
       client.release()
     }

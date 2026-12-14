@@ -1,6 +1,6 @@
 ---
 name: corevelos
-description: Route Corevelos MicroVM platform tasks across MCP tools, the Corevelos CLI, TypeScript/Python SDKs, and REST APIs while enforcing auth checks, authority boundaries, idempotency, untrusted-output isolation, and cleanup. Use whenever creating or managing Corevelos sandboxes, templates, snapshots, volumes, previews, egress policies, App Hosting, parallel evals, webhooks, schedules, quotas, or self-hosted deployments. Do not load for ordinary coding inside an existing workspace that requires no Corevelos platform operations.
+description: Route Corevelos MicroVM platform tasks across MCP tools, the Corevelos CLI, TypeScript/Python SDKs, and REST APIs while enforcing auth checks, authority boundaries, idempotency, untrusted-output isolation, and cleanup. Use whenever creating or managing Corevelos sandboxes, Managed PostgreSQL databases, templates, snapshots, volumes, previews, egress policies, App Hosting, parallel evals, webhooks, schedules, quotas, or self-hosted deployments. Do not load for ordinary coding inside an existing workspace that requires no Corevelos platform operations.
 license: Apache-2.0
 metadata:
   author: corevelos
@@ -9,7 +9,7 @@ metadata:
 
 # Corevelos Platform Operations
 
-Corevelos provides hardware-isolated Linux MicroVM sandboxes, reusable templates, snapshots, persistent volumes, private previews, L7 egress policies, App Hosting, webhooks, UTC cron schedules, and high-concurrency SDKs — available on Corevelos Cloud and self-hosted open-source (`Corevelos/Corevelos`).
+Corevelos provides hardware-isolated Linux MicroVM sandboxes, Managed PostgreSQL 17 databases, reusable templates, snapshots, persistent volumes, private previews, L7 egress policies, App Hosting, webhooks, UTC cron schedules, and high-concurrency SDKs — available on Corevelos Cloud and self-hosted open-source (`Corevelos/Corevelos`).
 
 ## 1. Choose the Right Surface First
 
@@ -29,6 +29,7 @@ Load only the specific skill(s) needed for the next step:
 | Task Domain | Load Skill |
 | --- | --- |
 | Provision/size VMs, run commands or stateful code kernels, background processes/stdin, guest files/images | `corevelos-runtime` |
+| Provision/manage Managed PostgreSQL 17 databases, auto-pause/archive, CoW/PITR branches, backups, extensions, SQL | `corevelos-databases` |
 | Pause/resume, idle auto-pause/wake & TTLs, `full`/`fs-only` snapshots, rollback, forks, persistent volumes | `corevelos-state` |
 | Previews, signed preview URLs, scoped browser tokens (`cvs_...`), exposed TCP ports, outbound L7 egress policy | `corevelos-networking` |
 | Engineer, capture, import OCI, rebuild, verify, or alias reusable templates (load before allocating) | `corevelos-templates` |

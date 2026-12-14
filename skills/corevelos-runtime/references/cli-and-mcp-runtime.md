@@ -4,10 +4,13 @@
 
 | Action | Exact Invocation | Output Contract |
 | --- | --- | --- |
-| Create VM | `corevelos sandbox create [--template <id>] [--project <id>] [--cpu <millicores>] [--memory <MiB>] [--rootfs-size <size>] [--timeout-seconds <n\|-1>] [--exposure public\|restricted] [--auto-pause true\|false] [--auto-resume true\|false] [--idempotency-key <key>] [--metadata K=V]... [--volume id:/path]... [--network <json-file>] [--backend xfs\|s3\|jfs\|cubestor] [--restart-policy Never\|OnFailure\|Always] [--liveness-probe <json-file>] [--spec <json-file>] [--env K=V]... [--verbose] [--show-token]` | Bare `sandboxId` on stdout; diagnostics/token on stderr |
+| Create VM | `corevelos sandbox create [--template <id>] [--project <id>] [--cpu <millicores>] [--memory <MiB>] [--rootfs-size <size>] [--timeout-seconds <n\|-1>] [--idle-timeout-seconds <n>] [--paused-ttl-seconds <n>] [--auto-pause-memory true] [--exposure public\|restricted] [--auto-pause true\|false] [--auto-resume true\|false] [--idempotency-key <key>] [--metadata K=V]... [--volume id:/path[:ro]]... [--network <json-file>] [--backend xfs\|s3\|jfs\|cubestor] [--restart-policy Never\|OnFailure\|Always] [--liveness-probe <json-file>] [--spec <json-file>] [--env K=V]... [--verbose] [--show-token]` | Bare `sandboxId` on stdout; diagnostics/token on stderr |
 | List VMs | `corevelos sandbox list [--json \| --format json\|table] [--project <id>] [--limit <1-200>] [--state running\|paused\|pausing\|unknown] [--metadata K=V]... [--next-token <cursor>]` | Table or JSON |
-| Inspect VM | `corevelos sandbox get <id> [--json \| --format json\|table] [--cost]` | Text or JSON (`cost` added when `--cost`) |
+| Inspect VM | `corevelos sandbox get <id> [--json \| --format json\|table] [--cost]` | Text (includes `vCPUs`, `memory`, `disk`) or JSON (`cost` added when `--cost`) |
 | Check running | `corevelos sandbox is-running <id>` | JSON (`{ "running": boolean }`, does not wake paused VM) |
+| Set timeout | `corevelos sandbox timeout <id> <seconds\|-1>` | JSON updated lifetime |
+| Hot-attach volume | `corevelos sandbox attach-volume <id> <volumeId> <guestPath> [--read-only]` | JSON `{ "attached": true, ... }` |
+| Effective limits | `corevelos limits` | JSON `EffectiveLimits` (timeouts, payload caps, lifetime policy bounds) |
 | Kill one / bulk | `corevelos sandbox kill (<id> \| --metadata K=V... [--project <id>] [--state running\|paused] [--dry-run]) [--json \| --format json\|table]` | Idempotent; use `--dry-run --format json` before bulk kill |
 | Run command | `corevelos exec <id> [--timeout-ms <n>] [--cwd <path>] [--env K=V]... -- <cmd> [args...]` | Streams stdout/stderr; propagates guest exit code |
 | Upload bytes | `corevelos files upload <id> <localFile> <guestPath>` | Raw binary transfer; byte count on stderr |

@@ -30,12 +30,13 @@ function canonicalQuery(params: Record<string, string>): string {
 }
 
 function decodeXmlEntities(raw: string): string {
+  // Decode `&amp;` LAST so `&amp;lt;` decodes to `&lt;` instead of `<`.
   return raw
-    .replace(/&amp;/g, '&')
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"')
     .replace(/&apos;/g, "'")
+    .replace(/&amp;/g, '&')
 }
 
 function escapeXml(raw: string): string {
@@ -124,13 +125,14 @@ export async function purgeDatabaseBackupPrefix(
   cfg: ManagedDatabaseBackupS3Config,
   databaseId: string,
   fetchImpl: typeof fetch = fetch,
-): Promise<{ deletedCount: number }> {
+): Promise<{ deletedCount: number; truncated: boolean }> {
   const cleanPrefix = cfg.prefix.replace(/^\/+|\/+$/g, '')
   if (!databaseId || !cleanPrefix || !cleanPrefix.endsWith(`/${databaseId}`)) {
     throw new Error(`Refusing to purge unsafe backup prefix '${cfg.prefix}' for database '${databaseId}'.`)
   }
   const objectPrefix = `${cleanPrefix}/`
   let deletedCount = 0
+  let truncated = false
   let continuationToken: string | undefined
 
   for (let page = 0; page < 100; page++) {
@@ -170,16 +172,32 @@ export async function purgeDatabaseBackupPrefix(
       if (!delRes.ok) {
         throw new Error(`S3 DeleteObjects failed (HTTP ${delRes.status})`)
       }
+      // S3/R2 DeleteObjects returns HTTP 200 even when individual keys fail; inspect <Error> blocks.
+      const delXml = await delRes.text()
+      const deleteErrors: string[] = []
+      for (const errBlock of delXml.matchAll(/<Error>([\s\S]*?)<\/Error>/g)) {
+        const inner = errBlock[1] ?? ''
+        const errCode = /<Code>([\s\S]*?)<\/Code>/.exec(inner)?.[1] ?? 'Unknown'
+        const errKey = /<Key>([\s\S]*?)<\/Key>/.exec(inner)?.[1] ?? '?'
+        deleteErrors.push(`${decodeXmlEntities(errKey)}:${decodeXmlEntities(errCode)}`)
+      }
+      if (deleteErrors.length > 0) {
+        throw new Error(`S3 DeleteObjects reported ${deleteErrors.length} failed key(s): ${deleteErrors.slice(0, 5).join(', ')}`)
+      }
       deletedCount += keys.length
     }
 
-    const truncated = /<IsTruncated>true<\/IsTruncated>/i.test(xml)
+    const isPageTruncated = /<IsTruncated>true<\/IsTruncated>/i.test(xml)
     const nextTokenMatch = /<NextContinuationToken>([\s\S]*?)<\/NextContinuationToken>/.exec(xml)
-    if (!truncated || !nextTokenMatch?.[1]) break
+    if (!isPageTruncated || !nextTokenMatch?.[1]) {
+      truncated = false
+      break
+    }
+    truncated = true
     continuationToken = decodeXmlEntities(nextTokenMatch[1])
   }
 
-  return { deletedCount }
+  return { deletedCount, truncated }
 }
 
 /**
@@ -191,7 +209,7 @@ export async function measureDatabaseBackupPrefixBytes(
   cfg: ManagedDatabaseBackupS3Config,
   databaseId: string,
   fetchImpl: typeof fetch = fetch,
-): Promise<{ totalBytes: number; objectCount: number }> {
+): Promise<{ totalBytes: number; objectCount: number; truncated: boolean }> {
   const cleanPrefix = cfg.prefix.replace(/^\/+|\/+$/g, '')
   if (!databaseId || !cleanPrefix || !cleanPrefix.endsWith(`/${databaseId}`)) {
     throw new Error(`Refusing to measure unsafe backup prefix '${cfg.prefix}' for database '${databaseId}'.`)
@@ -199,6 +217,7 @@ export async function measureDatabaseBackupPrefixBytes(
   const objectPrefix = `${cleanPrefix}/`
   let totalBytes = 0
   let objectCount = 0
+  let truncated = false
   let continuationToken: string | undefined
 
   for (let page = 0; page < 100; page++) {
@@ -225,11 +244,15 @@ export async function measureDatabaseBackupPrefixBytes(
       }
     }
 
-    const truncated = /<IsTruncated>true<\/IsTruncated>/i.test(xml)
+    const isPageTruncated = /<IsTruncated>true<\/IsTruncated>/i.test(xml)
     const nextTokenMatch = /<NextContinuationToken>([\s\S]*?)<\/NextContinuationToken>/.exec(xml)
-    if (!truncated || !nextTokenMatch?.[1]) break
+    if (!isPageTruncated || !nextTokenMatch?.[1]) {
+      truncated = false
+      break
+    }
+    truncated = true
     continuationToken = decodeXmlEntities(nextTokenMatch[1])
   }
 
-  return { totalBytes, objectCount }
+  return { totalBytes, objectCount, truncated }
 }

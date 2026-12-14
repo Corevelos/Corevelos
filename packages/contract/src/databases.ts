@@ -83,13 +83,69 @@ export const DatabaseExtensionNameSchema = z
   .toLowerCase()
   .regex(DATABASE_EXTENSION_NAME_REGEX, 'Invalid PostgreSQL extension identifier')
 
+function isValidIpv4(ip: string): boolean {
+  const parts = ip.split('.')
+  if (parts.length !== 4) return false
+  return parts.every((p) => /^(?:0|[1-9]\d{0,2})$/.test(p) && Number(p) <= 255)
+}
+
+function isValidIpv6(ip: string): boolean {
+  if (!ip || ip.includes('%')) return false
+  const doubleColons = ip.split('::')
+  if (doubleColons.length > 2) return false
+  const checkGroups = (side: string, allowTrailingIpv4: boolean): number => {
+    if (!side) return 0
+    const parts = side.split(':')
+    let count = 0
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i]!
+      if (allowTrailingIpv4 && i === parts.length - 1 && part.includes('.')) {
+        if (!isValidIpv4(part)) return -1
+        count += 2
+      } else if (/^[0-9a-fA-F]{1,4}$/.test(part)) {
+        count += 1
+      } else {
+        return -1
+      }
+    }
+    return count
+  }
+  if (doubleColons.length === 1) {
+    return checkGroups(doubleColons[0]!, true) === 8
+  }
+  const left = checkGroups(doubleColons[0]!, false)
+  const right = checkGroups(doubleColons[1]!, true)
+  return left >= 0 && right >= 0 && left + right < 8
+}
+
+export function isValidIpCidrEntry(raw: string): boolean {
+  const trimmed = raw.trim()
+  if (!trimmed) return false
+  const parts = trimmed.split('/')
+  if (parts.length > 2) return false
+  const [addr, prefixRaw] = parts
+  if (!addr) return false
+  if (isValidIpv4(addr)) {
+    if (prefixRaw === undefined) return true
+    if (!/^(?:0|[1-9]\d?)$/.test(prefixRaw)) return false
+    const prefix = Number(prefixRaw)
+    return prefix >= 0 && prefix <= 32
+  }
+  if (isValidIpv6(addr)) {
+    if (prefixRaw === undefined) return true
+    if (!/^(?:0|[1-9]\d{0,2})$/.test(prefixRaw)) return false
+    const prefix = Number(prefixRaw)
+    return prefix >= 0 && prefix <= 128
+  }
+  return false
+}
+
 export const IpCidrEntrySchema = z
   .string()
   .trim()
-  .regex(
-    /^(?:(?:\d{1,3}\.){3}\d{1,3}(?:\/(?:[0-9]|[12][0-9]|3[0-2]))?|[0-9a-fA-F:]+(?:\/(?:[0-9]|[1-9][0-9]|1[01][0-9]|12[0-8]))?)$/,
-    'Use a valid IPv4/IPv6 address or CIDR range (e.g. 203.0.113.10/32)',
-  )
+  .refine(isValidIpCidrEntry, {
+    message: 'Use a valid IPv4/IPv6 address or CIDR range (e.g. 203.0.113.10/32)',
+  })
 
 export interface CuratedPostgresExtension {
   readonly name: string
@@ -142,8 +198,8 @@ export const CreateDatabaseBodySchema = z.object({
   memoryMib: z.number().int().min(256).max(32_768).default(2_048),
   storageMib: z.number().int().min(512).max(262_144).default(4_096),
   autoPause: z.boolean().default(true),
-  idleTimeoutSeconds: z.number().int().min(60).max(86_400).default(300),
-  coldArchiveAfterPauseSeconds: z.number().int().min(0).max(90 * 86_400).default(1_800),
+  idleTimeoutSeconds: z.number().int().min(60).max(86_400).optional(),
+  coldArchiveAfterPauseSeconds: z.number().int().min(0).max(90 * 86_400).optional(),
   publicAccess: z.boolean().default(true),
   poolingEnabled: z.boolean().default(true),
   ipAllowlist: z.array(IpCidrEntrySchema).max(32).default([]),

@@ -13,8 +13,8 @@ Use `corevelos` for auth checks and idempotency discipline. Distinguish **App Ho
 
 ## 1. Choose Surface & Inspect First
 
-- **CLI (`corevelos hosting ...`):** Full lifecycle for services, deploys, logs, build logs, rollbacks, `retry-runtime`, cancel, and encrypted `.env` revision management (emits JSON by default except `hosting logs` raw tail and `hosting env-revoke`).
-- **TypeScript SDK (`new Hosting(client)`):** Mirrors every CLI operation plus `patchEnvironment`, `redeploy`, `setSource`/`deleteSource`, `stop`, and GitHub installation/repo/branch discovery.
+- **CLI (`corevelos hosting ...`):** Full lifecycle for services (`create`/`get`/`list`/`delete`/`stop`/`resize`), deploys (`deploy`/`redeploy`/`retry-runtime`/`rollback`/`cancel`), OCI digest resolution (`image-resolve`), 1-click catalog (`catalog`/`deploy-catalog`), logs, build logs, and encrypted `.env` revision management (emits JSON by default except `hosting logs` raw tail and `hosting env-revoke`).
+- **TypeScript & Python SDKs (`new Hosting(client)` / `Hosting(client)`):** Mirror every CLI operation plus `patchEnvironment`, `setSource`/`deleteSource`, registries, custom domains, and GitHub installation/repo/branch/public-repo discovery.
 - **MCP:** Self-hosted OSS MCP exposes read-only `list_hosted_services` / `get_hosted_service`; Cloud MCP currently omits hosting mutations. When mutation tools are not registered in MCP, use the CLI, TS SDK, or Console rather than inventing MCP tools.
 
 Always inspect existing services first:
@@ -26,9 +26,9 @@ corevelos hosting list --project <projectId>
 
 1. **Create the service:**
    ```bash
-   corevelos hosting create my-api --project <projectId> --mode https --port 8080
+   corevelos hosting create my-api --project <projectId> --mode https --port 8080 [--cpu 2000 --memory 4096 --rootfs-size 20Gi]
    ```
-   Supported modes: `https` (HTTP/S public ingress), `private` (internal-only), `tcp` (raw TCP), `worker` (background process without ingress).
+   Supported modes: `https` (HTTP/S public ingress), `private` (internal-only), `tcp` (raw TCP), `worker` (background process without ingress). Optional `--cpu` (millicores), `--memory` (MiB), and `--rootfs-size` (scale-up-only `512Mi` multiple such as `"10Gi"` or `"20Gi"`) can be set on create, per release (`hosting deploy`), or adjusted later via `corevelos hosting resize <serviceId>`.
 2. **Inspect & stage environment revisions (secrets stay encrypted at rest):**
    - `corevelos hosting env <serviceId>` reads the current draft with `secret` values withheld.
    - `corevelos hosting env-import <serviceId> ./.env` stages keys as encrypted **`secret`** entries by default (pass `--visible` only for non-secret `variable` entries). Input file limit: 64 KiB UTF-8.
@@ -44,9 +44,10 @@ corevelos hosting deploy <serviceId> \
   --github owner/repo --ref main --builder auto \
   --health-path /health --target-port auto
 
-# 2. Pinned OCI image digest (recommended for reproducible production deploys)
+# 2. Pinned OCI image digest (resolve a tag to digest first with `hosting image-resolve` if needed)
+corevelos hosting image-resolve ghcr.io/org/app:latest --project <projectId>
 corevelos hosting deploy <serviceId> \
-  --image ghcr.io/org/app@sha256:... --health-path /health --target-port 8080
+  --image ghcr.io/org/app@sha256:... --health-path /health --target-port 8080 [--rootfs-size 20Gi]
 
 # 3. Existing Corevelos template
 corevelos hosting deploy <serviceId> --template <templateId> --command '["node","server.js"]'

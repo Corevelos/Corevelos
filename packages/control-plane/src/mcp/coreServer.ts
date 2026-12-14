@@ -8,7 +8,13 @@
 import { randomUUID } from 'node:crypto'
 import { McpServer } from '@modelcontextprotocol/server'
 import type { CallToolResult } from '@modelcontextprotocol/server'
-import { PrepareDockerTemplateBodySchema } from '@corevelos/contract'
+import {
+  PrepareDockerTemplateBodySchema,
+  RestartBackoffSchema,
+  RestartPolicySchema,
+  LivenessProbeSchema,
+  StorageBackendSchema,
+} from '@corevelos/contract'
 import { z } from 'zod'
 
 import type { McpServerFactory, McpToolDescriptor, McpToolSelection } from '../ports/mcp.js'
@@ -18,6 +24,17 @@ import {
   readSkillForFallbackTool,
   registerMcpSkills,
 } from './skills.js'
+
+const lifetimeSecondsSchema = z.union([z.literal(-1), z.number().int().min(1).max(86_400)])
+
+function scrubDatabaseSecrets(value: unknown): unknown {
+  if (!value || typeof value !== 'object') return value
+  const record = value as Record<string, unknown>
+  if (!record.connection || typeof record.connection !== 'object') return value
+  const { password: _pw, directUri: _direct, poolerUri: _pooler, ...safeConnection } =
+    record.connection as Record<string, unknown>
+  return { ...record, connection: safeConnection }
+}
 
 interface CoreToolDef {
   readonly name: string
@@ -119,10 +136,15 @@ const CORE_TOOLS: readonly CoreToolDef[] = [
     profiles: ['agent', 'sandbox', 'full'],
     inputSchema: {
       template: z.string().min(1).optional(),
-      timeoutSeconds: z.number().int().min(-1).max(86_400).optional(),
+      timeoutSeconds: lifetimeSecondsSchema.optional(),
       cpu: z.number().int().min(1000).max(64000).optional(),
       memory: z.number().int().min(128).max(262144).optional(),
       rootfsSize: z.string().min(3).max(24).optional(),
+      backend: StorageBackendSchema.optional(),
+      restartPolicy: RestartPolicySchema.optional(),
+      restartBackoff: RestartBackoffSchema.optional(),
+      livenessProbe: LivenessProbeSchema.optional(),
+      autoPauseMemory: z.boolean().optional(),
       autoPause: z.boolean().optional(),
       autoResume: z.boolean().optional(),
       idleTimeoutSeconds: z.number().int().min(1).max(86_400).optional(),
@@ -133,8 +155,16 @@ const CORE_TOOLS: readonly CoreToolDef[] = [
       projectId: z.string().min(1).optional(),
       network: z.record(z.string(), z.unknown()).optional(),
       volumeMounts: z.array(z.record(z.string(), z.unknown())).optional(),
+      idempotencyKey: z.string().min(8).max(255).optional(),
     },
-    run: (args, callApi) => callApi('POST', '/api/v1/sandboxes', args),
+    run: (args, callApi) => {
+      const { idempotencyKey, ...body } = args
+      const headers =
+        typeof idempotencyKey === 'string' && idempotencyKey.trim().length >= 8
+          ? { 'Idempotency-Key': idempotencyKey.trim() }
+          : undefined
+      return callApi('POST', '/api/v1/sandboxes', body, headers)
+    },
   },
   {
     name: 'pause_sandbox',
@@ -151,7 +181,7 @@ const CORE_TOOLS: readonly CoreToolDef[] = [
     profiles: ['agent', 'sandbox', 'full'],
     inputSchema: {
       sandboxId: z.string().min(1),
-      timeoutSeconds: z.number().int().min(30).max(86_400).optional(),
+      timeoutSeconds: lifetimeSecondsSchema.optional(),
       autoPause: z.boolean().optional(),
     },
     run: (args, callApi) => {
@@ -166,21 +196,30 @@ const CORE_TOOLS: readonly CoreToolDef[] = [
     profiles: ['agent', 'sandbox', 'full'],
     inputSchema: {
       sandboxId: z.string().min(1),
-      timeoutSeconds: z.number().int().min(30).max(86_400).optional(),
+      timeoutSeconds: lifetimeSecondsSchema.optional(),
+      snapshotMode: z.enum(['full', 'fs-only']).optional(),
+      snapshotName: z.string().min(1).optional(),
+      metadata: z.record(z.string(), z.string()).optional(),
+      network: z.record(z.string(), z.unknown()).optional(),
+      idempotencyKey: z.string().min(8).max(255).optional(),
     },
     run: (args, callApi) => {
-      const { sandboxId, ...body } = args
-      return callApi('POST', `/api/v1/sandboxes/${encodeURIComponent(String(sandboxId))}/fork`, body)
+      const { sandboxId, idempotencyKey, ...body } = args
+      const headers =
+        typeof idempotencyKey === 'string' && idempotencyKey.trim().length >= 8
+          ? { 'Idempotency-Key': idempotencyKey.trim() }
+          : undefined
+      return callApi('POST', `/api/v1/sandboxes/${encodeURIComponent(String(sandboxId))}/fork`, body, headers)
     },
   },
   {
     name: 'set_sandbox_timeout',
-    description: 'Set a new timeout (seconds) on a running sandbox.',
+    description: 'Set a new timeout (seconds, or -1 for unlimited where workspace policy permits) on a running sandbox.',
     readOnly: false,
     profiles: ['agent', 'sandbox', 'full'],
     inputSchema: {
       sandboxId: z.string().min(1),
-      timeoutSeconds: z.number().int().min(30).max(86_400),
+      timeoutSeconds: lifetimeSecondsSchema,
     },
     run: (args, callApi) =>
       callApi('POST', `/api/v1/sandboxes/${encodeURIComponent(String(args.sandboxId))}/timeout`, {
@@ -478,7 +517,7 @@ const CORE_TOOLS: readonly CoreToolDef[] = [
       port: z.number().int().min(1).max(65535),
     },
     run: (args, callApi) =>
-      callApi('GET', `/api/v1/sandboxes/${encodeURIComponent(String(args.sandboxId))}/ports/${Number(args.port)}`),
+      callApi('GET', `/api/v1/sandboxes/${encodeURIComponent(String(args.sandboxId))}/exposed-ports/${Number(args.port)}`),
   },
   {
     name: 'get_sandbox_logs',
@@ -622,6 +661,23 @@ const CORE_TOOLS: readonly CoreToolDef[] = [
     run: (args, callApi) => callApi('POST', '/api/v1/volumes', args),
   },
   {
+    name: 'attach_volume',
+    description: 'Hot-attach an existing persistent volume into a running sandbox at an absolute guest path.',
+    readOnly: false,
+    profiles: ['agent', 'sandbox', 'full'],
+    inputSchema: {
+      sandboxId: z.string().min(1),
+      volumeId: z.string().min(1),
+      path: z.string().min(1),
+      readOnly: z.boolean().optional(),
+    },
+    run: async (args, callApi) => {
+      const { sandboxId, ...body } = args
+      await callApi('POST', `/api/v1/sandboxes/${encodeURIComponent(String(sandboxId))}/volumes`, body)
+      return { attached: true, sandboxId, volumeId: args.volumeId, path: args.path }
+    },
+  },
+  {
     name: 'delete_volume',
     description: 'Delete an unmounted persistent storage volume.',
     readOnly: false,
@@ -689,6 +745,7 @@ const CORE_TOOLS: readonly CoreToolDef[] = [
     inputSchema: {
       image: z.string().min(1),
       name: z.string().min(1).optional(),
+      backend: StorageBackendSchema.optional(),
       injectGuestAgent: z.boolean().optional(),
       cpu: z.number().int().positive().optional(),
       memory: z.number().int().positive().optional(),
@@ -714,14 +771,17 @@ const CORE_TOOLS: readonly CoreToolDef[] = [
     inputSchema: {
       sandboxId: z.string().min(1),
       buildId: z.uuid(),
-      spec: PrepareDockerTemplateBodySchema,
+      ...PrepareDockerTemplateBodySchema.shape,
     },
-    run: (args, callApi) =>
-      callApi(
+    run: (args, callApi) => {
+      const { sandboxId, buildId, ...rawSpec } = args
+      const spec = PrepareDockerTemplateBodySchema.parse(rawSpec)
+      return callApi(
         'POST',
-        `/api/v1/templates/docker/${encodeURIComponent(String(args.sandboxId))}/${encodeURIComponent(String(args.buildId))}`,
-        args.spec,
-      ),
+        `/api/v1/templates/docker/${encodeURIComponent(String(sandboxId))}/${encodeURIComponent(String(buildId))}`,
+        spec,
+      )
+    },
   },
   {
     name: 'get_docker_template_preparation',
@@ -967,55 +1027,103 @@ const CORE_TOOLS: readonly CoreToolDef[] = [
   // ── Managed PostgreSQL ───────────────────────────────────────────────────
   {
     name: 'list_databases',
-    description: 'List managed PostgreSQL databases in the workspace.',
+    description: 'List managed PostgreSQL databases and active tier policy in the workspace.',
     readOnly: true,
     profiles: ['agent', 'full'],
     inputSchema: {
       projectId: z.string().min(1).optional(),
       parentDatabaseId: z.string().min(1).optional(),
+      state: z
+        .enum([
+          'provisioning',
+          'running',
+          'pausing',
+          'paused',
+          'resuming',
+          'archiving',
+          'archived',
+          'restoring',
+          'error',
+          'deleting',
+          'deleted',
+        ])
+        .optional(),
     },
     run: (args, callApi) => {
       const params = new URLSearchParams()
       if (typeof args.projectId === 'string') params.set('projectId', args.projectId)
       if (typeof args.parentDatabaseId === 'string') params.set('parentDatabaseId', args.parentDatabaseId)
+      if (typeof args.state === 'string') params.set('state', args.state)
       const qs = params.toString()
       return callApi('GET', `/api/v1/databases${qs ? `?${qs}` : ''}`)
     },
   },
   {
     name: 'create_database',
-    description: 'Provision a managed PostgreSQL 17 database inside an isolated MicroVM with PgBouncer and auto-pause.',
+    description:
+      'Provision a managed PostgreSQL 17 database inside an isolated MicroVM with PgBouncer and auto-pause. Plaintext passwords are withheld from MCP output; use run_database_sql or reveal credentials via CLI/Console.',
     readOnly: false,
     profiles: ['agent', 'full'],
     inputSchema: {
       name: z.string().min(2).max(48),
       projectId: z.string().min(1).optional(),
+      version: z.enum(['17']).optional(),
       databaseName: z.string().min(1).max(63).optional(),
+      username: z.string().min(1).max(63).optional(),
       cpuMilli: z.number().int().min(500).max(16_000).optional(),
       memoryMib: z.number().int().min(256).max(32_768).optional(),
       storageMib: z.number().int().min(512).max(262_144).optional(),
       autoPause: z.boolean().optional(),
       idleTimeoutSeconds: z.number().int().min(60).max(86_400).optional(),
-      extensions: z.array(z.string().min(1)).optional(),
+      coldArchiveAfterPauseSeconds: z.number().int().min(0).max(90 * 86_400).optional(),
+      publicAccess: z.boolean().optional(),
+      poolingEnabled: z.boolean().optional(),
+      ipAllowlist: z.array(z.string().min(1)).max(32).optional(),
+      extensions: z.array(z.string().min(1)).max(25).optional(),
     },
-    run: (args, callApi) => callApi('POST', '/api/v1/databases', args),
+    run: async (args, callApi) => scrubDatabaseSecrets(await callApi('POST', '/api/v1/databases', args)),
   },
   {
     name: 'get_database',
-    description: 'Read details and connection metadata for a managed PostgreSQL database.',
+    description: 'Read details and masked connection metadata for a managed PostgreSQL database.',
     readOnly: true,
     profiles: ['agent', 'full'],
     inputSchema: { databaseId: z.string().min(1) },
-    run: (args, callApi) => callApi('GET', `/api/v1/databases/${encodeURIComponent(String(args.databaseId))}`),
+    run: async (args, callApi) =>
+      scrubDatabaseSecrets(await callApi('GET', `/api/v1/databases/${encodeURIComponent(String(args.databaseId))}`)),
+  },
+  {
+    name: 'update_database',
+    description: 'Update auto-pause, cold-archive, networking, IP allowlist, pooling, or compute/storage sizing for a managed PostgreSQL database.',
+    readOnly: false,
+    profiles: ['agent', 'full'],
+    inputSchema: {
+      databaseId: z.string().min(1),
+      autoPause: z.boolean().optional(),
+      idleTimeoutSeconds: z.number().int().min(60).max(86_400).optional(),
+      coldArchiveAfterPauseSeconds: z.number().int().min(0).max(90 * 86_400).optional(),
+      publicAccess: z.boolean().optional(),
+      poolingEnabled: z.boolean().optional(),
+      ipAllowlist: z.array(z.string().min(1)).max(32).optional(),
+      cpuMilli: z.number().int().min(500).max(16_000).optional(),
+      memoryMib: z.number().int().min(256).max(32_768).optional(),
+      storageMib: z.number().int().min(512).max(262_144).optional(),
+    },
+    run: async (args, callApi) => {
+      const { databaseId, ...body } = args
+      return scrubDatabaseSecrets(
+        await callApi('PATCH', `/api/v1/databases/${encodeURIComponent(String(databaseId))}`, body),
+      )
+    },
   },
   {
     name: 'pause_database',
-    description: 'Quiesce (CHECKPOINT + WAL flush) and pause a managed PostgreSQL database.',
+    description: 'Quiesce (CHECKPOINT + WAL flush) and pause a managed PostgreSQL database (stops compute billing).',
     readOnly: false,
     profiles: ['agent', 'full'],
     inputSchema: { databaseId: z.string().min(1) },
-    run: (args, callApi) =>
-      callApi('POST', `/api/v1/databases/${encodeURIComponent(String(args.databaseId))}/pause`),
+    run: async (args, callApi) =>
+      scrubDatabaseSecrets(await callApi('POST', `/api/v1/databases/${encodeURIComponent(String(args.databaseId))}/pause`)),
   },
   {
     name: 'resume_database',
@@ -1023,12 +1131,22 @@ const CORE_TOOLS: readonly CoreToolDef[] = [
     readOnly: false,
     profiles: ['agent', 'full'],
     inputSchema: { databaseId: z.string().min(1) },
-    run: (args, callApi) =>
-      callApi('POST', `/api/v1/databases/${encodeURIComponent(String(args.databaseId))}/resume`),
+    run: async (args, callApi) =>
+      scrubDatabaseSecrets(await callApi('POST', `/api/v1/databases/${encodeURIComponent(String(args.databaseId))}/resume`)),
+  },
+  {
+    name: 'archive_database',
+    description: 'Cold-archive a managed PostgreSQL database to object storage (S3/R2) and reclaim host NVMe disk.',
+    readOnly: false,
+    profiles: ['agent', 'full'],
+    inputSchema: { databaseId: z.string().min(1) },
+    run: async (args, callApi) =>
+      scrubDatabaseSecrets(await callApi('POST', `/api/v1/databases/${encodeURIComponent(String(args.databaseId))}/archive`)),
   },
   {
     name: 'branch_database',
-    description: 'Create an instant copy-on-write or point-in-time branch of a managed PostgreSQL database.',
+    description:
+      'Create an instant copy-on-write or point-in-time branch of a managed PostgreSQL database. Plaintext passwords are withheld from MCP output.',
     readOnly: false,
     profiles: ['agent', 'full'],
     inputSchema: {
@@ -1036,41 +1154,68 @@ const CORE_TOOLS: readonly CoreToolDef[] = [
       name: z.string().min(2).max(48),
       branchName: z.string().min(1).max(64).optional(),
       pointInTime: z.string().optional(),
+      autoPause: z.boolean().optional(),
+      idleTimeoutSeconds: z.number().int().min(60).max(86_400).optional(),
+      coldArchiveAfterPauseSeconds: z.number().int().min(0).max(90 * 86_400).optional(),
     },
-    run: (args, callApi) => {
+    run: async (args, callApi) => {
       const { databaseId, ...body } = args
-      return callApi('POST', `/api/v1/databases/${encodeURIComponent(String(databaseId))}/branches`, body)
+      return scrubDatabaseSecrets(
+        await callApi('POST', `/api/v1/databases/${encodeURIComponent(String(databaseId))}/branches`, body),
+      )
     },
   },
   {
-    name: 'list_database_tables',
-    description: 'List schemas and tables in a managed PostgreSQL database.',
+    name: 'list_database_backups',
+    description: 'List physical pgBackRest backups and PITR recovery window for a managed PostgreSQL database.',
     readOnly: true,
     profiles: ['agent', 'full'],
-    inputSchema: {
-      databaseId: z.string().min(1),
-      schema: z.string().min(1).optional(),
-    },
-    run: (args, callApi) => {
-      const qs = typeof args.schema === 'string' ? `?schema=${encodeURIComponent(args.schema)}` : ''
-      return callApi('GET', `/api/v1/databases/${encodeURIComponent(String(args.databaseId))}/studio/tables${qs}`)
-    },
+    inputSchema: { databaseId: z.string().min(1) },
+    run: (args, callApi) =>
+      callApi('GET', `/api/v1/databases/${encodeURIComponent(String(args.databaseId))}/backups`),
   },
   {
-    name: 'run_database_sql',
-    description: 'Run a SQL query against a managed PostgreSQL database (use readOnly: true for safe inspection).',
+    name: 'create_database_backup',
+    description: 'Trigger an on-demand physical pgBackRest backup (full/diff/incr) to S3/R2 object storage.',
     readOnly: false,
     profiles: ['agent', 'full'],
     inputSchema: {
       databaseId: z.string().min(1),
-      sql: z.string().min(1).max(100_000),
-      readOnly: z.boolean().optional(),
-      maxRows: z.number().int().min(1).max(1000).optional(),
+      type: z.enum(['full', 'diff', 'incr']).optional(),
+      label: z.string().min(1).max(120).optional(),
     },
     run: (args, callApi) => {
       const { databaseId, ...body } = args
-      return callApi('POST', `/api/v1/databases/${encodeURIComponent(String(databaseId))}/studio/query`, body)
+      return callApi('POST', `/api/v1/databases/${encodeURIComponent(String(databaseId))}/backups`, body)
     },
+  },
+  {
+    name: 'restore_database',
+    description:
+      'Restore a managed PostgreSQL database from a backupId or PITR timestamp into a new database instance. Plaintext passwords are withheld from MCP output.',
+    readOnly: false,
+    profiles: ['agent', 'full'],
+    inputSchema: {
+      databaseId: z.string().min(1),
+      targetName: z.string().min(2).max(48),
+      backupId: z.string().min(1).optional(),
+      pointInTime: z.string().optional(),
+    },
+    run: async (args, callApi) => {
+      const { databaseId, ...body } = args
+      return scrubDatabaseSecrets(
+        await callApi('POST', `/api/v1/databases/${encodeURIComponent(String(databaseId))}/restore`, body),
+      )
+    },
+  },
+  {
+    name: 'list_database_extensions',
+    description: 'List curated and installed PostgreSQL extensions for a managed database.',
+    readOnly: true,
+    profiles: ['agent', 'full'],
+    inputSchema: { databaseId: z.string().min(1) },
+    run: (args, callApi) =>
+      callApi('GET', `/api/v1/databases/${encodeURIComponent(String(args.databaseId))}/extensions`),
   },
   {
     name: 'enable_database_extension',
@@ -1088,18 +1233,90 @@ const CORE_TOOLS: readonly CoreToolDef[] = [
     },
   },
   {
-    name: 'create_database_backup',
-    description: 'Trigger an on-demand physical pgBackRest backup to S3/R2 object storage.',
+    name: 'disable_database_extension',
+    description: 'Disable an installed PostgreSQL extension on a managed database.',
     readOnly: false,
     profiles: ['agent', 'full'],
     inputSchema: {
       databaseId: z.string().min(1),
-      type: z.enum(['full', 'diff', 'incr']).optional(),
-      label: z.string().min(1).max(120).optional(),
+      extensionName: z.string().min(1),
+    },
+    run: (args, callApi) =>
+      callApi(
+        'DELETE',
+        `/api/v1/databases/${encodeURIComponent(String(args.databaseId))}/extensions/${encodeURIComponent(String(args.extensionName))}`,
+      ),
+  },
+  {
+    name: 'list_database_tables',
+    description: 'List schemas and tables in a managed PostgreSQL database.',
+    readOnly: true,
+    profiles: ['agent', 'full'],
+    inputSchema: {
+      databaseId: z.string().min(1),
+      schema: z.string().min(1).optional(),
+    },
+    run: (args, callApi) => {
+      const qs = typeof args.schema === 'string' ? `?schema=${encodeURIComponent(args.schema)}` : ''
+      return callApi('GET', `/api/v1/databases/${encodeURIComponent(String(args.databaseId))}/studio/tables${qs}`)
+    },
+  },
+  {
+    name: 'get_database_table',
+    description: 'Inspect columns, primary keys, and indexes of a table in a managed PostgreSQL database.',
+    readOnly: true,
+    profiles: ['agent', 'full'],
+    inputSchema: {
+      databaseId: z.string().min(1),
+      tableName: z.string().min(1),
+      schema: z.string().min(1).optional(),
+    },
+    run: (args, callApi) => {
+      const qs = typeof args.schema === 'string' ? `?schema=${encodeURIComponent(args.schema)}` : ''
+      return callApi(
+        'GET',
+        `/api/v1/databases/${encodeURIComponent(String(args.databaseId))}/studio/tables/${encodeURIComponent(String(args.tableName))}${qs}`,
+      )
+    },
+  },
+  {
+    name: 'run_database_sql',
+    description: 'Run a SQL query against a managed PostgreSQL database (use readOnly: true for safe inspection).',
+    readOnly: false,
+    profiles: ['agent', 'full'],
+    inputSchema: {
+      databaseId: z.string().min(1),
+      sql: z.string().min(1).max(100_000),
+      readOnly: z.boolean().optional(),
+      maxRows: z.number().int().min(1).max(1000).optional(),
+      timeoutMs: z.number().int().min(500).max(30_000).optional(),
     },
     run: (args, callApi) => {
       const { databaseId, ...body } = args
-      return callApi('POST', `/api/v1/databases/${encodeURIComponent(String(databaseId))}/backups`, body)
+      return callApi('POST', `/api/v1/databases/${encodeURIComponent(String(databaseId))}/studio/query`, body)
+    },
+  },
+  {
+    name: 'get_database_metrics',
+    description: 'Read live PostgreSQL metrics (connections, disk usage, cache hit ratio, transactions, uptime).',
+    readOnly: true,
+    profiles: ['agent', 'full'],
+    inputSchema: { databaseId: z.string().min(1) },
+    run: (args, callApi) =>
+      callApi('GET', `/api/v1/databases/${encodeURIComponent(String(args.databaseId))}/metrics`),
+  },
+  {
+    name: 'get_database_logs',
+    description: 'Read recent PostgreSQL server logs for a managed database.',
+    readOnly: true,
+    profiles: ['agent', 'full'],
+    inputSchema: {
+      databaseId: z.string().min(1),
+      tail: z.number().int().min(1).max(500).optional(),
+    },
+    run: (args, callApi) => {
+      const qs = typeof args.tail === 'number' ? `?tail=${args.tail}` : ''
+      return callApi('GET', `/api/v1/databases/${encodeURIComponent(String(args.databaseId))}/logs${qs}`)
     },
   },
   {
@@ -1208,6 +1425,7 @@ export function createCoreMcpServerFactory(): McpServerFactory {
                 !tool.readOnly &&
                 (tool.name.startsWith('kill_') ||
                   tool.name.startsWith('delete_') ||
+                  tool.name.startsWith('disable_') ||
                   tool.name.startsWith('remove_') ||
                   tool.name.startsWith('rollback_')),
             },

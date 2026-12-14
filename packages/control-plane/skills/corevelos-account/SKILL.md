@@ -19,9 +19,9 @@ Use `corevelos` for response envelopes and general recovery. Tool registration d
 - **Outside every MCP profile:** Switching active workspace, issuing/revoking API keys, checkout/payment mutations, membership/ownership edits, and platform administration have no MCP tools. Never invent tools or try to bypass this via shell.
 
 ## 2. Limits & Structured Capacity Diagnosis
-- **`get_limits` (`GET /api/v1/limits`):** Returns deployment ceilings and defaults (timeout bounds, command/code timeouts, file/body byte caps) plus optional live capacity counters when exposed. Absent pool counters mean capacity is enforced at admission rather than pre-reported — do not treat missing pool fields as an error or assume unlimited quota.
+- **`get_limits` (`GET /api/v1/limits` / `corevelos limits` / `get_limits(client)`):** Returns deployment ceilings and defaults (timeout bounds, command/code timeouts, file/body byte caps) plus caller-scoped lifetime policy bounds: `allowUnlimitedSandboxTimeout` (whether `-1` / `NEVER_TIMEOUT` is permitted) and `hardMaxSandboxLifetimeSeconds` (hard wall-clock VM cap in seconds, or `null` when unlimited). When a hard cap applies, `maxSandboxTimeoutSeconds` is already clamped and exceeding it or requesting `-1` returns `402 payment_required`. Absent pool counters mean capacity is enforced at admission rather than pre-reported — do not treat missing pool fields as an error or assume unlimited quota.
 - **Reading `429` / `402` / `quota_exceeded` refusals:** Parse structured `error.quota` or entitlement details when present:
-  - Dimensions / entitlement keys: `concurrentSandboxes`, `vcpuMilli`, `memoryMib`, `storageMib`, `tierId`, `maxActiveMachines`, `velosMaxActiveMachines`, `maxPausedMachines`, `maxMachineSize`, `maxRootfsSize`, `allowPersistentVolumes`, `allowPaidAi`, `trialAiTokens`.
+  - Dimensions / entitlement keys: `concurrentSandboxes`, `vcpuMilli`, `memoryMib`, `storageMib`, `tierId`, `maxActiveMachines`, `velosMaxActiveMachines`, `maxPausedMachines`, `maxMachineSize`, `maxRootfsSize`, `maxSandboxLifetimeSeconds`, `allowPersistentVolumes`, `allowPaidAi`, `trialAiTokens`.
   - Unit conversions: **1 vCPU = 1000 milli-vCPU**; **1 GiB = 1024 MiB**.
 - **Capacity realities:**
   - Workspace pools span projects and conversations (dedicated agent slots and trial token allowances may be tracked separately by tier).

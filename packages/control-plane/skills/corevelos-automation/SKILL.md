@@ -32,7 +32,7 @@ Follow this order (webhooks first, then schedules):
    - Keep `enabled: false` for setup-only requests or when recurrence is unclear; never invent an aggressive cadence just to force a fast test fire.
 
 ## 2. Supported Webhook Event Types
-`sandbox.created`, `sandbox.paused`, `sandbox.resumed`, `sandbox.killed`, `sandbox.timed_out`, `snapshot.created`, `schedule.fired`, `schedule.failed`.
+`sandbox.created`, `sandbox.paused`, `sandbox.resumed`, `sandbox.killed`, `sandbox.timed_out`, `snapshot.created`, `schedule.fired`, `schedule.failed`, `database.created`, `database.paused`, `database.resumed`, `database.archived`, `database.branched`, `database.backup_completed`, `database.deleted`.
 
 Registration never retroactively delivers past events.
 

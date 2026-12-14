@@ -312,8 +312,8 @@ export class ManagedDatabaseService {
       memoryMib: number
       storageMib: number
       autoPause: boolean
-      idleTimeoutSeconds: number
-      coldArchiveAfterPauseSeconds: number
+      idleTimeoutSeconds?: number
+      coldArchiveAfterPauseSeconds?: number
       publicAccess: boolean
     },
   ): Promise<{
@@ -329,8 +329,10 @@ export class ManagedDatabaseService {
     const policy = (await this.policy.getDatabasePolicy?.(subjectId)) ?? null
 
     let effectiveAutoPause = opts.autoPause
-    let effectiveIdle = opts.idleTimeoutSeconds
-    let effectiveColdArchive = opts.coldArchiveAfterPauseSeconds
+    let effectiveIdle =
+      opts.idleTimeoutSeconds ?? policy?.defaultIdlePauseSeconds ?? this.config.defaultIdlePauseSeconds
+    let effectiveColdArchive =
+      opts.coldArchiveAfterPauseSeconds ?? policy?.defaultColdArchiveSeconds ?? this.config.defaultColdArchiveSeconds
 
     if (policy) {
       if (currentCount >= policy.maxDatabases) {
@@ -499,8 +501,8 @@ export class ManagedDatabaseService {
       memoryMib: body.memoryMib,
       storageMib: body.storageMib,
       autoPause: body.autoPause,
-      idleTimeoutSeconds: body.idleTimeoutSeconds ?? this.config.defaultIdlePauseSeconds,
-      coldArchiveAfterPauseSeconds: body.coldArchiveAfterPauseSeconds ?? this.config.defaultColdArchiveSeconds,
+      idleTimeoutSeconds: body.idleTimeoutSeconds,
+      coldArchiveAfterPauseSeconds: body.coldArchiveAfterPauseSeconds,
       publicAccess: body.publicAccess,
     })
 
@@ -582,7 +584,7 @@ export class ManagedDatabaseService {
         })
       }
 
-      record = (await this.store.update(id, {
+      const liveRecord = await this.store.update(id, {
         state: 'running',
         diskUsedMib: initResult.diskUsedMib,
         scramVerifier: initResult.scramVerifier ?? null,
@@ -593,7 +595,13 @@ export class ManagedDatabaseService {
         pitrLatestAt: initResult.initialBackup?.pitrLatestAt ?? null,
         lastActivityAt: nowIso,
         lastError: null,
-      })) ?? record
+      })
+      if (!liveRecord) {
+        // Row was deleted concurrently while provisioning — kill the VM so it never leaks.
+        await this.sandboxes.killSandbox(actor, sandboxId).catch(() => {})
+        throw notFound(`Managed database '${id}' was deleted while provisioning.`)
+      }
+      record = liveRecord
 
       await this.policy.recorder.databaseCreated?.({
         subjectId,
@@ -623,16 +631,21 @@ export class ManagedDatabaseService {
       return this.toDetail(record, true)
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Database provisioning failed'
-      await this.store.update(id, { state: 'error', lastError: message.slice(0, 1000) }).catch(() => {})
       if (sandboxId) {
         await this.sandboxes.killSandbox(actor, sandboxId).catch(() => {})
       }
+      await this.store
+        .update(id, { state: 'error', sandboxId: null, lastError: message.slice(0, 1000) })
+        .catch(() => {})
       throw error
     }
   }
 
   async update(actor: AuthActor, databaseId: string, body: UpdateDatabaseBody): Promise<ManagedDatabaseDetail> {
     const record = await this.assertOwned(actor, databaseId)
+    if (record.state !== 'running' && record.state !== 'paused' && record.state !== 'archived') {
+      throw conflict(`Cannot update database while in state '${record.state}'.`)
+    }
     const policy = (await this.policy.getDatabasePolicy?.(record.subjectId)) ?? null
 
     if (policy) {
@@ -641,6 +654,14 @@ export class ManagedDatabaseService {
       }
       if (body.idleTimeoutSeconds !== undefined && policy.maxIdlePauseSeconds !== null && body.idleTimeoutSeconds > policy.maxIdlePauseSeconds) {
         throw quotaExceeded(`Idle auto-pause cannot exceed ${policy.maxIdlePauseSeconds}s on this tier.`)
+      }
+      if (
+        body.coldArchiveAfterPauseSeconds === 0 &&
+        !policy.allowDisableAutoPause &&
+        policy.defaultColdArchiveSeconds !== null &&
+        policy.defaultColdArchiveSeconds > 0
+      ) {
+        throw forbidden('Disabling cold archive is not enabled on this tier.')
       }
       if (body.publicAccess === true && !policy.allowPublicEndpoint) {
         throw forbidden('Public database endpoints are not enabled on this tier.')
@@ -660,6 +681,19 @@ export class ManagedDatabaseService {
       throw badRequest('Shrinking database storage in place is not supported. Create a new database or branch.')
     }
 
+    const nextCpuMilli = body.cpuMilli ?? record.cpuMilli
+    const nextMemoryMib = body.memoryMib ?? record.memoryMib
+    const computeChanged = nextCpuMilli !== record.cpuMilli || nextMemoryMib !== record.memoryMib
+    // Apply guest compute re-tuning BEFORE persisting to the control-plane store so
+    // a failed guest resize never leaves metadata diverged from the live MicroVM.
+    if (computeChanged && record.state === 'running' && record.sandboxId) {
+      await this.executor.resize(this.targetFor(actor, record), {
+        stanza: record.backupStanza,
+        cpuMilli: nextCpuMilli,
+        memoryMib: nextMemoryMib,
+      })
+    }
+
     const updated = await this.store.update(databaseId, {
       ...(body.autoPause !== undefined ? { autoPause: body.autoPause } : {}),
       ...(body.idleTimeoutSeconds !== undefined ? { idleTimeoutSeconds: body.idleTimeoutSeconds } : {}),
@@ -674,17 +708,6 @@ export class ManagedDatabaseService {
       ...(body.storageMib !== undefined ? { storageMib: body.storageMib } : {}),
     })
     if (!updated) throw notFound(`Managed database '${databaseId}' not found.`)
-
-    const computeChanged =
-      (body.cpuMilli !== undefined && body.cpuMilli !== record.cpuMilli) ||
-      (body.memoryMib !== undefined && body.memoryMib !== record.memoryMib)
-    if (computeChanged && updated.state === 'running' && updated.sandboxId) {
-      await this.executor.resize(this.targetFor(actor, updated), {
-        stanza: updated.backupStanza,
-        cpuMilli: updated.cpuMilli,
-        memoryMib: updated.memoryMib,
-      })
-    }
 
     return this.toDetail(updated, false)
   }
@@ -791,7 +814,10 @@ export class ManagedDatabaseService {
       return this.toDetail(paused ?? claimed, false)
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Pause failed'
-      await this.store.update(databaseId, { state: 'running', lastError: message.slice(0, 1000) }).catch(() => {})
+      // Only revert via CAS so a concurrent delete() is never clobbered.
+      await this.store
+        .transitionState(databaseId, ['pausing'], 'running', { lastError: message.slice(0, 1000) })
+        .catch(() => {})
       throw error
     }
   }
@@ -815,16 +841,18 @@ export class ManagedDatabaseService {
       throw conflict('Database must have at least one verified S3/R2 backup before cold archiving.')
     }
 
-    const claimed = await this.store.transitionState(databaseId, ['running', 'paused'], 'archiving')
+    const priorState: 'running' | 'paused' = record.state
+    const claimed = await this.store.transitionState(databaseId, [priorState], 'archiving')
     if (!claimed) {
       const current = await this.assertOwned(actor, databaseId)
-      return this.toDetail(current, false)
+      if (current.state === 'archived') return this.toDetail(current, false)
+      throw conflict(`Cannot archive database concurrently transitioning (state='${current.state}').`)
     }
 
     try {
       const nowIso = new Date().toISOString()
       let backupSizeBytes: number | undefined
-      if (record.state === 'running' && claimed.sandboxId) {
+      if (priorState === 'running' && claimed.sandboxId) {
         const quiesce = await this.executor.quiesce(this.targetFor(actor, claimed), {
           stanza: claimed.backupStanza,
           takeBackup: true,
@@ -896,7 +924,9 @@ export class ManagedDatabaseService {
       return this.toDetail(archived ?? claimed, false)
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Cold archive failed'
-      await this.store.update(databaseId, { state: record.state, lastError: message.slice(0, 1000) }).catch(() => {})
+      await this.store
+        .transitionState(databaseId, ['archiving'], priorState, { lastError: message.slice(0, 1000) })
+        .catch(() => {})
       throw error
     }
   }
@@ -908,13 +938,17 @@ export class ManagedDatabaseService {
 
   /**
    * Single-flight wake for both `paused` (warm Cube resume ~300ms) and `archived`
-   * (fresh MicroVM + pgBackRest R2/S3 rehydration). Enforces policy BEFORE wake.
+   * (fresh MicroVM + pgBackRest R2/S3 rehydration). Always enforces tenant
+   * ownership BEFORE joining any in-flight wake, and policy BEFORE waking.
    */
   async ensureRunning(actor: AuthActor, databaseId: string): Promise<ManagedDatabaseRecord> {
+    // SECURITY: Always verify tenant ownership BEFORE joining `wakeInFlight` so an
+    // unauthorized caller can never attach to another tenant's waking database.
+    const record = await this.assertOwned(actor, databaseId)
+
     const existing = this.wakeInFlight.get(databaseId)
     if (existing) return existing
 
-    const record = await this.assertOwned(actor, databaseId)
     if (record.state === 'running' && record.sandboxId) {
       await this.store.touchActivity(databaseId)
       return record
@@ -934,19 +968,28 @@ export class ManagedDatabaseService {
     const t0 = performance.now()
 
     if (record.state === 'paused' && record.sandboxId) {
-      await this.store.transitionState(record.id, ['paused'], 'resuming')
+      const claimed = await this.store.transitionState(record.id, ['paused'], 'resuming')
+      if (!claimed) {
+        const current = await this.store.getById(record.id)
+        if (current && current.state === 'running' && current.sandboxId) return current
+        throw conflict(`Database '${record.name}' cannot be resumed from state '${current?.state ?? 'deleted'}'.`)
+      }
       try {
         const startClass = (await this.policy.startClassFor?.(record.subjectId)) ?? 'paid'
         await this.sandboxes.resume(actor, record.sandboxId, { timeoutSeconds: 86_400 }, startClass)
         const wakeMs = Math.max(1, Math.round(performance.now() - t0))
         const nowIso = new Date().toISOString()
-        const resumed = (await this.store.update(record.id, {
+        const resumed = await this.store.update(record.id, {
           state: 'running',
           pausedAt: null,
           lastWakeLatencyMs: wakeMs,
           lastActivityAt: nowIso,
           lastError: null,
-        })) ?? record
+        })
+        if (!resumed) {
+          await this.sandboxes.killSandbox(actor, record.sandboxId).catch(() => {})
+          throw notFound(`Managed database '${record.id}' was deleted while resuming.`)
+        }
 
         await this.policy.recorder.databaseResumed?.({
           subjectId: record.subjectId,
@@ -965,7 +1008,9 @@ export class ManagedDatabaseService {
         return resumed
       } catch (error) {
         const message = error instanceof Error ? error.message : 'Resume failed'
-        await this.store.update(record.id, { state: 'paused', lastError: message.slice(0, 1000) }).catch(() => {})
+        await this.store
+          .transitionState(record.id, ['resuming'], 'paused', { lastError: message.slice(0, 1000) })
+          .catch(() => {})
         throw error
       }
     }
@@ -975,7 +1020,12 @@ export class ManagedDatabaseService {
       if (!backupCfg) {
         throw badRequest('Cannot rehydrate archived database without S3/R2 backup storage configured.')
       }
-      await this.store.transitionState(record.id, ['archived'], 'restoring')
+      const claimed = await this.store.transitionState(record.id, ['archived'], 'restoring')
+      if (!claimed) {
+        const current = await this.store.getById(record.id)
+        if (current && current.state === 'running' && current.sandboxId) return current
+        throw conflict(`Database '${record.name}' cannot be rehydrated from state '${current?.state ?? 'deleted'}'.`)
+      }
       let sandboxId: string | null = null
       try {
         sandboxId = await this.bootDatabaseVm(actor, {
@@ -997,7 +1047,7 @@ export class ManagedDatabaseService {
         })
         const wakeMs = Math.max(1, Math.round(performance.now() - t0))
         const nowIso = new Date().toISOString()
-        const live = (await this.store.update(record.id, {
+        const live = await this.store.update(record.id, {
           state: 'running',
           sandboxId,
           archivedAt: null,
@@ -1006,7 +1056,13 @@ export class ManagedDatabaseService {
           lastWakeLatencyMs: wakeMs,
           lastActivityAt: nowIso,
           lastError: null,
-        })) ?? updatedWithVm
+        })
+        if (!live) {
+          // Database was deleted concurrently during archive rehydration — reap the fresh VM immediately.
+          await this.sandboxes.killSandbox(actor, sandboxId).catch(() => {})
+          sandboxId = null
+          throw notFound(`Managed database '${record.id}' was deleted while rehydrating.`)
+        }
 
         await this.policy.recorder.databaseResumed?.({
           subjectId: record.subjectId,
@@ -1027,7 +1083,10 @@ export class ManagedDatabaseService {
         const message = error instanceof Error ? error.message : 'Rehydration from backup failed'
         if (sandboxId) await this.sandboxes.killSandbox(actor, sandboxId).catch(() => {})
         await this.store
-          .update(record.id, { state: 'archived', sandboxId: null, lastError: message.slice(0, 1000) })
+          .transitionState(record.id, ['restoring'], 'archived', {
+            sandboxId: null,
+            lastError: message.slice(0, 1000),
+          })
           .catch(() => {})
         throw error
       }
@@ -1039,7 +1098,7 @@ export class ManagedDatabaseService {
   /** Background reaper entrypoints (use recorded owner actor). */
   async pauseIdleById(databaseId: string): Promise<boolean> {
     const record = await this.store.getById(databaseId)
-    if (!record || record.state !== 'running' || record.activeConnections > 0) return false
+    if (!record || record.state !== 'running' || !record.autoPause || record.activeConnections > 0) return false
     await this.pause(this.ownerActorFor(record), databaseId, { reason: 'idle' })
     return true
   }
@@ -1126,6 +1185,7 @@ export class ManagedDatabaseService {
     })
 
     let childSandboxId: string | null = null
+    let tempBranchSnapshotId: string | null = null
     try {
       if (parent.state === 'running') {
         await this.executor.quiesce(this.targetFor(actor, parent), {
@@ -1141,6 +1201,7 @@ export class ManagedDatabaseService {
           mode: 'fs-only',
           ttlSeconds: 3600,
         })
+        tempBranchSnapshotId = snap.snapshotId
         childSandboxId = await this.bootDatabaseVm(actor, {
           templateId: snap.snapshotId,
           databaseId: id,
@@ -1150,6 +1211,11 @@ export class ManagedDatabaseService {
           storageMib: parent.storageMib,
         })
       } catch {
+        // Reclaim the temporary snapshot if booting from it failed before falling back to forkSandbox
+        if (tempBranchSnapshotId) {
+          await this.sandboxes.deleteSnapshot(actor, tempBranchSnapshotId).catch(() => {})
+          tempBranchSnapshotId = null
+        }
         const startClass = (await this.policy.startClassFor?.(parent.subjectId)) ?? 'paid'
         const forked = await this.sandboxes.forkSandbox(
           actor,
@@ -1200,7 +1266,7 @@ export class ManagedDatabaseService {
           completedAt: nowIso,
         })
       }
-      child = (await this.store.update(id, {
+      const liveChild = await this.store.update(id, {
         state: 'running',
         diskUsedMib: reinit.diskUsedMib,
         scramVerifier: reinit.scramVerifier ?? null,
@@ -1211,8 +1277,22 @@ export class ManagedDatabaseService {
         pitrLatestAt: reinit.initialBackup?.pitrLatestAt ?? null,
         lastActivityAt: nowIso,
         lastError: null,
-      })) ?? child
+      })
+      if (!liveChild) {
+        await this.sandboxes.killSandbox(actor, childSandboxId).catch(() => {})
+        childSandboxId = null
+        throw notFound(`Managed database branch '${id}' was deleted while provisioning.`)
+      }
+      child = liveChild
 
+      await this.policy.recorder.databaseCreated?.({
+        subjectId: parent.subjectId,
+        resourceId: child.id,
+        projectId: parent.projectId ?? undefined,
+        allocation: { cpuMilli: child.cpuMilli, memoryMib: child.memoryMib, diskMib: child.storageMib },
+        ...(branchRepoBytes > 0 ? { backupSizeBytes: branchRepoBytes } : {}),
+        at: nowIso,
+      })
       if (branchRepoBytes > 0) {
         await this.reportBackupStorage(child, branchRepoBytes, nowIso)
       }
@@ -1225,11 +1305,22 @@ export class ManagedDatabaseService {
         sandboxId: childSandboxId,
         extra: { parentDatabaseId: parent.id },
       })
+      this.audit?.record(actor, {
+        action: 'database.branch',
+        resourceType: 'database',
+        resourceId: child.id,
+        details: { parentDatabaseId: parent.id, branchName: child.branchName },
+      })
       return this.toDetail(child, true)
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Database branching failed'
-      await this.store.update(id, { state: 'error', lastError: message.slice(0, 1000) }).catch(() => {})
       if (childSandboxId) await this.sandboxes.killSandbox(actor, childSandboxId).catch(() => {})
+      if (tempBranchSnapshotId) {
+        await this.sandboxes.deleteSnapshot(actor, tempBranchSnapshotId).catch(() => {})
+      }
+      await this.store
+        .update(id, { state: 'error', sandboxId: null, lastError: message.slice(0, 1000) })
+        .catch(() => {})
       throw error
     }
   }
@@ -1317,6 +1408,10 @@ export class ManagedDatabaseService {
 
   async restore(actor: AuthActor, sourceId: string, body: RestoreDatabaseBody): Promise<ManagedDatabaseDetail> {
     const source = await this.assertOwned(actor, sourceId)
+    const existingTarget = await this.store.getBySubjectAndName(source.subjectId, body.targetName)
+    if (existingTarget) {
+      throw conflict(`A managed database named '${body.targetName}' already exists in this workspace.`)
+    }
     if (!this.config.backup || !source.pitrEnabled) {
       throw badRequest('Restore / PITR requires S3/Cloudflare R2 backup storage to be configured.')
     }
@@ -1429,19 +1524,57 @@ export class ManagedDatabaseService {
       })
 
       const nowIso = new Date().toISOString()
-      const estimatedRestoreBytes = Math.max(1, restored.diskUsedMib) * 1024 * 1024
-      target = (await this.store.update(id, {
+      const restoreRepoBytes = await this.resolveAuthoritativeBackupBytes(target, {
+        repoSizeBytes: restored.initialBackup?.repoSizeBytes,
+        sizeBytes: restored.initialBackup?.sizeBytes,
+        diskUsedMib: restored.diskUsedMib,
+      })
+      if (restored.initialBackup) {
+        await this.store.createBackup({
+          id: newBackupId(),
+          databaseId: id,
+          subjectId: source.subjectId,
+          type: 'full',
+          status: 'completed',
+          label: opts.branchName ? 'branch-initial' : 'restore-initial',
+          stanzaLabel: restored.initialBackup.stanzaLabel ?? null,
+          lsnStart: restored.initialBackup.lsnStart ?? null,
+          lsnStop: restored.initialBackup.lsnStop ?? null,
+          sizeBytes: restored.initialBackup.sizeBytes,
+          repoSizeBytes: restoreRepoBytes,
+          completedAt: nowIso,
+        })
+      }
+      const liveTarget = await this.store.update(id, {
         state: 'running',
         diskUsedMib: restored.diskUsedMib,
         scramVerifier: restored.scramVerifier ?? null,
+        pitrEnabled: restored.pitrEnabled ?? true,
         lastBackupAt: nowIso,
-        lastBackupLsn: restored.lsn ?? null,
-        pitrEarliestAt: nowIso,
-        pitrLatestAt: nowIso,
+        lastBackupLsn: restored.initialBackup?.lsnStop ?? restored.lsn ?? null,
+        pitrEarliestAt: restored.initialBackup?.pitrEarliestAt ?? nowIso,
+        pitrLatestAt: restored.initialBackup?.pitrLatestAt ?? nowIso,
         lastActivityAt: nowIso,
         lastError: null,
-      })) ?? target
-      await this.reportBackupStorage(target, estimatedRestoreBytes, nowIso)
+      })
+      if (!liveTarget) {
+        await this.sandboxes.killSandbox(actor, sandboxId).catch(() => {})
+        sandboxId = null
+        throw notFound(`Restored database '${id}' was deleted while restoring.`)
+      }
+      target = liveTarget
+
+      await this.policy.recorder.databaseCreated?.({
+        subjectId: source.subjectId,
+        resourceId: target.id,
+        projectId: source.projectId ?? undefined,
+        allocation: { cpuMilli: target.cpuMilli, memoryMib: target.memoryMib, diskMib: target.storageMib },
+        ...(restoreRepoBytes > 0 ? { backupSizeBytes: restoreRepoBytes } : {}),
+        at: nowIso,
+      })
+      if (restoreRepoBytes > 0) {
+        await this.reportBackupStorage(target, restoreRepoBytes, nowIso)
+      }
 
       await this.events.publish({
         type: opts.branchName ? 'database.branched' : 'database.created',
@@ -1451,11 +1584,19 @@ export class ManagedDatabaseService {
         sandboxId,
         extra: { sourceDatabaseId: source.id },
       })
+      this.audit?.record(actor, {
+        action: opts.branchName ? 'database.branch' : 'database.restore',
+        resourceType: 'database',
+        resourceId: target.id,
+        details: { sourceDatabaseId: source.id, ...(opts.pointInTime ? { pointInTime: opts.pointInTime } : {}) },
+      })
       return this.toDetail(target, true)
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Restore failed'
-      await this.store.update(id, { state: 'error', lastError: message.slice(0, 1000) }).catch(() => {})
       if (sandboxId) await this.sandboxes.killSandbox(actor, sandboxId).catch(() => {})
+      await this.store
+        .update(id, { state: 'error', sandboxId: null, lastError: message.slice(0, 1000) })
+        .catch(() => {})
       throw error
     }
   }
@@ -1722,7 +1863,14 @@ export class ManagedDatabaseService {
     if (!record) {
       throw notFound(`Database endpoint '${options.slug}' does not exist.`)
     }
-    if (record.state === 'deleting' || record.state === 'deleted' || record.state === 'error') {
+    if (
+      record.state === 'deleting' ||
+      record.state === 'deleted' ||
+      record.state === 'error' ||
+      record.state === 'provisioning' ||
+      record.state === 'pausing' ||
+      record.state === 'archiving'
+    ) {
       throw conflict(`Database '${record.name}' is currently unavailable (state=${record.state}).`)
     }
     if (!record.publicAccess) {
@@ -1735,7 +1883,7 @@ export class ManagedDatabaseService {
       throw badRequest(`Connection pooling is disabled for database '${record.name}'.`)
     }
     // Reject obvious scanner probes targeting postgres superuser before waking a sleeping VM
-    if (options.startupUser === 'postgres') {
+    if (options.startupUser && options.startupUser.trim().toLowerCase() === 'postgres') {
       throw forbidden('Direct superuser connections are not permitted.')
     }
 

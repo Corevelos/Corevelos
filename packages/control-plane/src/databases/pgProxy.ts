@@ -23,10 +23,36 @@ import { AppError } from '../errors.js'
 import type { BackendTcpEndpoint, ManagedDatabaseService } from './service.js'
 
 const PG_SSL_REQUEST_CODE = 80877103
+const PG_GSSENC_REQUEST_CODE = 80877104
 const PG_CANCEL_REQUEST_CODE = 80877102
 const PG_PROTOCOL_V3 = 196608
 const MAX_STARTUP_PACKET_BYTES = 16 * 1024
+const MAX_PRECONNECT_BUFFER_BYTES = 64 * 1024
 const HANDSHAKE_TIMEOUT_MS = 10_000
+const REJECT_DESTROY_GRACE_MS = 1_000
+
+function closeAfterFlush(stream: Duplex, rawSocket: net.Socket, payload?: Buffer): void {
+  const forceClose = () => {
+    if (!stream.destroyed) stream.destroy()
+    if (!rawSocket.destroyed) rawSocket.destroy()
+  }
+  const timer = setTimeout(forceClose, REJECT_DESTROY_GRACE_MS)
+  timer.unref?.()
+  rawSocket.once('close', () => clearTimeout(timer))
+  try {
+    if (!stream.destroyed && stream.writable) {
+      if (payload && payload.length > 0) {
+        stream.end(payload)
+      } else {
+        stream.end()
+      }
+    } else {
+      forceClose()
+    }
+  } catch {
+    forceClose()
+  }
+}
 
 export interface ManagedPgProxyTlsOptions {
   cert: string | Buffer
@@ -117,13 +143,17 @@ export function parsePgEndpointLabel(
 function parseEndpointFromStartup(
   params: Record<string, string>,
 ): { slug: string; pooled: boolean; rewrittenUser?: string; rewrittenOptions?: string | null } | null {
-  // 1. Neon-style `options=endpoint=<slug>` or `options=--endpoint=<slug>`
+  // 1. Standard libpq/Neon-style `options=endpoint=<slug>`, `options=--endpoint=<slug>`,
+  //    `options=-c endpoint=<slug>`, or `options=-cendpoint=<slug>`.
   const options = params.options ?? ''
-  const optRegex = /(?:^|\s)(?:endpoint=|--endpoint=)([a-z0-9-]+)(?=\s|$)/i
+  const optRegex = /(?:^|\s)(?:(?:-c\s+|-c|--)?[Ee][Nn][Dd][Pp][Oo][Ii][Nn][Tt]=)([a-zA-Z0-9-]+)(?=\s|$)/
   const optMatch = optRegex.exec(options)
   if (optMatch?.[1]) {
     const raw = optMatch[1].toLowerCase()
-    const cleanedOptions = options.replace(optRegex, ' ').trim()
+    const cleanedOptions = options
+      .replace(new RegExp(optRegex.source, 'g'), ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
     const rewrittenOptions = cleanedOptions.length > 0 ? cleanedOptions : null
     if (raw.endsWith('-pooler')) {
       return { slug: raw.slice(0, -7), pooled: true, rewrittenOptions }
@@ -166,7 +196,7 @@ function readAtLeast(
 
     const onData = (chunk: Buffer) => {
       buf = buf.length === 0 ? chunk : Buffer.concat([buf, chunk])
-      if (buf.length > MAX_STARTUP_PACKET_BYTES) {
+      if (buf.length > MAX_PRECONNECT_BUFFER_BYTES) {
         cleanup()
         reject(new Error('PostgreSQL startup packet exceeded maximum size.'))
         return
@@ -242,6 +272,9 @@ function sqlStateForError(error: unknown): { code: string; message: string } {
     if (error.code === 'quota_exceeded' || error.code === 'rate_limited') {
       return { code: '53300', message: error.message }
     }
+    if (error.code === 'conflict') {
+      return { code: '57P03', message: error.message }
+    }
     return { code: '08006', message: error.message }
   }
   const msg = error instanceof Error ? error.message : 'Database connection failed.'
@@ -286,6 +319,7 @@ export class ManagedPgProxy {
   private readonly host: string
   private readonly port: number
   private tlsCreds?: ManagedPgProxyTlsOptions
+  private tlsContext?: tls.SecureContext
   private readonly tlsCertPath?: string
   private readonly tlsKeyPath?: string
   private readonly requireTls: boolean
@@ -312,11 +346,16 @@ export class ManagedPgProxy {
 
     if (options.tls) {
       this.tlsCreds = options.tls
+      this.tlsContext = tls.createSecureContext({
+        cert: options.tls.cert,
+        key: options.tls.key,
+        minVersion: 'TLSv1.2',
+      })
     } else if (options.tlsCertPath && options.tlsKeyPath) {
-      this.tlsCreds = {
-        cert: readFileSync(options.tlsCertPath),
-        key: readFileSync(options.tlsKeyPath),
-      }
+      const cert = readFileSync(options.tlsCertPath)
+      const key = readFileSync(options.tlsKeyPath)
+      this.tlsCreds = { cert, key }
+      this.tlsContext = tls.createSecureContext({ cert, key, minVersion: 'TLSv1.2' })
     }
 
     this.server = net.createServer({ allowHalfOpen: false }, (socket) => {
@@ -330,13 +369,19 @@ export class ManagedPgProxy {
     if (!this.tlsCertPath || !this.tlsKeyPath) return false
     const cert = readFileSync(this.tlsCertPath)
     const key = readFileSync(this.tlsKeyPath)
+    const nextContext = tls.createSecureContext({ cert, key, minVersion: 'TLSv1.2' })
     this.tlsCreds = { cert, key }
+    this.tlsContext = nextContext
     this.log.info('reloaded managed PostgreSQL proxy TLS certificate from disk')
     return true
   }
 
   get address(): { host: string; port: number } {
     return { host: this.host, port: this.boundPort || this.port }
+  }
+
+  get activeConnectionCount(): number {
+    return this.activeSockets.size
   }
 
   async listen(): Promise<{ host: string; port: number }> {
@@ -370,17 +415,19 @@ export class ManagedPgProxy {
   }
 
   private async upgradeToTls(rawSocket: net.Socket): Promise<{ stream: tls.TLSSocket; servername?: string }> {
-    if (!this.tlsCreds) {
+    const creds = this.tlsCreds
+    const secureContext = this.tlsContext
+    if (!creds || !secureContext) {
       throw new AppError(503, 'upstream_unavailable', 'TLS is not configured on this PostgreSQL proxy.')
     }
     let capturedSni: string | undefined
     const tlsSocket = new tls.TLSSocket(rawSocket, {
       isServer: true,
-      cert: this.tlsCreds.cert,
-      key: this.tlsCreds.key,
+      secureContext,
+      minVersion: 'TLSv1.2',
       SNICallback: (servername, cb) => {
         capturedSni = servername
-        cb(null, tls.createSecureContext({ cert: this.tlsCreds!.cert, key: this.tlsCreds!.key }))
+        cb(null, this.tlsContext ?? secureContext)
       },
     })
     await new Promise<void>((resolve, reject) => {
@@ -430,56 +477,103 @@ export class ManagedPgProxy {
     }
 
     try {
-      const first = await readAtLeast(rawSocket, 1, Buffer.alloc(0), HANDSHAKE_TIMEOUT_MS)
-      let carry: Buffer = first
+      let carry: Buffer = Buffer.alloc(0)
+      let tlsNegotiated = false
 
-      if (first[0] === 0x16) {
-        // PostgreSQL 17 direct TLS (`sslnegotiation=direct`)
-        rawSocket.unshift(first)
-        const upgraded = await this.upgradeToTls(rawSocket)
-        clientStream = upgraded.stream
-        sniHost = upgraded.servername
-        carry = Buffer.alloc(0)
-      } else {
+      // Pre-startup wire negotiation loop (handles PostgreSQL 12-17 GSSENCRequest
+      // `80877104` -> 'N', SSLRequest `80877103` -> 'S'/'N', CancelRequest `80877102`,
+      // and PostgreSQL 17 direct TLS ClientHello leading byte `0x16`).
+      let sawGssEnc = false
+      for (let step = 0; step < 3; step++) {
+        const first = await readAtLeast(rawSocket, 1, carry, HANDSHAKE_TIMEOUT_MS)
+        if (first[0] === 0x16) {
+          // PostgreSQL 17 direct TLS (`sslnegotiation=direct`)
+          if (!this.tlsCreds || !this.tlsContext) {
+            rawSocket.destroy()
+            return
+          }
+          rawSocket.unshift(first)
+          const upgraded = await this.upgradeToTls(rawSocket)
+          clientStream = upgraded.stream
+          clientStream.on('error', () => {})
+          sniHost = upgraded.servername
+          carry = Buffer.alloc(0)
+          tlsNegotiated = true
+          break
+        }
+
         const prefix = await readAtLeast(rawSocket, 8, first, HANDSHAKE_TIMEOUT_MS)
         const len = prefix.readInt32BE(0)
         const code = prefix.readInt32BE(4)
+
         if (len === 16 && code === PG_CANCEL_REQUEST_CODE) {
-          rawSocket.end()
+          closeAfterFlush(rawSocket, rawSocket)
           return
         }
+        if (len === 8 && code === PG_GSSENC_REQUEST_CODE && !sawGssEnc) {
+          // Decline GSSAPI encryption once per connection per PostgreSQL v3 spec, then
+          // continue waiting for SSLRequest, direct TLS, or StartupMessage.
+          sawGssEnc = true
+          rawSocket.write('N')
+          carry = prefix.subarray(8)
+          continue
+        }
         if (len === 8 && code === PG_SSL_REQUEST_CODE) {
-          if (this.tlsCreds) {
+          if (this.tlsCreds && this.tlsContext) {
             rawSocket.write('S')
             if (prefix.length > 8) rawSocket.unshift(prefix.subarray(8))
             const upgraded = await this.upgradeToTls(rawSocket)
             clientStream = upgraded.stream
+            clientStream.on('error', () => {})
             sniHost = upgraded.servername
             carry = Buffer.alloc(0)
+            tlsNegotiated = true
           } else if (this.requireTls) {
-            rawSocket.write('N')
-            rawSocket.end()
+            closeAfterFlush(rawSocket, rawSocket, Buffer.from('N'))
             return
           } else {
             rawSocket.write('N')
             carry = prefix.subarray(8)
           }
-        } else {
-          if (this.requireTls) {
-            rawSocket.end(buildPgErrorResponse('28000', 'TLS connection is required (set sslmode=require).'))
-            return
-          }
-          carry = prefix
+          break
         }
+
+        carry = prefix
+        break
+      }
+
+      if (this.requireTls && !tlsNegotiated) {
+        closeAfterFlush(
+          rawSocket,
+          rawSocket,
+          buildPgErrorResponse('28000', 'TLS connection is required (set sslmode=require).'),
+        )
+        return
       }
 
       const startup = await readStartupPacket(clientStream, carry)
       const sniTarget = parsePgEndpointLabel(sniHost, this.domain)
-      const paramTarget = sniTarget ? null : parseEndpointFromStartup(startup.params)
+      // Always inspect startup endpoint hints so `options=endpoint=<slug>` and
+      // `user=<role>.<slug>` are stripped even when TLS SNI is present (otherwise
+      // PostgreSQL 17 rejects `endpoint` as an unrecognized configuration parameter).
+      const paramTarget = parseEndpointFromStartup(startup.params)
+      if (sniTarget && paramTarget && sniTarget.slug !== paramTarget.slug) {
+        closeAfterFlush(
+          clientStream,
+          rawSocket,
+          buildPgErrorResponse(
+            '3D000',
+            `Conflicting database endpoint between TLS SNI ('${sniTarget.slug}') and startup parameters ('${paramTarget.slug}').`,
+          ),
+        )
+        return
+      }
       const target = sniTarget ?? paramTarget
 
       if (!target) {
-        clientStream.end(
+        closeAfterFlush(
+          clientStream,
+          rawSocket,
           buildPgErrorResponse(
             '3D000',
             `Could not identify target database. Connect using TLS SNI (<slug>.${this.domain}) or options=endpoint=<slug>.`,
@@ -514,8 +608,29 @@ export class ManagedPgProxy {
         startupDatabase: startup.params.database,
       })
 
+      // Client may have disconnected while waiting for VM wake/rehydration; do not leak
+      // active_connections (+1) or dial an orphaned backend socket.
+      if (rawSocket.destroyed || clientStream.destroyed) {
+        return
+      }
+
+      const cleanupBoth = () => {
+        releaseConnection()
+        if (!clientStream.destroyed) clientStream.destroy()
+        if (!rawSocket.destroyed) rawSocket.destroy()
+        if (backendSocket && !backendSocket.destroyed) backendSocket.destroy()
+      }
+
       trackedDatabaseId = resolved.databaseId
       await this.service.recordProxyConnectionDelta(trackedDatabaseId, 1)
+      clientStream.once('close', cleanupBoth)
+      clientStream.once('error', cleanupBoth)
+      rawSocket.once('close', cleanupBoth)
+
+      if (rawSocket.destroyed || clientStream.destroyed) {
+        cleanupBoth()
+        return
+      }
 
       const dialEndpoint: BackendTcpEndpoint =
         this.localNodeIp &&
@@ -528,14 +643,11 @@ export class ManagedPgProxy {
       backendSocket = await connectBackendWithRetry(dialEndpoint, this.backendConnectRetryMs)
       backendSocket.on('error', () => {})
 
-      const cleanupBoth = () => {
-        releaseConnection()
-        if (!clientStream.destroyed) clientStream.destroy()
-        if (backendSocket && !backendSocket.destroyed) backendSocket.destroy()
+      if (rawSocket.destroyed || clientStream.destroyed) {
+        cleanupBoth()
+        return
       }
 
-      clientStream.once('close', cleanupBoth)
-      clientStream.once('error', cleanupBoth)
       backendSocket.once('close', cleanupBoth)
       backendSocket.once('error', cleanupBoth)
 
@@ -552,13 +664,7 @@ export class ManagedPgProxy {
       releaseConnection()
       const { code, message } = sqlStateForError(error)
       this.log.debug({ sniHost, err: message }, 'managed PG proxy rejected or closed connection')
-      if (!clientStream.destroyed && clientStream.writable) {
-        try {
-          clientStream.end(buildPgErrorResponse(code, message))
-        } catch {
-          clientStream.destroy()
-        }
-      }
+      closeAfterFlush(clientStream, rawSocket, buildPgErrorResponse(code, message))
       if (backendSocket && !backendSocket.destroyed) {
         backendSocket.destroy()
       }
