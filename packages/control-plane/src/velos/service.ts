@@ -902,11 +902,35 @@ export class VelosService {
 
   private async pollHealth(target: OpencodeTarget, check?: () => Promise<void>): Promise<void> {
     const deadline = this.now() + this.healthPollTimeoutMs
+    let lastReason: string | undefined
+    let consecutivePortNotExposed = 0
     while (this.now() < deadline) {
-      if (await this.opencode.health(target)) return
+      const probe = typeof this.opencode.healthProbe === 'function'
+        ? await this.opencode.healthProbe(target)
+        : { healthy: await this.opencode.health(target) }
+      if (probe.healthy) return
+      lastReason = probe.reason ?? lastReason
+      if (probe.portNotExposed) {
+        consecutivePortNotExposed += 1
+        if (consecutivePortNotExposed >= 3) {
+          this.log.error(
+            { sandboxId: target.sandboxId, port: this.opencodePort, reason: lastReason },
+            'velos: agent template does not expose the OpenCode port for cross-node routing',
+          )
+          throw new VelosUpstreamError(
+            `the agent runtime template does not expose port ${this.opencodePort} for cross-node routing; rebuild VELOS_TEMPLATE_ID with ports [49983, ${this.opencodePort}]`,
+          )
+        }
+      } else {
+        consecutivePortNotExposed = 0
+      }
       await check?.()
       await new Promise((resolve) => setTimeout(resolve, 500))
     }
+    this.log.warn(
+      { sandboxId: target.sandboxId, port: this.opencodePort, lastReason },
+      'velos: agent health readiness timed out',
+    )
     throw new VelosUpstreamError('the agent did not become ready in time')
   }
 

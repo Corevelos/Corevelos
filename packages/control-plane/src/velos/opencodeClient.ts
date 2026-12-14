@@ -129,14 +129,11 @@ export class OpencodeClient {
     }
     if (!res.ok) {
       let text = ''
-      if (maxResponseBytes === undefined) {
-        try {
-          text = (await readBounded(64 * 1024)).toString('utf8')
-        } catch {
-          text = ''
-        }
-      } else {
-        await res.body?.cancel().catch(() => {})
+      const errLimit = maxResponseBytes === undefined ? 64 * 1024 : Math.min(maxResponseBytes, 4 * 1024)
+      try {
+        text = (await readBounded(errLimit)).toString('utf8')
+      } catch {
+        text = ''
       }
       throw new OpencodeHttpError(res.status, `opencode ${method} ${path} → ${res.status}`, text)
     }
@@ -151,15 +148,45 @@ export class OpencodeClient {
     return (contentType.includes('application/json') ? JSON.parse(text) : text) as T
   }
 
+  /** Detailed health check distinguishing transient boot retries from permanent
+   * CubeProxy missing host-port mappings (`port is not open`) on multi-node clusters. */
+  async healthProbe(target: OpencodeTarget): Promise<{
+    healthy: boolean
+    reason?: string
+    portNotExposed?: boolean
+  }> {
+    try {
+      const result = await this.request<{ healthy?: boolean }>(
+        target,
+        'GET',
+        '/global/health',
+        undefined,
+        Math.min(this.requestTimeoutMs, 5_000),
+        4096,
+      )
+      return result?.healthy === true
+        ? { healthy: true }
+        : { healthy: false, reason: 'unhealthy_payload' }
+    } catch (error) {
+      if (error instanceof OpencodeHttpError) {
+        const portNotExposed =
+          error.status === 502 &&
+          error.body.includes('port is not open')
+        return {
+          healthy: false,
+          reason: `HTTP ${error.status}${portNotExposed ? ' (port_not_open)' : ''}`,
+          ...(portNotExposed ? { portNotExposed: true } : {}),
+        }
+      }
+      const code = (error as { cause?: { code?: string }; name?: string } | null)?.cause?.code
+        ?? (error instanceof Error ? error.name : 'error')
+      return { healthy: false, reason: code }
+    }
+  }
+
   /** Require the documented health payload, not merely a reachable HTTP port. */
   async health(target: OpencodeTarget): Promise<boolean> {
-    try {
-      const result = await this.request<{ healthy?: boolean }>(target, 'GET', '/global/health', undefined,
-        Math.min(this.requestTimeoutMs, 5_000), 4096)
-      return result?.healthy === true
-    } catch {
-      return false
-    }
+    return (await this.healthProbe(target)).healthy
   }
 
   /** Health/session creation leave the provider catalog and tool schemas lazy in
