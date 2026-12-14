@@ -118,7 +118,7 @@ export class OpencodeClient {
           length += chunk.value.byteLength
           if (length > limit) {
             await reader.cancel().catch(() => {})
-            throw new Error('opencode response exceeded its size limit')
+            throw new Error('opencode response exceeded its limit')
           }
           chunks.push(chunk.value)
         }

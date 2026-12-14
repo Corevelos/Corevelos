@@ -1787,8 +1787,12 @@ export class CubeSandboxService {
    * Verifies ownership and enforces the owning project's monthly spend cap
    * before allowing billable guest execution, mutations, or deadline extensions.
    */
-  private async assertOwnedSandboxBudget(user: AuthenticatedUser, sandboxId: string): Promise<SandboxRecord> {
-    const record = await this.assertOwnedSandbox(user, sandboxId)
+  private async assertOwnedSandboxBudget(
+    user: AuthenticatedUser,
+    sandboxId: string,
+    opts?: { allowExternalVelosRead?: boolean },
+  ): Promise<SandboxRecord> {
+    const record = await this.assertOwnedSandbox(user, sandboxId, opts)
     await this.assertProjectBudget(record.organizationId ?? record.ownerSub, record.projectId)
     return record
   }
@@ -4456,8 +4460,12 @@ export class CubeSandboxService {
    * that asks the guest for its state, and this question is answerable from the
    * registry alone.
    */
-  async assertOwnership(user: AuthenticatedUser, sandboxId: string): Promise<void> {
-    await this.assertOwnedSandbox(user, sandboxId)
+  async assertOwnership(
+    user: AuthenticatedUser,
+    sandboxId: string,
+    opts?: { allowExternalVelosRead?: boolean },
+  ): Promise<void> {
+    await this.assertOwnedSandbox(user, sandboxId, opts)
   }
 
   /**
@@ -5688,7 +5696,7 @@ export class CubeSandboxService {
 
   async createTemplateFromSandbox(user: AuthenticatedUser, body: CreateTemplateFromSandboxBody): Promise<TemplateBuildJob> {
     return this.withResourceLocks([`sandbox-op:${body.sandboxId}`], async () => {
-      const source = await this.assertOwnedSandboxBudget(user, body.sandboxId)
+      const source = await this.assertOwnedSandboxBudget(user, body.sandboxId, { allowExternalVelosRead: true })
       const subject = source.organizationId ?? source.ownerSub
       await (this.billing.assertCanCreateTemplateCapture ?? this.billing.assertCanCreateSnapshot ?? this.billing.assertCanAccrue).call(this.billing, subject)
       if (!this.captureTemplate) throw new AppError(503, 'template_capture_unavailable', 'Sandbox template capture is disabled on this deployment. Enable CUBE_TEMPLATE_CAPTURE_MODE=api (recommended), master, or cli. Published templates remain available.')

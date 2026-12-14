@@ -67,7 +67,7 @@ const templateRoutes: FastifyPluginAsyncZod = async (fastify) => {
   }, async (request, reply) => {
     const user = requireUser(request)
     // Authorize even replays: switching workspace must not replay another scope's job.
-    await fastify.sandboxes.assertOwnership(user, request.body.sandboxId)
+    await fastify.sandboxes.assertOwnership(user, request.body.sandboxId, { allowExternalVelosRead: true })
     const result = await runIdempotent(fastify.idempotency, idempotencyScope(user, user.keyProjectId ?? null), request, 202, () => fastify.sandboxes.createTemplateFromSandbox(user, request.body), async body => fastify.sandboxes.getTemplateBuildStatus(user, body.templateId, body.buildId), user.sub)
     return reply.code(result.status as 202).send(result.body)
   })
