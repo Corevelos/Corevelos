@@ -473,6 +473,7 @@ export async function createOssApp(opts: CreateOssAppOptions = {}) {
         saturateStatus: 429,
         memoryOvercommitFactor: config.SANDBOX_START_MEMORY_OVERCOMMIT,
         maxFreeDiskUsedRatio: config.SANDBOX_START_FREE_DISK_MAX_USED,
+        sampleCacheMs: config.NODE_ENV === 'test' ? 0 : 2_500,
       })
     : undefined
 

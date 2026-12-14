@@ -11,6 +11,7 @@ import type { RestartPolicy, RestartBackoff, LivenessProbe, RestartStatus, Stora
  */
 
 import type { SandboxNetworkPolicy } from '@corevelos/contract'
+import type { CubeTemplateDetail } from './cubeApiClient.js'
 
 /** Lifecycle states CubeAPI reports. `pausing` is transient. */
 export type DriverSandboxState = 'running' | 'paused' | 'pausing' | 'unknown'
@@ -58,6 +59,8 @@ export interface DriverCreateOptions {
   exposure?: 'public' | 'restricted'
   /** Installed by native CubeAPI before guest execution. */
   network?: SandboxNetworkPolicy
+  /** Pre-fetched template detail from the control-plane 30s cache to avoid a duplicate GET /templates/{id}. */
+  cachedTemplateDetail?: CubeTemplateDetail
 }
 
 export interface DriverSandboxInfo {

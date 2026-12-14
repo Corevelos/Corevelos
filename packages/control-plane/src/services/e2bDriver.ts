@@ -458,7 +458,7 @@ export class E2bSandboxDriver implements SandboxDriver {
       )
     }
     if (options.network !== undefined) {
-      const template = await this.cubeApi.getTemplate(options.template)
+      const template = options.cachedTemplateDetail ?? await this.cubeApi.getTemplate(options.template)
       assertSafeTemplateNetworkMerge(template.createRequest, options.network)
     }
     const { allowInternetAccess, ...network } = toUpstreamNetworkRequest(options.network ?? {})
@@ -499,9 +499,22 @@ export class E2bSandboxDriver implements SandboxDriver {
       registerSandboxTrafficToken(sandboxId, created.trafficAccessToken)
     }
     try {
-      const sandbox = await measureProvisioning('vm_connect', () =>
-        Sandbox.connect(sandboxId, { requestTimeoutMs: this.requestTimeoutMs }),
-      )
+      // POST /v2/sandboxes already returns the exact fields `Sandbox.connect` fetches
+      // (`sandboxID`, `domain`, `envdVersion`, `envdAccessToken`, `trafficAccessToken`).
+      // Hydrate the SDK handle locally to save an entire upstream HTTP round-trip,
+      // falling back to `Sandbox.connect` only when `envdVersion` is absent.
+      const sandbox = created.envdVersion
+        ? new Sandbox({
+            sandboxId,
+            envdVersion: created.envdVersion,
+            requestTimeoutMs: this.requestTimeoutMs,
+            ...(created.domain === undefined ? {} : { sandboxDomain: created.domain }),
+            ...(created.envdAccessToken === undefined ? {} : { envdAccessToken: created.envdAccessToken }),
+            ...(created.trafficAccessToken === undefined ? {} : { trafficAccessToken: created.trafficAccessToken }),
+          })
+        : await measureProvisioning('vm_connect', () =>
+            Sandbox.connect(sandboxId, { requestTimeoutMs: this.requestTimeoutMs }),
+          )
       this.handles.set(sandboxId, sandbox)
       const info = await measureProvisioning('vm_describe', () => this.getInfo(sandboxId))
       if (options.exposure !== undefined) info.exposure = options.exposure

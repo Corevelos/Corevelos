@@ -233,6 +233,11 @@ export class ProjectService implements ProjectResolver {
     return await this.store.getMember(project.id, actor.sub) !== null
   }
 
+  /** Per-request memoized project lookup: eliminates duplicate DB reads across resolveForCreate, canAccessResource, and projectLimits within one HTTP request. */
+  private getProjectById(projectId: string): Promise<ProjectRecord | null> {
+    return requestMemo(`project-by-id:${projectId}`, () => this.store.getById(projectId))
+  }
+
   /** Workspace standing precedes creator, project-member and key grants. */
   async canAccessResource(actor: ProjectActor, resource: ResourceAttribution): Promise<boolean> {
     const organizationId = resource.organizationId ?? null
@@ -243,7 +248,7 @@ export class ProjectService implements ProjectResolver {
       return organizationId === null || await this.isActiveOrganizationMember(actor.sub, organizationId)
     }
     if (resource.projectId != null) {
-      const project = await this.store.getById(resource.projectId)
+      const project = await this.getProjectById(resource.projectId)
       if (project !== null) return this.canAccessProject(actor, project)
       // Missing attribution must never turn a project key into a broader grant.
       if (actor.keyProjectId !== undefined) return false
@@ -409,13 +414,19 @@ export class ProjectService implements ProjectResolver {
           'this API key is bound to a different project and cannot create resources in the requested one',
         )
       }
-      const bound = await this.store.getById(actor.keyProjectId)
+      const bound = await this.getProjectById(actor.keyProjectId)
       if (bound === null || !await this.canAccessProject(actor, bound)) throw notFound('project not found')
       if (bound.archivedAt !== null) throw badRequest('cannot create resources in an archived project')
       return bound.id
     }
-    if (requestedProjectId === undefined) return (await this.getOrCreateDefault(ws.kind, ws.id)).id
-    const project = await this.store.getById(requestedProjectId)
+    if (requestedProjectId === undefined) {
+      const def = await this.getOrCreateDefault(ws.kind, ws.id)
+      // Seed the per-request project-by-id memo so downstream `projectLimits(def.id)`
+      // inside the same HTTP request reuses the row without a second DB read.
+      void requestMemo(`project-by-id:${def.id}`, () => Promise.resolve(def))
+      return def.id
+    }
+    const project = await this.getProjectById(requestedProjectId)
     if (
       project === null ||
       project.workspaceKind !== ws.kind ||
@@ -438,7 +449,7 @@ export class ProjectService implements ProjectResolver {
   async projectLimits(
     projectId: string,
   ): Promise<{ maxConcurrentSandboxes: number | null; monthlySpendCapMicros: number | null } | null> {
-    const project = await this.store.getById(projectId)
+    const project = await this.getProjectById(projectId)
     if (project === null) return null
     return {
       maxConcurrentSandboxes: project.maxConcurrentSandboxes,

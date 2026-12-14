@@ -1,0 +1,275 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+
+import { SandboxPlacementRefused, clusterAtCapacity } from '@corevelos/control-plane/errors.js'
+import { enterRequestContext } from '@corevelos/control-plane/requestContext.js'
+import { ProjectService } from '@corevelos/control-plane/projects/service.js'
+import type { ProjectRecord, ProjectStore } from '@corevelos/control-plane/projects/store.js'
+import { SandboxStartAdmission } from '@corevelos/control-plane/services/sandboxStartAdmission.js'
+import { parseOssConfig } from '../src/config.js'
+import { createOssApp } from '../src/app.js'
+import { runOssBootstrap } from '../src/bootstrap.js'
+import { createOssSchemaDb } from '../src/migrate.js'
+import { InMemorySandboxDriver, startInMemoryCubeDouble } from './helpers/inMemoryRuntime.js'
+
+const MiB = 1024 ** 2
+const TEST_DB_URL = process.env.DATABASE_URL ?? 'postgres://corevelos:devpassword@127.0.0.1:5432/corevelos_dev'
+
+function hostSample(availableMib = 4096) {
+  return {
+    memoryBytes: 8192 * MiB,
+    memoryUsedBytes: (8192 - availableMib) * MiB,
+    storageFreeBytes: 4096 * MiB,
+    nodesMeasured: 1,
+    measuredAt: Date.now(),
+    cpuUsedPercent: 15,
+  }
+}
+
+function runInRequest<T>(work: () => Promise<T>): Promise<T> {
+  return new Promise((resolve, reject) => {
+    enterRequestContext(() => {
+      work().then(resolve, reject)
+    })
+  })
+}
+
+test('SandboxStartAdmission sampleCacheMs reuses healthy host telemetry, tracks active memory, and invalidates on pressure or placement refusal', async () => {
+  let sampleCalls = 0
+  let availableMib = 4096
+  const admission = new SandboxStartAdmission(
+    async () => {
+      sampleCalls++
+      return hostSample(availableMib)
+    },
+    1_000,
+    5,
+    { maxConcurrentStarts: 2, sampleCacheMs: 2_500 },
+  )
+
+  // Three consecutive starts within the cache window reuse the initial healthy sample.
+  assert.equal(await admission.start('paid', async () => 'boot-1', { memoryMib: 512 }), 'boot-1')
+  assert.equal(await admission.start('paid', async () => 'boot-2', { memoryMib: 512 }), 'boot-2')
+  assert.equal(await admission.start('paid', async () => 'boot-3', { memoryMib: 512 }), 'boot-3')
+  assert.equal(sampleCalls, 1, 'healthy starts within sampleCacheMs should reuse cached host telemetry')
+
+  // Placement refusal clears the cached sample immediately so the retry probes freshly.
+  let attempts = 0
+  assert.equal(
+    await admission.start('paid', async () => {
+      if (++attempts === 1) throw new SandboxPlacementRefused(clusterAtCapacity('node full'))
+      return 'recovered'
+    }, { memoryMib: 512 }),
+    'recovered',
+  )
+  assert.ok(sampleCalls >= 2, `expected fresh host probe after SandboxPlacementRefused, got ${sampleCalls}`)
+
+  // Active memory subtraction prevents concurrent starts from overshooting cached available RAM.
+  const tightSamples = { calls: 0 }
+  const tightAdmission = new SandboxStartAdmission(
+    async () => {
+      tightSamples.calls++
+      // 1600 MiB available minus 512 MiB reserve = 1088 MiB usable -> fits one 768 MiB VM, not two concurrently.
+      return hostSample(1600)
+    },
+    500,
+    5,
+    { maxConcurrentStarts: 2, sampleCacheMs: 2_500 },
+  )
+  let concurrent = 0
+  let maxConcurrent = 0
+  let releaseFirst!: () => void
+  const firstHold = new Promise<void>((resolve) => { releaseFirst = resolve })
+
+  const first = tightAdmission.start('paid', async () => {
+    concurrent++
+    maxConcurrent = Math.max(maxConcurrent, concurrent)
+    await firstHold
+    concurrent--
+    return 'first'
+  }, { memoryMib: 768 })
+
+  const second = tightAdmission.start('paid', async () => {
+    concurrent++
+    maxConcurrent = Math.max(maxConcurrent, concurrent)
+    concurrent--
+    return 'second'
+  }, { memoryMib: 768 })
+
+  // Let the admission loop evaluate the second waiter while the first is still booting.
+  await new Promise((resolve) => setTimeout(resolve, 25))
+  assert.equal(maxConcurrent, 1, 'second VM must wait while first active boot consumes cached RAM headroom')
+  releaseFirst()
+  assert.deepEqual(await Promise.all([first, second]), ['first', 'second'])
+  assert.ok(tightSamples.calls >= 2, 'pressure while second waiter waited must bypass stale cache and re-probe')
+})
+
+test('ProjectService deduplicates default and explicit project reads within one request without leaking across requests', async () => {
+  const defaultProject: ProjectRecord = {
+    id: 'prj_default_1',
+    workspaceKind: 'personal',
+    workspaceId: 'user_1',
+    slug: 'default',
+    name: 'Default',
+    isDefault: true,
+    maxConcurrentSandboxes: 5,
+    monthlySpendCapMicros: null,
+    archivedAt: null,
+    createdAt: 1,
+    updatedAt: 1,
+  }
+  const explicitProject: ProjectRecord = {
+    id: 'prj_custom_1',
+    workspaceKind: 'personal',
+    workspaceId: 'user_1',
+    slug: 'custom',
+    name: 'Custom',
+    isDefault: false,
+    maxConcurrentSandboxes: 3,
+    monthlySpendCapMicros: 1_000_000,
+    archivedAt: null,
+    createdAt: 1,
+    updatedAt: 1,
+  }
+
+  let getByIdCalls = 0
+  let getDefaultCalls = 0
+  const byId = new Map<string, ProjectRecord>([
+    [defaultProject.id, defaultProject],
+    [explicitProject.id, explicitProject],
+  ])
+
+  const store: ProjectStore = {
+    kind: 'memory',
+    async insert() {},
+    async getById(id) {
+      getByIdCalls++
+      const hit = byId.get(id)
+      return hit ? { ...hit } : null
+    },
+    async getDefault() {
+      getDefaultCalls++
+      return { ...defaultProject }
+    },
+    async getBySlug() { return null },
+    async listByWorkspace() { return [...byId.values()] },
+    async listByMember() { return [] },
+    async countByWorkspace() { return byId.size },
+    async update() { return null },
+    async archive() { return null },
+    async addMember() {},
+    async getMember() { return null },
+    async listMembers() { return [] },
+    async removeMember() { return false },
+    async removeMemberFromWorkspace() { return 0 },
+    async close() {},
+  }
+
+  const projects = new ProjectService({ store })
+  const actor = { sub: 'user_1' }
+
+  // Default project path: resolveForCreate + projectLimits should hit getDefault once and getById zero times.
+  await runInRequest(async () => {
+    const resolved1 = await projects.resolveForCreate(actor, undefined)
+    const resolved2 = await projects.resolveForCreate(actor, undefined)
+    const limits = await projects.projectLimits(resolved1)
+    assert.equal(resolved1, 'prj_default_1')
+    assert.equal(resolved2, 'prj_default_1')
+    assert.deepEqual(limits, { maxConcurrentSandboxes: 5, monthlySpendCapMicros: null })
+  })
+  assert.equal(getDefaultCalls, 1)
+  assert.equal(getByIdCalls, 0)
+
+  // Explicit project path: resolveForCreate + projectLimits + canAccessResource hit getById only once.
+  await runInRequest(async () => {
+    const resolved = await projects.resolveForCreate(actor, 'prj_custom_1')
+    const limits = await projects.projectLimits(resolved)
+    const allowed = await projects.canAccessResource(
+      { sub: 'user_1', keyProjectId: 'prj_custom_1' },
+      { ownerSub: 'user_1', projectId: 'prj_custom_1' },
+    )
+    assert.equal(resolved, 'prj_custom_1')
+    assert.deepEqual(limits, { maxConcurrentSandboxes: 3, monthlySpendCapMicros: 1_000_000 })
+    assert.equal(allowed, true)
+  })
+  assert.equal(getByIdCalls, 1)
+
+  // Subsequent request observes updated project ceilings immediately (no cross-request cache).
+  explicitProject.maxConcurrentSandboxes = 12
+  await runInRequest(async () => {
+    const limits = await projects.projectLimits('prj_custom_1')
+    assert.equal(limits?.maxConcurrentSandboxes, 12)
+  })
+  assert.equal(getByIdCalls, 2)
+})
+
+test('CubeSandboxService passes cachedTemplateDetail into driver.create when network policy is set', async () => {
+  const schema = await createOssSchemaDb({ connectionString: TEST_DB_URL })
+  const driver = new InMemorySandboxDriver()
+  let receivedCachedTemplateId: string | undefined
+  const origCreate = driver.create.bind(driver)
+  driver.create = async (options) => {
+    receivedCachedTemplateId = options.cachedTemplateDetail?.templateID
+    return origCreate(options)
+  }
+  const cube = await startInMemoryCubeDouble(driver, [
+    {
+      templateID: 'base',
+      status: 'ready',
+      public: true,
+      aliases: ['base'],
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    },
+  ])
+  cube.templateDetails.set('base', {
+    templateID: 'base',
+    status: 'ready',
+    public: true,
+    aliases: ['base'],
+    createRequest: {
+      containers: [{ resources: { cpu: '2000m', mem: '512Mi' } }],
+    },
+  })
+
+  const env: NodeJS.ProcessEnv = {
+    NODE_ENV: 'test',
+    COREVELOS_AUTH_MODE: 'local',
+    DATABASE_URL: TEST_DB_URL,
+    DATABASE_SCHEMA: schema.schema,
+    E2B_API_URL: cube.baseUrl,
+    E2B_API_KEY: 'oss-test-cube-key',
+    PUBLIC_API_URL: 'http://localhost:8787',
+    SANDBOX_MINING_POOL_BLOCK_ENABLED: 'true',
+  }
+
+  const config = parseOssConfig(env)
+  const app = await createOssApp({
+    config,
+    env,
+    db: schema.db,
+    ownsDb: false,
+    driver,
+    cubeApi: cube.client,
+    logger: false,
+  })
+
+  try {
+    const boot = await runOssBootstrap({ db: schema.db, keys: app.keys, projects: app.projects, config })
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/v1/sandboxes',
+      headers: { authorization: `Bearer ${boot.bootstrapApiKey}` },
+      payload: {
+        metadata: { suite: 'cached-template-detail' },
+        network: { denyOut: ['169.254.169.254/32'] },
+      },
+    })
+    assert.equal(res.statusCode, 201, res.body)
+    assert.equal(receivedCachedTemplateId, config.CUBE_TEMPLATE_ID)
+  } finally {
+    await app.close()
+    await cube.close()
+    await schema.drop()
+  }
+})

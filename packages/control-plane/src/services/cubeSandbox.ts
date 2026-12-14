@@ -1991,15 +1991,18 @@ export class CubeSandboxService {
     let requestedMemoryMib: number | undefined = body.memory
     let baseDiskMib: number | undefined
     let baseStorageBackend: StorageBackend | undefined
+    let cachedTemplateDetail: CubeTemplateDetail | undefined
     const requestedRootfsSizeMib = body.rootfsSize !== undefined ? parseRootfsSizeMib(body.rootfsSize) : undefined
     if (
       this.billing.enforcesEntitlements ||
       this.startAdmission ||
       body.cpu !== undefined ||
       body.memory !== undefined ||
-      body.rootfsSize !== undefined
+      body.rootfsSize !== undefined ||
+      body.network !== undefined
     ) {
       const tplDetail = await this.getCachedTemplateDetail(template)
+      cachedTemplateDetail = tplDetail
       const baseCpu = templateCpuMilli(tplDetail?.createRequest)
       const baseMem = templateMemoryMib(tplDetail?.createRequest)
       const maxCpu = templateMaxCpuMilli(tplDetail?.createRequest)
@@ -2221,6 +2224,7 @@ export class CubeSandboxService {
           ...(body.autoResume === undefined ? {} : { autoResume: body.autoResume }),
           exposure,
           ...(body.network === undefined || isEmptyPolicy(body.network) ? {} : { network: body.network }),
+          ...(cachedTemplateDetail === undefined ? {} : { cachedTemplateDetail }),
         }, requestedMemoryMib, hosted, isTemplateBuilder ? TEMPLATE_BUILD_STORAGE_MIB : undefined)
         createdSandboxId = info.sandboxId
         if (piAgentTemplate) await this.ensurePiAgentTerminalReady(info.sandboxId)
@@ -2316,12 +2320,14 @@ export class CubeSandboxService {
       openedByKeyId: this.billing.credentialKeyOf(user),
       projectId: projectId ?? undefined,
     }
-    await this.billing.recorder.sandboxStarted(usage)
-    await this.events.publish({
-      type: 'sandbox.created', subjectId: subject,
-      ...(projectId == null ? {} : { projectId }),
-      sandboxId: info.sandboxId, extra: { template: record.template },
-    })
+    await Promise.all([
+      this.billing.recorder.sandboxStarted(usage),
+      this.events.publish({
+        type: 'sandbox.created', subjectId: subject,
+        ...(projectId == null ? {} : { projectId }),
+        sandboxId: info.sandboxId, extra: { template: record.template },
+      }),
+    ])
     this.audit.record(user, {
       action: 'sandbox.create', resourceType: 'sandbox', resourceId: info.sandboxId,
       details: { template: record.template, exposure },

@@ -225,16 +225,25 @@ export interface SandboxStartAdmissionOptions {
   memoryOvercommitFactor?: number
   /** Max projected disk utilization ratio before deferring free starts (defaults to 0.75). */
   maxFreeDiskUsedRatio?: number
+  /**
+   * Optional short TTL (ms, capped at 4500ms within the 5s telemetry freshness ceiling)
+   * for reusing a healthy `HostSample` across consecutive starts while refreshing in the
+   * background. Defaults to 0 (probe on every dispatch). Cleared immediately on pressure
+   * or placement refusal so admission never stays stale.
+   */
+  sampleCacheMs?: number
 }
 
 /** A bounded parallel-burst admission queue for the compute fleet. */
 export class SandboxStartAdmission {
   private readonly waiting: Waiter[] = []
   private activeCount = 0
+  private activeMemoryMib = 0
   private checking = false
   private poll?: ReturnType<typeof setTimeout> | undefined
   private paidBurst = 0
   private inFlightSample: Promise<HostSample | null> | undefined
+  private cachedSample: { report: HostSample; fetchedAt: number } | undefined
   private outstanding = 0
   private outstandingFree = 0
   private readonly maxConcurrentStarts: number
@@ -243,6 +252,7 @@ export class SandboxStartAdmission {
   private readonly saturateStatus: 429 | 503
   private readonly memoryOvercommitFactor: number
   private readonly maxFreeDiskUsedRatio: number
+  private readonly sampleCacheMs: number
 
   constructor(
     private readonly sample: () => Promise<HostSample | null>,
@@ -262,6 +272,10 @@ export class SandboxStartAdmission {
       options.maxFreeDiskUsedRatio !== undefined && Number.isFinite(options.maxFreeDiskUsedRatio)
         ? Math.min(0.95, Math.max(0.5, options.maxFreeDiskUsedRatio))
         : MAX_FREE_PROJECTED_USED
+    this.sampleCacheMs =
+      options.sampleCacheMs !== undefined && Number.isFinite(options.sampleCacheMs) && options.sampleCacheMs > 0
+        ? Math.min(4_500, Math.floor(options.sampleCacheMs))
+        : 0
   }
 
   async start<T>(tier: SandboxStartClass, boot: () => Promise<T>, demand: SandboxStartDemand = {}): Promise<T> {
@@ -280,6 +294,9 @@ export class SandboxStartAdmission {
 
   private async dispatchStart<T>(tier: SandboxStartClass, boot: () => Promise<T>, demand: SandboxStartDemand): Promise<T> {
     const deadline = performance.now() + this.waitMs
+    const reservedMib = this.memoryOvercommitFactor === 0 || !demand.memoryMib
+      ? 0
+      : Math.ceil(demand.memoryMib / this.memoryOvercommitFactor)
     for (let attempt = 0; ; attempt++) {
       await measureProvisioning('start_queue', () => this.acquire(tier, deadline, demand))
       const retryDelay = this.pollMs * 2 ** (attempt + 1)
@@ -290,9 +307,11 @@ export class SandboxStartAdmission {
         // Only a definite native placement refusal is safe to replay. A
         // timeout or transport failure may have created an unreported guest.
         if (!(error instanceof SandboxPlacementRefused)) throw error
+        this.cachedSample = undefined
         if (attempt >= 3 || performance.now() + retryDelay >= deadline) throw busy(tier, 'placement', this.saturateStatus)
       } finally {
         this.activeCount = Math.max(0, this.activeCount - 1)
+        this.activeMemoryMib = Math.max(0, this.activeMemoryMib - reservedMib)
         void this.dispatch()
       }
       await delay(retryDelay)
@@ -327,26 +346,71 @@ export class SandboxStartAdmission {
     }
   }
 
+  private fetchSample(): Promise<HostSample | null> {
+    if (!this.inFlightSample) {
+      this.inFlightSample = Promise.resolve()
+        .then(this.sample)
+        .then((report) => {
+          if (
+            this.sampleCacheMs > 0 &&
+            report &&
+            (report.nodesMeasured ?? 0) >= 1 &&
+            report.measurementTimeKnown !== false &&
+            Math.abs(Date.now() - report.measuredAt) <= 5_000
+          ) {
+            this.cachedSample = { report, fetchedAt: Date.now() }
+          }
+          return report
+        })
+        .finally(() => {
+          this.inFlightSample = undefined
+        })
+    }
+    return this.inFlightSample
+  }
+
   private async dispatch(): Promise<void> {
     if (this.activeCount >= this.maxConcurrentStarts || this.checking || this.waiting.length === 0) return
     this.checking = true
     let report: HostSample | null = null
+    let usedCache = false
     // Without fresh telemetry there is no safe basis for admitting starts
     // after the vendor's aggregate allocation gate is disabled.
-    const timer = new AbortController()
-    try {
-      report = await Promise.race([
-        this.inFlightSample ??= Promise.resolve().then(this.sample).finally(() => { this.inFlightSample = undefined }),
-        delay(1_000, null, { signal: timer.signal }),
-      ])
-    } catch { /* Treat missing data as telemetry unavailable. */ }
-    finally {
-      timer.abort()
+    const now = Date.now()
+    const cached = this.sampleCacheMs > 0 ? this.cachedSample : undefined
+    if (
+      cached &&
+      now - cached.fetchedAt <= this.sampleCacheMs &&
+      Math.abs(now - cached.report.measuredAt) <= 4_500
+    ) {
+      report = cached.report
+      usedCache = true
       this.checking = false
+      // Refresh asynchronously in the background past half-TTL so warm bursts stay at 0ms.
+      if (now - cached.fetchedAt >= this.sampleCacheMs / 2) {
+        void this.fetchSample().catch(() => undefined)
+      }
+    } else {
+      const timer = new AbortController()
+      try {
+        report = await Promise.race([
+          this.fetchSample(),
+          delay(1_000, null, { signal: timer.signal }),
+        ])
+      } catch { /* Treat missing data as telemetry unavailable. */ }
+      finally {
+        timer.abort()
+        this.checking = false
+      }
     }
     const fresh = (report?.nodesMeasured ?? 0) >= 1 && report?.measurementTimeKnown !== false &&
       Math.abs(Date.now() - report!.measuredAt) <= 5_000 ? report : null
-    const available = fresh && fresh.memoryUsedBytes !== null ? fresh.memoryBytes - fresh.memoryUsedBytes : null
+    const rawAvailable = fresh && fresh.memoryUsedBytes !== null ? fresh.memoryBytes - fresh.memoryUsedBytes : null
+    // Subtract in-flight booting VMs from available RAM on BOTH cached and fresh samples:
+    // a guest mid-boot has not yet faulted its memory into host `/proc/meminfo`.
+    const available = rawAvailable !== null
+      ? Math.max(0, rawAvailable - this.activeMemoryMib * MiB)
+      : null
     const disk = fresh?.storageFreeBytes
     const unlimitedMemory = this.memoryOvercommitFactor === 0
     const effectiveMemoryMib = (memoryMib: number | undefined): number => {
@@ -396,6 +460,7 @@ export class SandboxStartAdmission {
         projectedAvailable = Math.max(0, projectedAvailable - effMib * MiB)
       }
       this.activeCount++
+      this.activeMemoryMib += effMib
       dispatchedAny = true
       this.paidBurst = next.tier === 'paid' && free ? this.paidBurst + 1 : 0
       this.remove(next)
@@ -403,6 +468,12 @@ export class SandboxStartAdmission {
     }
     if (!dispatchedAny && this.waiting.length > 0) {
       this.paidBurst = 0
+      if (usedCache) {
+        // Never throttle or stall on cached pressure telemetry: clear cache and re-probe live immediately.
+        this.cachedSample = undefined
+        void this.dispatch()
+        return
+      }
     }
     if (this.waiting.length > 0 && this.activeCount < this.maxConcurrentStarts && !this.poll) {
       this.poll = setTimeout(() => {
