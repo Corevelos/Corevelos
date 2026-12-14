@@ -217,10 +217,18 @@ export function parseContainerImageInput(input: string): ParsedContainerImageInp
 
 /** Accepts `owner/repo`, `https://github.com/owner/repo(.git)` and `.../tree/<branch>` links. */
 export function parseGitHubUrl(input: string): { repository: string; branch?: string } | undefined {
-  const text = input.trim().replace(/\.git$/i, '').replace(/\/+$/, '')
+  const text = input.trim().replace(/\/+$/, '').replace(/\.git$/i, '').replace(/\/+$/, '')
   const match = /^(?:(?:https?:\/\/)?(?:www\.)?github\.com\/)?([A-Za-z0-9][A-Za-z0-9-]{0,38})\/([A-Za-z0-9_.-]{1,100})(?:\/tree\/([^\s?#]+))?$/i.exec(text)
   if (!match || match[2] === '.' || match[2] === '..') return undefined
-  return { repository: `${match[1]}/${match[2]}`.toLowerCase(), ...(match[3] ? { branch: decodeURIComponent(match[3]) } : {}) }
+  let branch: string | undefined
+  if (match[3]) {
+    try {
+      branch = decodeURIComponent(match[3])
+    } catch {
+      return undefined
+    }
+  }
+  return { repository: `${match[1]}/${match[2]}`.toLowerCase(), ...(branch ? { branch } : {}) }
 }
 
 /** Ordered deployment source options supported by the current control plane. */

@@ -77,14 +77,24 @@ def stop():
         pid = int(path.read_text())
         cmdline = pathlib.Path('/proc/%s/cmdline' % pid)
         if cmdline.exists():
-            command = cmdline.read_bytes()
-            if b'dockerd' not in command or str(DATA_ROOT).encode() not in command: raise RuntimeError('Docker PID identity mismatch')
-            os.kill(pid, signal.SIGTERM)
-            for _ in range(100):
-                if not cmdline.exists() or not cmdline.read_bytes(): break
-                time.sleep(0.1)
-            else:
-                raise RuntimeError('Docker did not stop cleanly; do not capture yet')
+            try:
+                command = cmdline.read_bytes()
+            except FileNotFoundError:
+                command = b''
+            if command:
+                if b'dockerd' not in command or str(DATA_ROOT).encode() not in command: raise RuntimeError('Docker PID identity mismatch')
+                try:
+                    os.kill(pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+                for _ in range(100):
+                    try:
+                        if not cmdline.exists() or not cmdline.read_bytes(): break
+                    except FileNotFoundError:
+                        break
+                    time.sleep(0.1)
+                else:
+                    raise RuntimeError('Docker did not stop cleanly; do not capture yet')
     if os.path.ismount(DATA_ROOT):
         if shutil.which('fstrim'):
             subprocess.run(['fstrim', str(DATA_ROOT)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)

@@ -16,7 +16,7 @@ import { z } from 'zod'
 import type { ContractLimits } from './limits.js'
 import { CronExpressionSchema, ScheduleJobSchema } from './schedules.js'
 import { SandboxNetworkPolicySchema } from './network.js'
-import { VolumeMountListSchema } from './volumes.js'
+import { VolumeMountListSchema, VolumeMountPathSchema, VolumeNameSchema } from './volumes.js'
 import { ProjectIdSchema } from './projects.js'
 import {
   boundedIntegerParam,
@@ -523,8 +523,8 @@ export const CreateSnapshotBodySchema = z
 
 export const AttachSandboxVolumeBodySchema = z
   .object({
-    volumeId: z.string().min(1).max(128).describe('Existing persistent volume ID or name owned by this workspace.'),
-    path: GuestPathSchema.refine((p) => p !== '/', 'Mount path must be below "/"').describe('Absolute guest mount path below "/".'),
+    volumeId: VolumeNameSchema.describe('Existing persistent volume ID or name owned by this workspace.'),
+    path: VolumeMountPathSchema.describe('Absolute guest mount path below "/".'),
     readOnly: z.boolean().default(false).describe('Mount the volume read-only (defaults to false).'),
   })
   .strict()

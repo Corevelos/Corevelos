@@ -21,6 +21,7 @@ import {
 } from 'lucide-react'
 import {
   useCallback,
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -113,11 +114,13 @@ export function FileExplorer({
   root,
   selectedPath,
   onSelect,
+  onClearSelection,
 }: {
   sandboxId: string
   root: string
   selectedPath: string | null
   onSelect: (path: string) => void
+  onClearSelection?: () => void
 }) {
   const queryClient = useQueryClient()
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set([root]))
@@ -126,6 +129,13 @@ export function FileExplorer({
   const [removeTarget, setRemoveTarget] = useState<Row & { kind: 'entry' } | null>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
   const pickerRef = useRef<HTMLInputElement>(null)
+  const uploadTargetDirRef = useRef<string>(root)
+
+  useEffect(() => {
+    setExpanded(new Set([root]))
+    setActiveIndex(0)
+    uploadTargetDirRef.current = root
+  }, [sandboxId, root])
   /**
    * Counted rather than a boolean: `dragleave` fires when the pointer crosses into a
    * child element, so a boolean flickers the overlay off over every row it passes.
@@ -204,12 +214,33 @@ export function FileExplorer({
       )
       return
     }
+    const fromPath = joinPath(parent, initial)
     moveFile.mutate(
-      { sandboxId, from: joinPath(parent, initial), to: target },
+      { sandboxId, from: fromPath, to: target },
       {
         onSuccess: () => {
-          // The editor is showing the old path, which no longer exists.
-          if (selectedPath === joinPath(parent, initial)) onSelect(target)
+          // Rewrite open file path if it was moved directly or lived inside a renamed folder.
+          if (selectedPath === fromPath) {
+            onSelect(target)
+          } else if (selectedPath !== null && selectedPath.startsWith(`${fromPath}/`)) {
+            onSelect(`${target}${selectedPath.slice(fromPath.length)}`)
+          }
+          setExpanded((current) => {
+            let changed = false
+            const next = new Set<string>()
+            for (const dir of current) {
+              if (dir === fromPath) {
+                next.add(target)
+                changed = true
+              } else if (dir.startsWith(`${fromPath}/`)) {
+                next.add(`${target}${dir.slice(fromPath.length)}`)
+                changed = true
+              } else {
+                next.add(dir)
+              }
+            }
+            return changed ? next : current
+          })
           setNameRequest(null)
         },
       },
@@ -377,7 +408,10 @@ export function FileExplorer({
             size="icon-xs"
             aria-label="Upload files"
             className={toolbarControlClassName}
-            onClick={() => pickerRef.current?.click()}
+            onClick={() => {
+              uploadTargetDirRef.current = targetDirectory
+              pickerRef.current?.click()
+            }}
           >
             <Upload aria-hidden />
           </Button>
@@ -390,7 +424,7 @@ export function FileExplorer({
           // The value is cleared so picking the same file twice in a row still fires
           // a change event, which is the whole reason a retry-by-repicking works.
           onChange={(event) => {
-            sendFiles(event.target.files, targetDirectory)
+            sendFiles(event.target.files, uploadTargetDirRef.current)
             event.target.value = ''
           }}
         />
@@ -547,7 +581,8 @@ export function FileExplorer({
                 }}
                 // A file's row targets the directory holding it, so dropping onto a
                 // file means "beside this file" rather than nothing.
-                onDragEnter={() => {
+                onDragEnter={(event) => {
+                  if (!carriesFiles(event)) return
                   setDropDirectory(isDir ? row.path : row.parent)
                 }}
                 className={cn(
@@ -639,7 +674,12 @@ export function FileExplorer({
                       </DropdownMenuItem>
                     )}
                     {isDir && (
-                      <DropdownMenuItem onSelect={() => pickerRef.current?.click()}>
+                      <DropdownMenuItem
+                        onSelect={() => {
+                          uploadTargetDirRef.current = row.path
+                          pickerRef.current?.click()
+                        }}
+                      >
                         <Upload aria-hidden />
                         Upload files
                       </DropdownMenuItem>
@@ -695,7 +735,7 @@ export function FileExplorer({
       <ConfirmDialog
         open={removeTarget !== null}
         onOpenChange={(open) => {
-          if (!open) setRemoveTarget(null)
+          if (!open && !removeFile.isPending) setRemoveTarget(null)
         }}
         title={removeTarget?.entry.type === 'dir' ? 'Delete this folder?' : 'Delete this file?'}
         description={
@@ -717,6 +757,12 @@ export function FileExplorer({
             { sandboxId, path: target.path },
             {
               onSuccess: () => {
+                if (
+                  selectedPath !== null &&
+                  (selectedPath === target.path || selectedPath.startsWith(`${target.path}/`))
+                ) {
+                  onClearSelection?.()
+                }
                 setExpanded((current) => {
                   const next = new Set(current)
                   for (const path of next) {

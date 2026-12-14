@@ -1,10 +1,11 @@
+import { useQueryClient } from '@tanstack/react-query'
 import { ArrowDownToLine, ArrowUpFromLine, Check, CircleAlert, X } from 'lucide-react'
-import { useCallback, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { Button } from '../../components/ui/button'
 import { Spinner } from '../../components/ui/spinner'
 import { Tooltip } from '../../components/ui/tooltip'
-import { useCoreAction as useAction } from '../../lib/actions/core-use-action'
+import { executeCoreIntent } from '../../lib/actions/core-execute'
 import { coreApi as api } from '../../lib/api/core-endpoints'
 import { describeError } from '../../lib/api/errors'
 import {
@@ -14,7 +15,7 @@ import {
   transferSizeLabel,
   type RefusedUpload,
 } from '../../lib/file-transfers'
-import { basename } from '../../lib/format'
+import { basename, joinPath } from '../../lib/format'
 import { cn } from '../../lib/utils'
 
 /**
@@ -94,11 +95,12 @@ function saveBlob(blob: Blob, filename: string): void {
  * `loaded: 0` with the file's own size as the total: the bar reads empty, which is
  * exactly what happened.
  */
-function refusedRow(directory: string, refusal: RefusedUpload): Transfer {
+function refusedRow(id: string, directory: string, refusal: RefusedUpload): Transfer {
+  const path = joinPath(directory, refusal.name || '(unnamed)')
   return {
-    id: `up:${directory}/${refusal.name}`,
+    id,
     kind: 'upload',
-    path: `${directory}/${refusal.name}`,
+    path,
     name: refusal.name,
     state: 'failed',
     loaded: 0,
@@ -113,6 +115,7 @@ function refusedRow(directory: string, refusal: RefusedUpload): Transfer {
  * the user and the number enforced on a drop.
  */
 export function useFileTransfers(sandboxId: string, maxUploadBytes: number): FileTransfers {
+  const queryClient = useQueryClient()
   const [transfers, setTransfers] = useState<readonly Transfer[]>([])
 
   /**
@@ -121,6 +124,26 @@ export function useFileTransfers(sandboxId: string, maxUploadBytes: number): Fil
    * behind the first — reading a promise out of state could read a stale tail.
    */
   const chain = useRef<Promise<void>>(Promise.resolve())
+  const controllers = useRef<Map<string, AbortController>>(new Map())
+  const seqRef = useRef(0)
+  const generationRef = useRef(0)
+
+  useEffect(() => {
+    generationRef.current += 1
+    for (const controller of controllers.current.values()) {
+      controller.abort()
+    }
+    controllers.current.clear()
+    chain.current = Promise.resolve()
+    setTransfers([])
+    return () => {
+      generationRef.current += 1
+      for (const controller of controllers.current.values()) {
+        controller.abort()
+      }
+      controllers.current.clear()
+    }
+  }, [sandboxId])
 
   const patch = useCallback((id: string, changes: Partial<Transfer>) => {
     setTransfers((current) =>
@@ -128,27 +151,22 @@ export function useFileTransfers(sandboxId: string, maxUploadBytes: number): Fil
     )
   }, [])
 
-  /** Replaces any row for the same id, so re-uploading a path reuses its row. */
   const put = useCallback((transfer: Transfer) => {
     setTransfers((current) => [...current.filter((item) => item.id !== transfer.id), transfer])
   }, [])
 
-  const uploadAction = useAction('file.upload', {
-    // The row carries the failure; a toast for each of eleven files is a wall.
-    notifyErrors: false,
-    onProgress: (progress, input) => {
-      patch(`up:${input.path}`, { loaded: progress.loaded, total: progress.total })
-    },
-  })
-  const { mutateAsync } = uploadAction
-
   const upload = useCallback(
     (files: readonly File[], directory: string) => {
+      const generation = generationRef.current
       const plan = planUpload(files, directory, maxUploadBytes)
-      for (const refusal of plan.refused) put(refusedRow(directory, refusal))
+      for (const refusal of plan.refused) {
+        seqRef.current += 1
+        put(refusedRow(`up-refused:${seqRef.current}:${refusal.name}`, directory, refusal))
+      }
 
       for (const { candidate, path } of plan.accepted) {
-        const id = `up:${path}`
+        seqRef.current += 1
+        const id = `up:${seqRef.current}:${path}`
         put({
           id,
           kind: 'upload',
@@ -160,23 +178,45 @@ export function useFileTransfers(sandboxId: string, maxUploadBytes: number): Fil
           detail: undefined,
         })
         chain.current = chain.current.then(async () => {
+          if (generationRef.current !== generation) return
+          const controller = new AbortController()
+          controllers.current.set(id, controller)
           patch(id, { state: 'running', loaded: 0 })
           try {
-            const result = await mutateAsync({ sandboxId, path, file: candidate })
+            const result = await executeCoreIntent(
+              queryClient,
+              'file.upload',
+              { sandboxId, path, file: candidate },
+              {
+                signal: controller.signal,
+                onProgress: (progress) => {
+                  if (generationRef.current !== generation) return
+                  patch(id, { loaded: progress.loaded, total: progress.total })
+                },
+              },
+            )
+            if (generationRef.current !== generation) return
             patch(id, { state: 'done', loaded: result.bytesWritten, total: result.bytesWritten })
           } catch (error) {
+            if (generationRef.current !== generation) return
             const { title, hint } = describeError(error)
             patch(id, { state: 'failed', detail: hint === undefined ? title : `${title} — ${hint}` })
+          } finally {
+            controllers.current.delete(id)
           }
         })
       }
     },
-    [maxUploadBytes, mutateAsync, patch, put, sandboxId],
+    [maxUploadBytes, patch, put, queryClient, sandboxId],
   )
 
   const download = useCallback(
     (path: string) => {
-      const id = `down:${path}`
+      const generation = generationRef.current
+      seqRef.current += 1
+      const id = `down:${seqRef.current}:${path}`
+      const controller = new AbortController()
+      controllers.current.set(id, controller)
       put({
         id,
         kind: 'download',
@@ -190,15 +230,21 @@ export function useFileTransfers(sandboxId: string, maxUploadBytes: number): Fil
       void (async () => {
         try {
           const { blob, filename } = await api.downloadFile(sandboxId, path, {
+            signal: controller.signal,
             onProgress: (progress) => {
+              if (generationRef.current !== generation) return
               patch(id, { loaded: progress.loaded, total: progress.total })
             },
           })
+          if (generationRef.current !== generation) return
           saveBlob(blob, downloadName(filename, path))
           patch(id, { state: 'done', loaded: blob.size, total: blob.size })
         } catch (error) {
+          if (generationRef.current !== generation) return
           const { title, hint } = describeError(error)
           patch(id, { state: 'failed', detail: hint === undefined ? title : `${title} — ${hint}` })
+        } finally {
+          controllers.current.delete(id)
         }
       })()
     },
@@ -283,7 +329,12 @@ function TransferRow({
   transfer: Transfer
   onDismiss: (id: string) => void
 }) {
-  const percent = progressPercent(transfer.loaded, transfer.total)
+  const percent =
+    transfer.state === 'done'
+      ? 100
+      : transfer.state === 'running' && transfer.total === undefined
+        ? undefined
+        : progressPercent(transfer.loaded, transfer.total)
   const running = transfer.state === 'running' || transfer.state === 'queued'
   const Direction = transfer.kind === 'upload' ? ArrowUpFromLine : ArrowDownToLine
   const word = STATE_WORD[transfer.state]

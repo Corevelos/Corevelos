@@ -237,8 +237,14 @@ export class HostedReleaseStore {
             ...(options.resizeCompute.rootfsSize !== null ? { rootfsSize: options.resizeCompute.rootfsSize } : {}),
           }
         } else if (retryFrom) {
-          spec = options?.retryTargetPort !== undefined
-            ? { ...previous.spec, targetPort: options.retryTargetPort } : previous.spec
+          const { cpu: _prevCpu, memory: _prevMem, rootfsSize: _prevDisk, ...baseSpec } = previous.spec
+          spec = {
+            ...baseSpec,
+            ...(service.cpu !== null ? { cpu: service.cpu } : {}),
+            ...(service.memory !== null ? { memory: service.memory } : {}),
+            ...(service.rootfs_size !== null ? { rootfsSize: service.rootfs_size } : {}),
+            ...(options?.retryTargetPort !== undefined ? { targetPort: options.retryTargetPort } : {}),
+          }
         } else {
           const { cpu: _prevCpu, memory: _prevMem, rootfsSize: _prevDisk, ...baseSpec } = previous.spec
           spec = {
@@ -417,7 +423,8 @@ export class HostedReleaseStore {
         lease_until=now()+($2+CASE WHEN c.build THEN $4 ELSE 0 END)*interval '1 second',
         build_claim_until=CASE WHEN c.build THEN now()+($2+$4)*interval '1 second' END, updated_at=now()
       FROM candidate c,hosted_services s WHERE r.id=c.id AND s.id=r.service_id
-      RETURNING r.*,s.project_id,s.port,s.mode,s.catalog_app,s.catalog_volume_id,s.sandbox_id AS active_sandbox_id`, [
+      RETURNING r.*,s.project_id,s.port,s.mode,s.catalog_app,s.catalog_volume_id,
+        COALESCE(s.sandbox_id, (SELECT r2.sandbox_id FROM hosted_releases r2 WHERE r2.service_id=s.id AND r2.status='active' AND s.mode='worker' LIMIT 1)) AS active_sandbox_id`, [
       randomUUID(), deployLeaseSeconds, source ?? null, hostedBuildSeconds, maxConcurrentBuilds, maxPerWorkspace,
     ])).rows[0]
     const release = source === false ? await claim(this.db) : await this.db.withTransaction(async tx => {

@@ -1,5 +1,5 @@
 import { HardDrive } from 'lucide-react'
-import { useId, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 
 import { cn } from '../../../lib/utils'
 import {
@@ -29,6 +29,7 @@ export function RootDiskPicker({
   error,
   note,
   onChange,
+  onDraftErrorChange,
 }: {
   effectiveDiskMib: number | undefined
   sizeDefaultDiskMib: number | undefined
@@ -39,9 +40,23 @@ export function RootDiskPicker({
   error?: string
   note?: string
   onChange: (diskMib: number | undefined) => void
+  onDraftErrorChange?: (error: string | undefined) => void
 }) {
   const hintId = useId()
   const [customDraft, setCustomDraft] = useState<string | null>(null)
+  const prevResetDepsRef = useRef({ sizeDefaultDiskMib, baseDiskMib, isCustom })
+
+  useEffect(() => {
+    const prev = prevResetDepsRef.current
+    if (
+      prev.sizeDefaultDiskMib !== sizeDefaultDiskMib ||
+      prev.baseDiskMib !== baseDiskMib ||
+      (prev.isCustom && !isCustom)
+    ) {
+      setCustomDraft(null)
+    }
+    prevResetDepsRef.current = { sizeDefaultDiskMib, baseDiskMib, isCustom }
+  }, [sizeDefaultDiskMib, baseDiskMib, isCustom])
 
   const minAllowedMib = baseDiskMib ?? MIN_CUSTOM_DISK_GB * 1_024
   const minAllowedGb = Math.max(MIN_CUSTOM_DISK_GB, Math.ceil(minAllowedMib / 1_024))
@@ -54,15 +69,26 @@ export function RootDiskPicker({
   const inputValue = customDraft ?? effectiveGb
 
   let localError: string | undefined
-  if (customDraft !== null && customDraft.trim() !== '') {
-    const parsedMib = parseCustomDiskGbToMib(customDraft)
-    if (parsedMib === undefined) {
+  if (customDraft !== null) {
+    if (customDraft.trim() === '') {
       localError = `Enter a whole number between ${minAllowedGb} and ${MAX_CUSTOM_DISK_GB} GB.`
-    } else if (baseDiskMib !== undefined && parsedMib < baseDiskMib) {
-      localError = `Must be at least ${formatDiskMibLabel(baseDiskMib)} (template baseline).`
+    } else {
+      const parsedMib = parseCustomDiskGbToMib(customDraft)
+      if (parsedMib === undefined) {
+        localError = `Enter a whole number between ${minAllowedGb} and ${MAX_CUSTOM_DISK_GB} GB.`
+      } else if (baseDiskMib !== undefined && parsedMib < baseDiskMib) {
+        localError = `Must be at least ${formatDiskMibLabel(baseDiskMib)} (template baseline).`
+      }
     }
   }
   const activeError = error ?? localError
+
+  useEffect(() => {
+    onDraftErrorChange?.(localError)
+    return () => {
+      onDraftErrorChange?.(undefined)
+    }
+  }, [localError, onDraftErrorChange])
 
   const currentLabel =
     effectiveDiskMib !== undefined ? formatDiskMibLabel(effectiveDiskMib) : 'Template default'
@@ -166,8 +192,12 @@ export function RootDiskPicker({
             }}
             onBlur={() => {
               if (customDraft === null) return
+              if (customDraft.trim() === '') {
+                setCustomDraft(null)
+                return
+              }
               const parsedMib = parseCustomDiskGbToMib(customDraft)
-              if (parsedMib === undefined || (baseDiskMib !== undefined && parsedMib < baseDiskMib)) {
+              if (parsedMib !== undefined && (baseDiskMib === undefined || parsedMib >= baseDiskMib)) {
                 setCustomDraft(null)
               }
             }}

@@ -105,6 +105,7 @@ export function DeployCatalogView({
   const [sizeChoice, setSizeChoice] = useState<VmSizeChoice>(() => sizing.defaultChoice)
   const [userChoseTemplateDefault, setUserChoseTemplateDefault] = useState(false)
   const [customDiskMib, setCustomDiskMib] = useState<number | undefined>(undefined)
+  const [diskDraftError, setDiskDraftError] = useState<string | undefined>()
   const effectiveSizeChoice = resolveSizeChoiceForTemplate(sizeChoice, sizing, {
     userChoseTemplateDefault,
   })
@@ -174,10 +175,16 @@ export function DeployCatalogView({
 
   const handleSubmit = (event: React.FormEvent) => {
     event.preventDefault()
+    if (diskDraftError) {
+      setValidation(diskDraftError)
+      return
+    }
+    const trimmedName = name.trim()
+    const trimmedUsername = username.trim()
     const parsed = DeployCatalogAppSchema.safeParse({
       projectId: project.id,
-      name,
-      ...(app.defaultAdminUsername ? { adminUsername: username } : {}),
+      name: trimmedName,
+      ...(app.defaultAdminUsername ? { adminUsername: trimmedUsername } : {}),
       ...(storage === 'persistent' ? { volumeId } : {}),
       ...(selectedSize ? { cpu: selectedSize.cpuMilli, memory: selectedSize.memoryMib } : {}),
       ...(resolvedRootfsSize ? { rootfsSize: resolvedRootfsSize } : {}),
@@ -187,7 +194,7 @@ export function DeployCatalogView({
     })
     let message = parsed.success ? '' : parsed.error.issues[0]?.message ?? 'Check the deployment settings.'
     if (!message && app.id === 'n8n') {
-      if (!z.email().safeParse(username).success) {
+      if (!z.email().safeParse(trimmedUsername).success) {
         message = 'n8n requires a valid email address for the initial admin username.'
       } else if (password.length > 64 || !/[A-Z]/.test(password) || !/\d/.test(password)) {
         message = 'n8n requires a 16-64 character password containing an uppercase letter and a number.'
@@ -400,6 +407,7 @@ export function DeployCatalogView({
                       : 'Thin-provisioned root disk for OS, runtime, and temporary files.'
                   }
                   onChange={setCustomDiskMib}
+                  onDraftErrorChange={setDiskDraftError}
                 />
                 {resources ? (
                   <p className="text-xs text-text-muted">

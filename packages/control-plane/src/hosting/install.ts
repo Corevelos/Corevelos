@@ -32,6 +32,13 @@ export function guestTransportInterrupted(error: unknown) {
   return error instanceof AppError && ['upstream_unavailable', 'upstream_error', 'sandbox_timeout', 'request_timeout'].includes(error.code)
 }
 
+export class LocalReadinessTimeoutError extends Error {
+  constructor(port: number) {
+    super(`The app did not pass readiness on port ${port} before the deployment deadline.`)
+    this.name = 'LocalReadinessTimeoutError'
+  }
+}
+
 export async function preparePublisher(sandboxes: CubeSandboxService, actor: AuthenticatedUser, sandboxId: string, port: number,
   options: { waitSeconds?: number, signal?: AbortSignal, upstreamHost?: 'loopback' | 'interface' } = {}) {
   const artifacts = await Promise.all([
@@ -69,7 +76,11 @@ while test "$remaining" -gt 0; do
   remaining=$((remaining - 1))
 done
 kill "$pid" 2>/dev/null || true
-exit 1`, { COREVELOS_HOSTING_CONFIG: JSON.stringify(config) }, (waitSeconds + 8) * 1000)
+if test -f local-ready; then exit 1; fi
+exit 42`, { COREVELOS_HOSTING_CONFIG: JSON.stringify(config) }, (waitSeconds + 8) * 1000)
+    if (result.exitCode === 42) {
+      throw new LocalReadinessTimeoutError(port)
+    }
     if (result.exitCode !== 0) {
       throw new AppError(503, 'upstream_unavailable', 'The connector could not reach the hosting gateway. Check sandbox egress and retry attaching.')
     }

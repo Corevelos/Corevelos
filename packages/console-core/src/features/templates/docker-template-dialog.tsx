@@ -69,7 +69,11 @@ export function DockerTemplateDialog({ open, onOpenChange, onStarted, onCaptureI
     try {
       const incoming = Array.from(selected)
       const selection = source === 'archive' ? { paths: incoming.map(file => file.name), excluded: [] } : dockerContextFiles(incoming, folder)
-      const byPath = new Map(incoming.map(file => [folder ? file.webkitRelativePath.slice(file.webkitRelativePath.indexOf('/') + 1) : file.name, file]))
+      const byPath = new Map(incoming.map(file => {
+        const original = folder ? (file.webkitRelativePath || file.name) : file.name
+        const key = folder && original.includes('/') ? original.slice(original.indexOf('/') + 1) : original
+        return [key, file]
+      }))
       setFiles(selection.paths.map(path => ({ path, file: byPath.get(path)!, executable: recoveryRef.current?.manifest?.files.find(file => file.path === path)?.executable ?? false }))); setExcluded(selection.excluded); setReviewed(false); setError('')
     } catch (cause) { setError(cause instanceof Error ? cause.message : 'Invalid file selection') }
   }
@@ -79,7 +83,7 @@ export function DockerTemplateDialog({ open, onOpenChange, onStarted, onCaptureI
     else { const detail = describeError(cause); setError([detail.title, detail.hint].filter(Boolean).join(' ')) }
   }
   const upload = async () => {
-    if (busy || !reviewed || !docker || !workspace || !active.activeProjectId) return
+    if (busy || !reviewed || !docker || !workspace) return
     setBusy(true); setError(''); abort.current = new AbortController()
     const signal = abort.current.signal
     try {
@@ -93,7 +97,7 @@ export function DockerTemplateDialog({ open, onOpenChange, onStarted, onCaptureI
       record = { ...record, manifest }; save(record)
       if (!record.sandboxId) {
         setProgress('Creating a Docker build machine…')
-        const sandbox = await api.createSandbox({ template: record.templateId ?? docker.templateId, projectId: active.activeProjectId, timeoutSeconds: Math.min(record.timeoutSeconds ?? 1200, 1200), autoPause: false, exposure: 'restricted', metadata: { 'corevelos.templateBuild': 'true' } }, signal, record.createKey)
+        const sandbox = await api.createSandbox({ template: record.templateId ?? docker.templateId, ...(active.activeProjectId ? { projectId: active.activeProjectId } : {}), timeoutSeconds: Math.min(record.timeoutSeconds ?? 1200, 1200), autoPause: false, exposure: 'restricted', metadata: { 'corevelos.templateBuild': 'true' } }, signal, record.createKey)
         record = { ...record, sandboxId: sandbox.sandboxId }; save(record)
       }
       const id = record.sandboxId!
@@ -146,11 +150,15 @@ export function DockerTemplateDialog({ open, onOpenChange, onStarted, onCaptureI
         if (!['ready', 'failed'].includes(status.state)) throw new Error('Keep the build machine until template capture finishes.')
       }
       let sourceId = record?.sandboxId
-      if (record && !sourceId) {
+      if (record && !sourceId && record.templateId) {
         // Resolve the saved create key before forgetting an uncertain allocation.
-        if (!record.templateId || !active.activeProjectId) throw new Error('Reconnect the original project to reconcile this pending build allocation.')
-        const source = await api.createSandbox({ template: record.templateId, projectId: active.activeProjectId, timeoutSeconds: Math.min(record.timeoutSeconds ?? 1200, 1200), autoPause: false, exposure: 'restricted', metadata: { 'corevelos.templateBuild': 'true' } }, undefined, record.createKey)
-        sourceId = source.sandboxId; save({ ...record, sandboxId: sourceId })
+        try {
+          const source = await api.createSandbox({ template: record.templateId, ...(active.activeProjectId ? { projectId: active.activeProjectId } : {}), timeoutSeconds: Math.min(record.timeoutSeconds ?? 1200, 1200), autoPause: false, exposure: 'restricted', metadata: { 'corevelos.templateBuild': 'true' } }, undefined, record.createKey)
+          sourceId = source.sandboxId; save({ ...record, sandboxId: sourceId })
+        } catch (reconcileCause) {
+          if (isApiError(reconcileCause) && [400, 402, 403, 404, 409, 422, 429].includes(reconcileCause.status)) sourceId = undefined
+          else throw reconcileCause
+        }
       }
       if (sourceId) {
         try { await api.deleteSandbox(sourceId) } catch (cause) { if (!isNotFound(cause)) throw cause }
@@ -170,9 +178,9 @@ export function DockerTemplateDialog({ open, onOpenChange, onStarted, onCaptureI
         {recovery?.sandboxId ? <p className="text-sm">Build machine: <code className="select-all">{recovery.sandboxId}</code>. <ConsoleLink to="/machines/$sandboxId" params={{ sandboxId: recovery.sandboxId }} target="_blank" rel="noreferrer" className="underline">Open build machine</ConsoleLink>. Kept until you delete it; its {(recovery.timeoutSeconds ?? 1200) / 60}-minute lifetime starts at creation.</p> : null}
         {!recovery || recovery.stage === 'uploading' ? <>
           <Field label="Input">{control => <select {...control} className="h-9 rounded-md border border-border-default bg-surface-control px-3 text-sm" value={source} disabled={busy} onChange={event => { setSource(event.target.value as typeof source); setFiles([]); setExcluded([]); setReviewed(false) }}><option value="archive">Saved Docker image</option><option value="context">Dockerfile and files / folder</option><option value="registry">Public registry image</option></select>}</Field>
-          {source === 'archive' ? <><p className="text-sm text-text-secondary">Export with <code>docker save -o image.tar your-image:tag</code>. Choose the resulting .tar or compressed archive. A container filesystem from <code>docker export</code> is not an image.</p><Input type="file" disabled={busy} accept=".tar,.gz,.tgz,.bz2,.xz,.zst" onChange={event => select(event.target.files, false)} /></> : source === 'context' ? <>
-            <Field label="Choose files">{control => <Input {...control} type="file" multiple disabled={busy} onChange={event => select(event.target.files, false)} />}</Field>
-            <Field label="Or choose a folder">{control => <Input {...control} type="file" multiple ref={node => { node?.setAttribute('webkitdirectory', '') }} disabled={busy} onChange={event => select(event.target.files, true)} />}</Field>
+          {source === 'archive' ? <><p className="text-sm text-text-secondary">Export with <code>docker save -o image.tar your-image:tag</code>. Choose the resulting .tar or compressed archive. A container filesystem from <code>docker export</code> is not an image.</p><Input type="file" disabled={busy} accept=".tar,.gz,.tgz,.bz2,.xz,.zst" onChange={event => { select(event.target.files, false); event.target.value = '' }} /></> : source === 'context' ? <>
+            <Field label="Choose files">{control => <Input {...control} type="file" multiple disabled={busy} onChange={event => { select(event.target.files, false); event.target.value = '' }} />}</Field>
+            <Field label="Or choose a folder">{control => <Input {...control} type="file" multiple ref={node => { node?.setAttribute('webkitdirectory', '') }} disabled={busy} onChange={event => { select(event.target.files, true); event.target.value = '' }} />}</Field>
             <Field label="Dockerfile path" hint="Relative to the selected folder. Select executable scripts/binaries in the file list below; browsers do not preserve Unix file permissions.">{control => <Input {...control} value={dockerfile} disabled={busy} onChange={event => setDockerfile(event.target.value)} />}</Field>
           </> : null}
           {source !== 'context' ? <Field label={source === 'registry' ? 'Image reference' : 'Image tag or ID (optional)'} hint={source === 'registry' ? 'Public Linux image matching the machine architecture. Pin a digest for repeatable builds.' : 'Required only when the archive contains multiple images.'}>{control => <Input {...control} value={image} disabled={busy} onChange={event => setImage(event.target.value)} placeholder="my-image:tag" />}</Field> : null}

@@ -45,7 +45,14 @@ import type {
   SandboxStateDto,
 } from '@corevelos/contract'
 
-import { DEFAULT_LIMITS, DEFAULT_LOG_LIMIT, StorageBackendSchema, parseRootfsSizeMib, type StorageBackend } from '@corevelos/contract'
+import {
+  DEFAULT_LIMITS,
+  DEFAULT_LOG_LIMIT,
+  MAX_VOLUME_MOUNTS_PER_SANDBOX,
+  StorageBackendSchema,
+  parseRootfsSizeMib,
+  type StorageBackend,
+} from '@corevelos/contract'
 
 import { HARD_MAX_LIFETIME_METADATA_KEY, OWNER_METADATA_KEY, SUBJECT_METADATA_KEY, PROJECT_METADATA_KEY, noopResourcePolicyHooks, type ResourcePolicyHooks } from '../ports/policy.js'
 import { AppError, badRequest, conflict, forbidden, notFound, quotaExceeded, sandboxNotFound, upstreamUnavailable } from '../errors.js'
@@ -672,6 +679,7 @@ export class CubeSandboxService {
    * through this API rather than becoming addressable by the wrong tenant.
    * Persisting this map is the documented next step for a clustered deployment.
    */
+  private readonly rawDriver: SandboxDriver
   private readonly sandboxes = new Map<string, SandboxRecord>()
   private readonly activeCode = new Set<string>()
   private readonly storageStore: StorageResourceStore
@@ -688,6 +696,9 @@ export class CubeSandboxService {
   private readonly wakeInFlight = new Map<string, Promise<{ woken: boolean; wakeLatencyMs?: number }>>()
   private readonly lastUpstreamIdleRefreshAt = new Map<string, number>()
   private readonly tenantPending = new Map<string, number>()
+  private readonly subjectPendingPauses = new Map<string, number>()
+  private readonly tenantPendingPauses = new Map<string, number>()
+  private orphanSweepCursor = 0
   private readonly templateReadiness: (detail: CubeTemplateDetail) => Promise<boolean>
   private readonly internalTemplate: string | undefined
   /** Creates that are in flight, so the quota cannot be raced past. */
@@ -712,16 +723,20 @@ export class CubeSandboxService {
    * projects owned by different callers can still provision concurrently. */
   private readonly operationTails = new Map<string, Promise<void>>()
 
+  private admissionKeys(owner: string, projectId: string | null, subject?: string): string[] {
+    const keys = [`user:${owner}`]
+    if (subject !== undefined && subject !== owner) keys.push(`subject:${subject}`)
+    if (projectId !== null) keys.push(`project:${projectId}`)
+    return keys
+  }
+
   private async withAdmission<T>(
     owner: string,
     projectId: string | null,
     operation: () => Promise<T>,
     subject?: string,
   ): Promise<T> {
-    const keys = [`user:${owner}`]
-    if (subject !== undefined && subject !== owner) keys.push(`subject:${subject}`)
-    if (projectId !== null) keys.push(`project:${projectId}`)
-    return this.withResourceLocks(keys, operation)
+    return this.withResourceLocks(this.admissionKeys(owner, projectId, subject), operation)
   }
 
   private async withResourceLocks<T>(requested: string[], operation: () => Promise<T>): Promise<T> {
@@ -748,6 +763,7 @@ export class CubeSandboxService {
   constructor(options: CubeSandboxServiceOptions) {
     this.startAdmission = options.startAdmission
     this.miningPoolBlockEnabled = options.miningPoolBlockEnabled ?? false
+    this.rawDriver = options.driver
     // Wrapped once, here, so no guest method has to remember to report itself. The
     // reaper's own probe goes through the same wrapper, which is why a sandbox that
     // answers a probe needs no separate bookkeeping to be marked reachable.
@@ -914,7 +930,28 @@ export class CubeSandboxService {
         paused += 1
       }
     }
-    return paused
+    return paused + (this.tenantPendingPauses.get(this.tenantKey(subject, projectId, tenantId)) ?? 0)
+  }
+
+  private syncObservedState(record: SandboxRecord, state: SandboxStateDto, nowMs = Date.now()): void {
+    record.state = state
+    if (state === 'paused') {
+      if (record.pausedAt === undefined) {
+        record.pausedAt = new Date(nowMs).toISOString()
+        void this.tokenStore.setConfiguration(record.sandboxId, this.durableConfiguration(record)).catch(() => {})
+      }
+    } else if (state === 'running') {
+      delete record.pausedAt
+    }
+  }
+
+  private evictLocalRecord(record: SandboxRecord): void {
+    this.sandboxes.delete(record.sandboxId)
+    this.lastUpstreamIdleRefreshAt.delete(record.sandboxId)
+    this.cpuAbuse.forget(record.sandboxId)
+    this.driver.forget(record.sandboxId)
+    this.forgetExposure(record.sandboxId)
+    if (record.isTemplateBuilder) this.templateBuildQueue.notify()
   }
 
   /** Number of sandboxes counted against a tenant's quota, in-flight included. */
@@ -1111,10 +1148,7 @@ export class CubeSandboxService {
       }
     }
 
-    if (
-      this.billing.enforcesEntitlements &&
-      (options.cpu !== undefined || options.memory !== undefined || requestedRootfsSizeMib !== undefined)
-    ) {
+    if (this.billing.enforcesEntitlements) {
       const subject = this.billing.subjectOf(user)
       const requestedCpuMilli = options.cpu ?? bounds?.cpu
       const requestedMemoryMib = options.memory ?? bounds?.memory
@@ -1160,11 +1194,9 @@ export class CubeSandboxService {
       if (!record.isTemplateBuilder) continue
       const found = liveById.get(id)
       if (!found) {
-        this.sandboxes.delete(id)
-        this.lastUpstreamIdleRefreshAt.delete(id)
-        this.cpuAbuse.forget(id)
+        this.evictLocalRecord(record)
       } else {
-        record.state = found.state
+        this.syncObservedState(record, found.state)
       }
     }
   }
@@ -1188,7 +1220,20 @@ export class CubeSandboxService {
         paused += 1
       }
     }
-    return paused
+    return paused + (this.subjectPendingPauses.get(subject) ?? 0)
+  }
+
+  private releaseSubjectPendingPause(subject: string): void {
+    const pending = (this.subjectPendingPauses.get(subject) ?? 1) - 1
+    if (pending > 0) this.subjectPendingPauses.set(subject, pending)
+    else this.subjectPendingPauses.delete(subject)
+  }
+
+  private releaseTenantPendingPause(key: string | null): void {
+    if (key === null) return
+    const pending = (this.tenantPendingPauses.get(key) ?? 1) - 1
+    if (pending > 0) this.tenantPendingPauses.set(key, pending)
+    else this.tenantPendingPauses.delete(key)
   }
 
   private remainingHardLifetimeSeconds(createdAt: string, hardMaxSeconds: number, nowMs = Date.now()): number {
@@ -1330,8 +1375,8 @@ export class CubeSandboxService {
         for (const [id, record] of this.sandboxes) {
           if ((record.organizationId ?? record.ownerSub) !== subject) continue
           const found = liveById.get(id)
-          if (!found) this.sandboxes.delete(id)
-          else record.state = found.state
+          if (!found) this.evictLocalRecord(record)
+          else this.syncObservedState(record, found.state)
         }
       }
       await this.billing.assertCanCreateSandbox(subject, {
@@ -1441,6 +1486,7 @@ export class CubeSandboxService {
       sandboxId: info.sandboxId,
       exposure: stored.exposure,
       state: info.state,
+      ...(info.state === 'paused' ? { pausedAt: configuration.pausedAt ?? new Date().toISOString() } : {}),
       ...(recoveredBuilder ? { isBuilder: true } : {}),
       ...(recoveredTemplateBuilder ? { isTemplateBuilder: true } : {}),
       ...(recoveredVelos ? { isVelos: true } : {}),
@@ -1733,7 +1779,7 @@ export class CubeSandboxService {
       return this.driver.create({ ...options, timeoutMs: Math.min(options.timeoutMs, remainingMs) })
     }
     if (!this.startAdmission) return boot()
-    if (memoryMib === undefined && this.templateKind(options.template) !== 'snapshot') {
+    if (memoryMib === undefined) {
       const template = await this.getCachedTemplateDetail(options.template)
       memoryMib = templateMemoryMib(template?.createRequest)
     }
@@ -1898,14 +1944,49 @@ export class CubeSandboxService {
     let baseStorageBackend: StorageBackend | undefined
     const requestedRootfsSizeMib = body.rootfsSize !== undefined ? parseRootfsSizeMib(body.rootfsSize) : undefined
     if (
-      this.templateKind(template) !== 'snapshot' &&
-      (this.billing.enforcesEntitlements || this.startAdmission || body.rootfsSize !== undefined)
+      this.billing.enforcesEntitlements ||
+      this.startAdmission ||
+      body.cpu !== undefined ||
+      body.memory !== undefined ||
+      body.rootfsSize !== undefined
     ) {
       const tplDetail = await this.getCachedTemplateDetail(template)
-      requestedCpuMilli = body.cpu ?? templateCpuMilli(tplDetail?.createRequest)
-      requestedMemoryMib = body.memory ?? templateMemoryMib(tplDetail?.createRequest)
+      const baseCpu = templateCpuMilli(tplDetail?.createRequest)
+      const baseMem = templateMemoryMib(tplDetail?.createRequest)
+      const maxCpu = templateMaxCpuMilli(tplDetail?.createRequest)
+      const maxMem = templateMaxMemoryMib(tplDetail?.createRequest)
+      requestedCpuMilli = body.cpu ?? baseCpu
+      requestedMemoryMib = body.memory ?? baseMem
       baseDiskMib = templateDiskMib(tplDetail?.createRequest)
       baseStorageBackend = tplDetail?.storageBackend
+      if (tplDetail && (body.cpu !== undefined || body.memory !== undefined)) {
+        const bootCpuCeil = baseCpu === undefined ? undefined : Math.ceil(baseCpu / 1_000) * 1_000
+        const effectiveMaxCpu = maxCpu !== undefined && bootCpuCeil !== undefined
+          ? Math.max(maxCpu, bootCpuCeil)
+          : maxCpu ?? baseCpu
+        const effectiveMaxMem = maxMem !== undefined && baseMem !== undefined
+          ? Math.max(maxMem, baseMem)
+          : maxMem ?? baseMem
+        if (body.cpu !== undefined) {
+          if (baseCpu !== undefined && body.cpu < baseCpu) {
+            throw badRequest(`Requested CPU (${body.cpu / 1000} vCPU) is below the template baseline (${baseCpu / 1000} vCPU).`)
+          }
+          if (effectiveMaxCpu !== undefined && body.cpu > effectiveMaxCpu) {
+            throw badRequest(`Requested CPU (${body.cpu / 1000} vCPU) exceeds the template limit (${effectiveMaxCpu / 1000} vCPU).`)
+          }
+        }
+        if (body.memory !== undefined) {
+          if (baseMem !== undefined && body.memory < baseMem) {
+            throw badRequest(`Requested memory (${body.memory} MiB) is below the template baseline (${baseMem} MiB).`)
+          }
+          if (effectiveMaxMem !== undefined && body.memory > effectiveMaxMem) {
+            throw badRequest(`Requested memory (${body.memory} MiB) exceeds the template limit (${effectiveMaxMem} MiB).`)
+          }
+          if (baseMem !== undefined && body.memory !== baseMem && (body.memory - baseMem) % 128 !== 0) {
+            throw badRequest(`Requested memory growth from ${baseMem} MiB must be a 128 MiB multiple.`)
+          }
+        }
+      }
     }
     if (
       baseDiskMib !== undefined &&
@@ -2085,13 +2166,60 @@ export class CubeSandboxService {
         }, requestedMemoryMib, hosted, isTemplateBuilder ? TEMPLATE_BUILD_STORAGE_MIB : undefined)
         createdSandboxId = info.sandboxId
         if (piAgentTemplate) await this.ensurePiAgentTerminalReady(info.sandboxId)
+        userMetadata = extractUserMetadata(body.metadata)
+        const effectiveIdleTimeoutSeconds =
+          policyIdleTimeout !== undefined && policyIdleTimeout > 0
+            ? body.idleTimeoutSeconds !== undefined
+              ? Math.min(body.idleTimeoutSeconds, policyIdleTimeout)
+              : policyIdleTimeout
+            : body.idleTimeoutSeconds
+        const effectivePausedTtlSeconds =
+          policyPausedTtl !== undefined && policyPausedTtl > 0
+            ? body.pausedTtlSeconds !== undefined && body.pausedTtlSeconds > 0
+              ? Math.min(body.pausedTtlSeconds, policyPausedTtl)
+              : policyPausedTtl
+            : (body.pausedTtlSeconds ?? this.defaultPausedTtlSeconds)
+        record = {
+          sandboxId: info.sandboxId,
+          ownerSub: user.sub,
+          organizationId: user.organizationId ?? null,
+          projectId,
+          template: info.templateId || template,
+          createdAt: info.startedAt,
+          timeoutSeconds: effectiveTimeoutSeconds,
+          ...(effectiveHardMaxLifetime !== null && effectiveHardMaxLifetime !== undefined && effectiveHardMaxLifetime > 0
+            ? { hardMaxLifetimeSeconds: effectiveHardMaxLifetime }
+            : {}),
+          exposure,
+          autoPause,
+          state: info.state ?? 'running',
+          lastActivityAt: info.startedAt,
+          ...(effectiveIdleTimeoutSeconds === undefined ? {} : { idleTimeoutSeconds: effectiveIdleTimeoutSeconds }),
+          pausedTtlSeconds: effectivePausedTtlSeconds,
+          ...(userMetadata === undefined ? {} : { metadata: userMetadata }),
+          ...(isBuilder ? { isBuilder: true } : {}),
+          ...(isTemplateBuilder ? { isTemplateBuilder: true } : {}),
+          ...(isVelos ? { isVelos: true } : {}),
+          ...(isManagedDatabase ? { isManagedDatabase: true } : {}),
+          ...(body.network === undefined || isEmptyPolicy(body.network) ? {} : { network: { policy: toPolicyView(body.network), appliedAt: new Date().toISOString() } }),
+          ...(body.autoResume === undefined ? {} : { autoResume: body.autoResume }),
+        }
+        await this.tokenStore.upsert({
+          sandboxId: info.sandboxId,
+          exposure,
+          trafficToken: info.trafficAccessToken ?? null,
+          createdAt: Date.now(),
+          configuration: this.durableConfiguration(record),
+        })
+        this.sandboxes.set(info.sandboxId, record)
       } catch (error) {
         if (createdSandboxId) {
+          this.sandboxes.delete(createdSandboxId)
           try {
             await this.driver.kill(createdSandboxId)
             await hosted?.discarded?.(createdSandboxId)
           } catch (cleanupError) {
-            this.log.error({ sandboxId: createdSandboxId, err: cleanupError }, 'failed to reclaim Pi Agent sandbox whose terminal did not become ready')
+            this.log.error({ sandboxId: createdSandboxId, err: cleanupError }, 'failed to reclaim sandbox after post-boot initialization failure')
           } finally {
             this.driver.forget(createdSandboxId)
           }
@@ -2106,58 +2234,11 @@ export class CubeSandboxService {
         this.releaseProjectPending(projectId)
         this.releaseTenantPending(claimedTenantKey)
       }
-
-      userMetadata = extractUserMetadata(body.metadata)
-      const effectiveIdleTimeoutSeconds =
-        policyIdleTimeout !== undefined && policyIdleTimeout > 0
-          ? body.idleTimeoutSeconds !== undefined
-            ? Math.min(body.idleTimeoutSeconds, policyIdleTimeout)
-            : policyIdleTimeout
-          : body.idleTimeoutSeconds
-      const effectivePausedTtlSeconds =
-        policyPausedTtl !== undefined && policyPausedTtl > 0
-          ? body.pausedTtlSeconds !== undefined && body.pausedTtlSeconds > 0
-            ? Math.min(body.pausedTtlSeconds, policyPausedTtl)
-            : policyPausedTtl
-          : (body.pausedTtlSeconds ?? this.defaultPausedTtlSeconds)
-      record = {
-        sandboxId: info.sandboxId,
-        ownerSub: user.sub,
-        organizationId: user.organizationId ?? null,
-        projectId,
-        template: info.templateId || template,
-        createdAt: info.startedAt,
-        timeoutSeconds: effectiveTimeoutSeconds,
-        ...(effectiveHardMaxLifetime !== null && effectiveHardMaxLifetime !== undefined && effectiveHardMaxLifetime > 0
-          ? { hardMaxLifetimeSeconds: effectiveHardMaxLifetime }
-          : {}),
-        exposure,
-        autoPause,
-        state: info.state ?? 'running',
-        lastActivityAt: info.startedAt,
-        ...(effectiveIdleTimeoutSeconds === undefined ? {} : { idleTimeoutSeconds: effectiveIdleTimeoutSeconds }),
-        pausedTtlSeconds: effectivePausedTtlSeconds,
-        ...(userMetadata === undefined ? {} : { metadata: userMetadata }),
-        ...(isBuilder ? { isBuilder: true } : {}),
-        ...(isTemplateBuilder ? { isTemplateBuilder: true } : {}),
-        ...(isVelos ? { isVelos: true } : {}),
-        ...(isManagedDatabase ? { isManagedDatabase: true } : {}),
-        ...(body.network === undefined || isEmptyPolicy(body.network) ? {} : { network: { policy: toPolicyView(body.network), appliedAt: new Date().toISOString() } }),
-        ...(body.autoResume === undefined ? {} : { autoResume: body.autoResume }),
-      }
-      this.sandboxes.set(info.sandboxId, record)
     } finally {
       releaseTemplateBuildSlot?.()
     }
     if (record.idleTimeoutSeconds !== undefined) {
       this.lastUpstreamIdleRefreshAt.set(info.sandboxId, Date.now())
-    }
-    const token = {
-      sandboxId: info.sandboxId,
-      exposure,
-      trafficToken: info.trafficAccessToken ?? null,
-      createdAt: Date.now(),
-      configuration: this.durableConfiguration(record),
     }
     const usage = {
       subjectId: subject,
@@ -2174,7 +2255,6 @@ export class CubeSandboxService {
       openedByKeyId: this.billing.credentialKeyOf(user),
       projectId: projectId ?? undefined,
     }
-    await this.tokenStore.upsert(token)
     await this.billing.recorder.sandboxStarted(usage)
     await this.events.publish({
       type: 'sandbox.created', subjectId: subject,
@@ -2230,11 +2310,9 @@ export class CubeSandboxService {
     assertNoReservedMetadata(body.metadata)
     const parent = await this.assertOwnedSandbox(user, sandboxId)
     const subject = parent.organizationId ?? parent.ownerSub
-    return this.withAdmission(
-      user.sub,
-      parent.projectId,
+    return this.withResourceLocks(
+      [...this.admissionKeys(user.sub, parent.projectId, subject), `sandbox-op:${sandboxId}`],
       () => this.forkSandboxAdmitted(user, sandboxId, body, startClass),
-      subject,
     )
   }
 
@@ -2316,6 +2394,22 @@ export class CubeSandboxService {
     const inheritedNetwork: SandboxNetworkPolicy = body.network ?? inheritedPolicy as SandboxNetworkPolicy | undefined ?? { allowInternetAccess: false, allowOut: [], denyOut: ['0.0.0.0/0'], rules: [] }
     const forkNetwork = this.miningPoolBlockEnabled && ANTI_MINING_DENY_TARGETS.length > 0 ? mergeAntiMiningDenyOut(inheritedNetwork) : inheritedNetwork
     const timeoutSeconds = body.timeoutSeconds
+    // Resolve durable exposure & start class BEFORE snapshotting or claiming pending slots so a
+    // transient lookup error never leaks a billed snapshot or permanent concurrency slots, and a
+    // missing token row never silently downgrades a restricted parent to public.
+    const parentExposure = (await this.tokenStore.get(sandboxId))?.exposure ?? parent.exposure ?? 'restricted'
+    const effectiveForkTimeoutSeconds =
+      this.billing.enforcesEntitlements &&
+      !isManagedDatabase &&
+      hardMaxLifetime !== null &&
+      hardMaxLifetime !== undefined &&
+      hardMaxLifetime > 0
+        ? (timeoutSeconds === -1 ? hardMaxLifetime : Math.min(timeoutSeconds, hardMaxLifetime))
+        : timeoutSeconds
+    const effectiveStartClass: SandboxStartClass = startClass === 'paid'
+      ? 'paid'
+      : (await this.billing.startClassFor?.(subject)) ?? 'free'
+
     const snapshotName = body.snapshotName ?? `fork-${sandboxId.slice(0, 8)}-${Date.now()}`
     const snapshot = await this.cubeApi.createSnapshot(sandboxId, { name: snapshotName, ...(body.snapshotMode === undefined ? {} : { mode: body.snapshotMode }) })
     const createdAt = new Date().toISOString()
@@ -2346,13 +2440,6 @@ export class CubeSandboxService {
       Object.entries(parentInfo.metadata ?? {}).filter(([key]) => !isInternalMetadataKey(key)),
     )
 
-    // Exposure is inherited, and read from the durable store rather than the
-    // in-memory record: the record dies with a restart, and a fork whose parent
-    // was restricted quietly coming up public is the one downgrade this feature
-    // exists to prevent. No row means pre-feature or foreign — public by
-    // construction, since upstream's own default is public.
-    const parentExposure = (await this.tokenStore.get(sandboxId))?.exposure ?? 'public'
-
     this.pendingCreates.set(user.sub, (this.pendingCreates.get(user.sub) ?? 0) + 1)
     this.subjectPending.set(subject, (this.subjectPending.get(subject) ?? 0) + 1)
     if (parent.projectId !== null) {
@@ -2361,18 +2448,9 @@ export class CubeSandboxService {
     if (claimedTenantKey !== null) {
       this.tenantPending.set(claimedTenantKey, (this.tenantPending.get(claimedTenantKey) ?? 0) + 1)
     }
-    const effectiveForkTimeoutSeconds =
-      this.billing.enforcesEntitlements &&
-      !isManagedDatabase &&
-      hardMaxLifetime !== null &&
-      hardMaxLifetime !== undefined &&
-      hardMaxLifetime > 0
-        ? (timeoutSeconds === -1 ? hardMaxLifetime : Math.min(timeoutSeconds, hardMaxLifetime))
-        : timeoutSeconds
-    const effectiveStartClass: SandboxStartClass = startClass === 'paid'
-      ? 'paid'
-      : (await this.billing.startClassFor?.(subject)) ?? 'free'
     let info: DriverSandboxInfo
+    let record: SandboxRecord
+    let createdSandboxId: string | undefined
     try {
       info = await this.bootSandbox(effectiveStartClass, {
         template: snapshot.snapshotID,
@@ -2392,10 +2470,52 @@ export class CubeSandboxService {
         exposure: parentExposure,
         network: forkNetwork,
       }, parentInfo.memoryMB)
+      createdSandboxId = info.sandboxId
+
+      record = {
+        sandboxId: info.sandboxId,
+        ownerSub: user.sub,
+        organizationId: user.organizationId ?? null,
+        projectId: parent.projectId,
+        template: info.templateId || snapshot.snapshotID,
+        createdAt: info.startedAt,
+        timeoutSeconds: effectiveForkTimeoutSeconds,
+        ...(hardMaxLifetime !== null && hardMaxLifetime !== undefined && hardMaxLifetime > 0
+          ? { hardMaxLifetimeSeconds: hardMaxLifetime }
+          : {}),
+        ...(isManagedDatabase ? { isManagedDatabase: true } : {}),
+        exposure: parentExposure,
+        state: info.state ?? 'running',
+        lastActivityAt: info.startedAt,
+        ...(parent.idleTimeoutSeconds === undefined ? {} : { idleTimeoutSeconds: parent.idleTimeoutSeconds }),
+        ...(parent.pausedTtlSeconds === undefined ? {} : { pausedTtlSeconds: parent.pausedTtlSeconds }),
+        ...(forkUserMetadata === undefined ? {} : { metadata: forkUserMetadata }),
+        network: { policy: toPolicyView(forkNetwork), appliedAt: new Date().toISOString() },
+        ...(parent.autoPause === undefined ? {} : { autoPause: parent.autoPause }),
+        ...(parent.autoResume === undefined ? {} : { autoResume: parent.autoResume }),
+      }
+      // The child's own token is a different secret from the parent's, and arrives
+      // here exactly once — persist BEFORE admitting the sandbox so a DB failure reclaims the VM & snapshot.
+      await this.tokenStore.upsert({
+        sandboxId: info.sandboxId,
+        exposure: parentExposure,
+        trafficToken: info.trafficAccessToken ?? null,
+        createdAt: Date.now(),
+        configuration: this.durableConfiguration(record),
+      })
+      this.sandboxes.set(info.sandboxId, record)
     } catch (error) {
-      // Nothing references the snapshot yet, so this is the one moment it can be
-      // removed. Best effort: the fork has already failed and the caller should hear
-      // why, not about the cleanup.
+      if (createdSandboxId) {
+        this.sandboxes.delete(createdSandboxId)
+        try {
+          await this.driver.kill(createdSandboxId)
+        } catch (killError) {
+          this.log.error({ sandboxId: createdSandboxId, err: killError }, 'failed to reclaim forked sandbox after persistence failure')
+        } finally {
+          this.driver.forget(createdSandboxId)
+        }
+      }
+      // Nothing references the snapshot anymore, so remove it best-effort.
       try {
         await this.cubeApi.deleteTemplate(snapshot.snapshotID)
         await this.storageStore.delete('snapshot', snapshot.snapshotID)
@@ -2415,39 +2535,6 @@ export class CubeSandboxService {
       this.releaseProjectPending(parent.projectId)
       this.releaseTenantPending(claimedTenantKey)
     }
-
-    const record: SandboxRecord = {
-      sandboxId: info.sandboxId,
-      ownerSub: user.sub,
-      organizationId: user.organizationId ?? null,
-      projectId: parent.projectId,
-      template: info.templateId || snapshot.snapshotID,
-      createdAt: info.startedAt,
-      timeoutSeconds: effectiveForkTimeoutSeconds,
-      ...(hardMaxLifetime !== null && hardMaxLifetime !== undefined && hardMaxLifetime > 0
-        ? { hardMaxLifetimeSeconds: hardMaxLifetime }
-        : {}),
-      ...(isManagedDatabase ? { isManagedDatabase: true } : {}),
-      exposure: parentExposure,
-      state: info.state ?? 'running',
-      lastActivityAt: info.startedAt,
-      ...(parent.idleTimeoutSeconds === undefined ? {} : { idleTimeoutSeconds: parent.idleTimeoutSeconds }),
-      ...(parent.pausedTtlSeconds === undefined ? {} : { pausedTtlSeconds: parent.pausedTtlSeconds }),
-      ...(forkUserMetadata === undefined ? {} : { metadata: forkUserMetadata }),
-      network: { policy: toPolicyView(forkNetwork), appliedAt: new Date().toISOString() },
-      ...(parent.autoPause === undefined ? {} : { autoPause: parent.autoPause }),
-      ...(parent.autoResume === undefined ? {} : { autoResume: parent.autoResume }),
-    }
-    this.sandboxes.set(info.sandboxId, record)
-    // The child's own token is a different secret from the parent's, and arrives
-    // here exactly once — same store-or-lose-it rule as a create.
-    await this.tokenStore.upsert({
-      sandboxId: info.sandboxId,
-      exposure: parentExposure,
-      trafficToken: info.trafficAccessToken ?? null,
-      createdAt: Date.now(),
-      configuration: this.durableConfiguration(record),
-    })
     await this.billing.recorder.sandboxStarted({
       subjectId: subject,
       sandboxId: info.sandboxId,
@@ -2570,27 +2657,29 @@ export class CubeSandboxService {
     sandboxId: string,
     policy: SandboxNetworkPolicy,
   ): Promise<SandboxNetworkState> {
-    const record = await this.assertOwnedSandbox(user, sandboxId)
-    const applied = await this.applyNetworkPolicy(record, policy)
-    // Replacing the egress policy is a security-boundary change — an operator
-    // asking "who opened this machine to the internet" is asking the audit
-    // log. Rule counts and the default, never rule bodies: a credential can
-    // hide in those, and this row is the most-copied file in the deployment.
-    this.audit.record(user, {
-      action: 'sandbox.network_policy',
-      resourceType: 'sandbox',
-      resourceId: sandboxId,
-      details: {
-        ruleCount: policy.rules?.length ?? 0,
-        allowInternetAccess: policy.allowInternetAccess,
-      },
+    return this.withResourceLocks([`sandbox-op:${sandboxId}`], async () => {
+      const record = await this.assertOwnedSandbox(user, sandboxId)
+      const applied = await this.applyNetworkPolicy(record, policy)
+      // Replacing the egress policy is a security-boundary change — an operator
+      // asking "who opened this machine to the internet" is asking the audit
+      // log. Rule counts and the default, never rule bodies: a credential can
+      // hide in those, and this row is the most-copied file in the deployment.
+      this.audit.record(user, {
+        action: 'sandbox.network_policy',
+        resourceType: 'sandbox',
+        resourceId: sandboxId,
+        details: {
+          ruleCount: policy.rules?.length ?? 0,
+          allowInternetAccess: policy.allowInternetAccess,
+        },
+      })
+      return {
+        sandboxId,
+        known: true,
+        appliedAt: applied.appliedAt,
+        policy: applied.policy,
+      }
     })
-    return {
-      sandboxId,
-      known: true,
-      appliedAt: applied.appliedAt,
-      policy: applied.policy,
-    }
   }
 
   /**
@@ -2857,7 +2946,7 @@ export class CubeSandboxService {
       counted.add(info.sandboxId)
       const record = this.sandboxes.get(info.sandboxId)
       if (record === undefined) continue
-      record.state = info.state
+      this.syncObservedState(record, info.state)
       if (user.keyProjectId !== undefined && record.projectId !== user.keyProjectId) continue
       if ((record.organizationId ?? undefined) !== user.organizationId) continue
       const state: keyof SandboxActivityCounts = info.state
@@ -2884,10 +2973,7 @@ export class CubeSandboxService {
     // from a list read.
     for (const [sandboxId, record] of accessible) {
       if (!seen.has(sandboxId) && record.ownerSub === user.sub) {
-        this.sandboxes.delete(sandboxId)
-        this.lastUpstreamIdleRefreshAt.delete(sandboxId)
-        this.driver.forget(sandboxId)
-        this.forgetExposure(sandboxId)
+        this.evictLocalRecord(record)
       }
     }
 
@@ -2918,7 +3004,7 @@ export class CubeSandboxService {
       counted.add(info.sandboxId)
       const record = this.sandboxes.get(info.sandboxId)
       if (record === undefined) continue
-      record.state = info.state
+      this.syncObservedState(record, info.state)
       if ((record.organizationId ?? record.ownerSub) !== subject) continue
       if (user.keyProjectId !== undefined && record.projectId !== user.keyProjectId) continue
       if (record.isBuilder) continue
@@ -3009,7 +3095,7 @@ export class CubeSandboxService {
     for (const info of upstream) {
       const record = accessible.get(info.sandboxId)
       if (record === undefined) continue
-      record.state = info.state
+      this.syncObservedState(record, info.state)
       if (query.projectId !== undefined && record.projectId !== query.projectId) continue
       if (query.state !== undefined && info.state !== query.state) continue
       totalSandboxes += 1
@@ -3189,6 +3275,7 @@ export class CubeSandboxService {
   async getSandbox(user: AuthenticatedUser, sandboxId: string): Promise<SandboxDetailDto> {
     const record = await this.assertOwnedSandbox(user, sandboxId)
     const info = await this.driver.getInfo(sandboxId)
+    this.syncObservedState(record, info.state)
     const dto: SandboxDetailDto = {
       ...this.toDto(info, record),
       ...(record.idleTimeoutSeconds === undefined ? {} : { idleTimeoutSeconds: record.idleTimeoutSeconds }),
@@ -3228,14 +3315,35 @@ export class CubeSandboxService {
     sandboxId: string,
     body: AttachSandboxVolumeBody,
   ): Promise<void> {
-    await this.assertOwnedSandboxBudget(user, sandboxId)
+    const record = await this.assertOwnedSandboxBudget(user, sandboxId)
+    if (record.isTemplateBuilder) {
+      throw conflict('Build sandboxes must not mount persistent customer volumes.')
+    }
     const volume = await this.assertOwnedVolume(user, body.volumeId)
     const catalogService = await this.catalogVolumeService?.(volume.volumeId)
     const catalogActor = hostedReleaseActor in user && hostedCatalogVolume in user ? user[hostedCatalogVolume] : undefined
     if (catalogService !== catalogActor) {
       throw conflict('This volume is reserved for a catalog app.')
     }
-    await this.withResourceLocks([`volume:${volume.volumeId}`], async () => {
+    await this.withResourceLocks([`sandbox-op:${sandboxId}`, `volume:${volume.volumeId}`], async () => {
+      const current = await this.assertOwnedSandboxBudget(user, sandboxId)
+      if (current.isTemplateBuilder) {
+        throw conflict('Build sandboxes must not mount persistent customer volumes.')
+      }
+      const liveInfo = await this.driver.getInfo(sandboxId)
+      if (liveInfo.metadata.corevelosHostedRelease && catalogActor === undefined) {
+        throw conflict('Managed release runtimes do not accept ad-hoc volume mounts.')
+      }
+      const existingMounts = liveInfo.volumeMounts ?? []
+      if (existingMounts.length >= MAX_VOLUME_MOUNTS_PER_SANDBOX) {
+        throw badRequest(`A sandbox may mount at most ${MAX_VOLUME_MOUNTS_PER_SANDBOX} persistent volumes.`)
+      }
+      if (existingMounts.some((m) => m.name === volume.volumeId)) {
+        throw conflict(`Volume "${volume.volumeId}" is already mounted on sandbox ${sandboxId}.`)
+      }
+      if (existingMounts.some((m) => m.path === body.path)) {
+        throw conflict(`Mount path "${body.path}" is already in use on sandbox ${sandboxId}.`)
+      }
       await this.assertOwnedVolume(user, volume.volumeId)
       await this.cubeApi.attachSandboxVolume(sandboxId, {
         volumeID: volume.volumeId,
@@ -3267,6 +3375,9 @@ export class CubeSandboxService {
    * public by upstream's own default.
    */
   async getExposedPort(user: AuthenticatedUser, sandboxId: string, port: number) {
+    if (port === 49983 || port === 49999) {
+      throw forbidden('Internal sandbox agent ports (49983, 49999) are not accessible.')
+    }
     const record = await this.assertOwnedSandbox(user, sandboxId)
     if (record.exposure !== 'public') throw badRequest('Direct TCP port mappings require public exposure. Restricted sandboxes use authenticated preview URLs.')
     const value = await this.cubeApi.getExposedPort(sandboxId, port)
@@ -3354,101 +3465,113 @@ export class CubeSandboxService {
       const requestedMemoryMib = preWakeInfo?.memoryMB
 
       let claimed = false
-      await this.withAdmission(record.ownerSub, record.projectId, async () => {
-        if (record.state !== 'paused') return
-        await this.assertCreateEntitlements(subject, syntheticOwner, {
-          isBuilder: record.isBuilder === true,
-          isVelos: record.isVelos === true,
-          ...(requestedCpuMilli !== undefined ? { requestedCpuMilli } : {}),
-          ...(requestedMemoryMib !== undefined ? { requestedMemoryMib } : {}),
-        })
-        if (record.projectId !== null) {
-          const limits = await this.projectResolver.projectLimits(record.projectId)
-          if (limits?.maxConcurrentSandboxes != null && this.projectUsage(record.projectId) > limits.maxConcurrentSandboxes) {
-            throw quotaExceeded('This project exceeds its sandbox ceiling. Remove a sandbox before resuming.', { reason: 'project_concurrency', projectId: record.projectId, limit: limits.maxConcurrentSandboxes })
+      await this.withResourceLocks(
+        [...this.admissionKeys(record.ownerSub, record.projectId, subject), `sandbox-op:${record.sandboxId}`],
+        async () => {
+          if (!this.sandboxes.has(record.sandboxId)) throw sandboxNotFound(record.sandboxId)
+          if (record.state !== 'paused') return
+          if (record.isTemplateBuilder) {
+            throw conflict('Disposable template build VMs cannot be auto-resumed.')
           }
-          if (limits) await this.billing.assertProjectSpend(subject, record.projectId, limits.monthlySpendCapMicros)
-        }
-        if (tenantId && record.projectId !== null && this.tenantQuotas) {
-          await this.tenantQuotas.assertTenantCanStart(
-            subject,
-            record.projectId,
-            tenantId,
-            this.tenantRunningCount(subject, record.projectId, tenantId),
-            async () => {
-              await this.pauseTenantSandboxes(subject, record.projectId!, tenantId)
-            },
-          )
-        }
-        if (record.isVelos) this.subjectVelosPending.set(subject, (this.subjectVelosPending.get(subject) ?? 0) + 1)
-        else if (!record.isBuilder) this.subjectPending.set(subject, (this.subjectPending.get(subject) ?? 0) + 1)
-        if (claimedTenantKey !== null) this.tenantPending.set(claimedTenantKey, (this.tenantPending.get(claimedTenantKey) ?? 0) + 1)
-        claimed = true
-      }, subject)
+          await this.assertCreateEntitlements(subject, syntheticOwner, {
+            isBuilder: record.isBuilder === true,
+            isVelos: record.isVelos === true,
+            ...(requestedCpuMilli !== undefined ? { requestedCpuMilli } : {}),
+            ...(requestedMemoryMib !== undefined ? { requestedMemoryMib } : {}),
+          })
+          if (record.projectId !== null) {
+            const limits = await this.projectResolver.projectLimits(record.projectId)
+            if (limits?.maxConcurrentSandboxes != null && this.projectUsage(record.projectId) > limits.maxConcurrentSandboxes) {
+              throw quotaExceeded('This project exceeds its sandbox ceiling. Remove a sandbox before resuming.', { reason: 'project_concurrency', projectId: record.projectId, limit: limits.maxConcurrentSandboxes })
+            }
+            if (limits) await this.billing.assertProjectSpend(subject, record.projectId, limits.monthlySpendCapMicros)
+          }
+          if (tenantId && record.projectId !== null && this.tenantQuotas) {
+            await this.tenantQuotas.assertTenantCanStart(
+              subject,
+              record.projectId,
+              tenantId,
+              this.tenantRunningCount(subject, record.projectId, tenantId),
+              async () => {
+                await this.pauseTenantSandboxes(subject, record.projectId!, tenantId)
+              },
+            )
+          }
+          if (record.isVelos) this.subjectVelosPending.set(subject, (this.subjectVelosPending.get(subject) ?? 0) + 1)
+          else if (!record.isBuilder) this.subjectPending.set(subject, (this.subjectPending.get(subject) ?? 0) + 1)
+          if (claimedTenantKey !== null) this.tenantPending.set(claimedTenantKey, (this.tenantPending.get(claimedTenantKey) ?? 0) + 1)
+          claimed = true
+        },
+      )
       if (!claimed) return { woken: false }
 
       const started = performance.now()
       try {
-        const baseTimeoutSeconds = record.timeoutSeconds ?? this.defaultSandboxTimeoutSeconds
-        let timeoutSeconds = baseTimeoutSeconds
-        if (this.billing.enforcesEntitlements && !record.isManagedDatabase) {
-          const hardMax = (await this.billing.hardMaxLifetimeSecondsFor?.(subject)) ?? record.hardMaxLifetimeSeconds ?? null
-          if (hardMax !== null && hardMax > 0) {
-            const maxRemaining = this.remainingHardLifetimeSeconds(record.createdAt, hardMax)
-            if (maxRemaining <= 0) {
-              throw this.hardMaxLifetimeConflict()
+        return await this.withResourceLocks([`sandbox-op:${record.sandboxId}`], async () => {
+          if (!this.sandboxes.has(record.sandboxId)) throw sandboxNotFound(record.sandboxId)
+          if (record.state !== 'paused') return { woken: false }
+          const baseTimeoutSeconds = record.timeoutSeconds ?? this.defaultSandboxTimeoutSeconds
+          let timeoutSeconds = baseTimeoutSeconds
+          if (this.billing.enforcesEntitlements && !record.isManagedDatabase) {
+            const hardMax = (await this.billing.hardMaxLifetimeSecondsFor?.(subject)) ?? record.hardMaxLifetimeSeconds ?? null
+            if (hardMax !== null && hardMax > 0) {
+              const maxRemaining = this.remainingHardLifetimeSeconds(record.createdAt, hardMax)
+              if (maxRemaining <= 0) {
+                throw this.hardMaxLifetimeConflict()
+              }
+              const finiteBase = baseTimeoutSeconds > 0 ? baseTimeoutSeconds : this.defaultSandboxTimeoutSeconds
+              timeoutSeconds = Math.min(finiteBase, maxRemaining)
+              record.hardMaxLifetimeSeconds = hardMax
             }
-            const finiteBase = baseTimeoutSeconds > 0 ? baseTimeoutSeconds : this.defaultSandboxTimeoutSeconds
-            timeoutSeconds = Math.min(finiteBase, maxRemaining)
-            record.hardMaxLifetimeSeconds = hardMax
           }
-        }
-        const startClass: SandboxStartClass = (await this.billing.startClassFor?.(subject)) ?? 'free'
-        try {
-          await this.wakeSandbox(
-            record.sandboxId,
-            {
-              timeout: timeoutSeconds,
-              ...(record.autoPause === undefined ? {} : { autoPause: record.autoPause }),
-            },
-            startClass,
-          )
-        } catch (error) {
-          if (!(error instanceof AppError) || error.statusCode !== 400) throw error
-          const info = await this.driver.getInfo(record.sandboxId).catch(() => undefined)
-          if (info?.state !== 'running') throw error
-        }
-        const wakeLatencyMs = Math.max(0, Math.round(performance.now() - started))
-        this.driver.forget(record.sandboxId)
-        record.state = 'running'
-        record.timeoutSeconds = timeoutSeconds
-        delete record.pausedAt
-        record.lastWakeLatencyMs = wakeLatencyMs
-        record.lastActivityAt = new Date().toISOString()
-        this.lastUpstreamIdleRefreshAt.set(record.sandboxId, Date.now())
-        await this.tokenStore.setConfiguration(record.sandboxId, this.durableConfiguration(record)).catch(() => {})
+          const startClass: SandboxStartClass = (await this.billing.startClassFor?.(subject)) ?? 'free'
+          try {
+            await this.wakeSandbox(
+              record.sandboxId,
+              {
+                timeout: timeoutSeconds,
+                ...(record.autoPause === undefined ? {} : { autoPause: record.autoPause }),
+              },
+              startClass,
+            )
+          } catch (error) {
+            if (!(error instanceof AppError) || error.statusCode !== 400) throw error
+            const info = await this.driver.getInfo(record.sandboxId).catch(() => undefined)
+            if (info?.state !== 'running') throw error
+          }
+          if (!this.sandboxes.has(record.sandboxId)) throw sandboxNotFound(record.sandboxId)
+          const wakeLatencyMs = Math.max(0, Math.round(performance.now() - started))
+          this.driver.forget(record.sandboxId)
+          record.state = 'running'
+          record.timeoutSeconds = timeoutSeconds
+          delete record.pausedAt
+          record.lastWakeLatencyMs = wakeLatencyMs
+          record.lastActivityAt = new Date().toISOString()
+          this.lastUpstreamIdleRefreshAt.set(record.sandboxId, Date.now())
+          await this.tokenStore.setConfiguration(record.sandboxId, this.durableConfiguration(record)).catch(() => {})
 
-        const resumedInfo = await this.driver.getInfo(record.sandboxId).catch(() => undefined)
-        await this.billing.recorder.sandboxResumed({
-          subjectId: subject,
-          sandboxId: record.sandboxId,
-          allocation: this.billing.allocationOf(resumedInfo ?? {}),
-          attributes: {
-            template: resumedInfo?.templateId || record.template,
-            source: 'auto_wake',
-            ...(record.metadata?.run_id ? { run_id: record.metadata.run_id } : {}),
-            ...(record.metadata?.tenant_id ? { tenant_id: record.metadata.tenant_id } : {}),
-          },
-          projectId: record.projectId ?? undefined,
+          const resumedInfo = await this.driver.getInfo(record.sandboxId).catch(() => undefined)
+          await this.billing.recorder.sandboxResumed({
+            subjectId: subject,
+            sandboxId: record.sandboxId,
+            allocation: this.billing.allocationOf(resumedInfo ?? {}),
+            attributes: {
+              template: resumedInfo?.templateId || record.template,
+              source: 'auto_wake',
+              ...(record.metadata?.run_id ? { run_id: record.metadata.run_id } : {}),
+              ...(record.metadata?.tenant_id ? { tenant_id: record.metadata.tenant_id } : {}),
+            },
+            projectId: record.projectId ?? undefined,
+          })
+          await this.events.publish({
+            type: 'sandbox.resumed',
+            subjectId: subject,
+            ...(record.projectId === null ? {} : { projectId: record.projectId }),
+            sandboxId: record.sandboxId,
+          })
+          this.log.info({ sandboxId: record.sandboxId, wakeLatencyMs }, 'sandbox auto-woken on traffic')
+          return { woken: true, wakeLatencyMs }
         })
-        await this.events.publish({
-          type: 'sandbox.resumed',
-          subjectId: subject,
-          ...(record.projectId === null ? {} : { projectId: record.projectId }),
-          sandboxId: record.sandboxId,
-        })
-        this.log.info({ sandboxId: record.sandboxId, wakeLatencyMs }, 'sandbox auto-woken on traffic')
-        return { woken: true, wakeLatencyMs }
       } finally {
         if (record.isVelos) this.releaseSubjectVelosPending(subject)
         else if (!record.isBuilder) this.releaseSubjectPending(subject)
@@ -3481,14 +3604,25 @@ export class CubeSandboxService {
   }> {
     const record = this.sandboxes.get(sandboxId) ?? await this.recoverOne(sandboxId)
     if (!record) throw sandboxNotFound(sandboxId)
+    let domain = this.e2bDomain
+    // Sync live state before assuming running so a Cube-auto-paused VM triggers transparent wake
+    // and enforces resume entitlements/quotas instead of hitting a paused backend or bypassing policy.
+    try {
+      const liveInfo = await this.driver.getInfo(sandboxId)
+      if (liveInfo.domain) domain = liveInfo.domain
+      this.syncObservedState(record, liveInfo.state)
+    } catch {
+      // Fall back to cached record state when live info read fails.
+    }
     const wake = await this.ensureRunningForTraffic(record)
     this.touchActivity(sandboxId)
     const stored = await this.tokenStore.get(sandboxId)
-    let domain = this.e2bDomain
-    try {
-      domain = (await this.driver.getInfo(sandboxId)).domain ?? domain
-    } catch {
-      // Fallback to configured domain when live info read fails.
+    if (wake.woken) {
+      try {
+        domain = (await this.driver.getInfo(sandboxId)).domain ?? domain
+      } catch {
+        // Fallback to previously resolved domain.
+      }
     }
     return {
       domain,
@@ -3639,6 +3773,21 @@ export class CubeSandboxService {
    */
   async sweepIdleLifecycle(nowMs = Date.now()): Promise<IdleSweepResult> {
     const result: IdleSweepResult = { paused: [], reclaimed: [], errors: 0 }
+    await this.recoverSandboxes().catch(() => {})
+
+    // Reconcile live states once per sweep so sandboxes auto-paused natively by Cube
+    // receive `pausedAt` and become eligible for `pausedTtlSeconds` reclamation.
+    const liveList = await this.driver.list().catch(() => null)
+    if (liveList !== null) {
+      const liveById = new Map(liveList.map((info) => [info.sandboxId, info] as const))
+      for (const record of [...this.sandboxes.values()]) {
+        if (record.isBuilder) continue
+        const found = liveById.get(record.sandboxId)
+        if (found) {
+          this.syncObservedState(record, found.state, nowMs)
+        }
+      }
+    }
 
     for (const record of [...this.sandboxes.values()]) {
       if (record.isBuilder) continue
@@ -3920,17 +4069,15 @@ export class CubeSandboxService {
   private async killOwnedRecord(record: SandboxRecord, subjectId = record.organizationId ?? record.ownerSub): Promise<void> {
     const { sandboxId, ownerSub } = record
     const projectId = record.projectId ?? undefined
-    try {
-      await this.driver.kill(sandboxId)
-      await this.billing.recorder.sandboxTerminated({ sandboxId })
-    } finally {
-      this.driver.forget(sandboxId)
-    }
-    this.sandboxes.delete(sandboxId)
-    this.lastUpstreamIdleRefreshAt.delete(sandboxId)
-    this.cpuAbuse.forget(sandboxId)
-    this.forgetExposure(sandboxId)
-    if (record.isTemplateBuilder) this.templateBuildQueue.notify()
+    await this.withResourceLocks([`sandbox-op:${sandboxId}`], async () => {
+      try {
+        await this.driver.kill(sandboxId)
+        await this.billing.recorder.sandboxTerminated({ sandboxId })
+      } finally {
+        this.driver.forget(sandboxId)
+      }
+      this.evictLocalRecord(record)
+    })
     this.log.info({ sandboxId, ownerSub }, 'sandbox killed')
     await this.events.publish({
       type: 'sandbox.killed', subjectId,
@@ -4152,6 +4299,23 @@ export class CubeSandboxService {
     const record = await this.assertOwnedSandbox(user, sandboxId)
     await this.autoWakeIfPaused(record)
     const entries = await this.driver.listFiles(sandboxId, query.path, query.depth)
+    return { path: query.path, entries }
+  }
+
+  /**
+   * Passive directory listing for background `/files/watch` pollers: checks ownership
+   * without auto-waking paused sandboxes or stamping user activity so idle auto-pause still fires.
+   */
+  async listFilesPassive(
+    user: AuthenticatedUser,
+    sandboxId: string,
+    query: ListFilesQuery,
+  ): Promise<ListFilesResponse> {
+    const record = await this.assertOwnedSandbox(user, sandboxId)
+    if (record.state === 'paused') {
+      throw conflict(`Sandbox ${sandboxId} is paused. Resume it to watch files.`)
+    }
+    const entries = await this.rawDriver.listFiles(sandboxId, query.path, query.depth)
     return { path: query.path, entries }
   }
 
@@ -4581,34 +4745,36 @@ export class CubeSandboxService {
     sandboxId: string,
     body: RollbackBody,
   ): Promise<RollbackResponse> {
-    await this.assertOwnedSandboxBudget(user, sandboxId)
-    const snapshot = await this.assertOwnedSnapshot(user, body.snapshotId)
-    if (snapshot.sandboxId !== sandboxId) {
-      throw notFound(`Snapshot ${body.snapshotId} does not belong to sandbox ${sandboxId}.`)
-    }
+    return this.withResourceLocks([`sandbox-op:${sandboxId}`], async () => {
+      await this.assertOwnedSandboxBudget(user, sandboxId)
+      const snapshot = await this.assertOwnedSnapshot(user, body.snapshotId)
+      if (snapshot.sandboxId !== sandboxId) {
+        throw notFound(`Snapshot ${body.snapshotId} does not belong to sandbox ${sandboxId}.`)
+      }
 
-    const result = await this.cubeApi.rollbackSandbox(sandboxId, {
-      snapshotID: body.snapshotId,
-      ...(body.backend === undefined ? {} : { backend: body.backend }),
+      const result = await this.cubeApi.rollbackSandbox(sandboxId, {
+        snapshotID: body.snapshotId,
+        ...(body.backend === undefined ? {} : { backend: body.backend }),
+      })
+      // The guest disk moved under envd; the cached session is no longer valid.
+      this.driver.forget(sandboxId)
+      this.log.info({ sandboxId, snapshotId: body.snapshotId, ownerSub: user.sub }, 'sandbox rolled back')
+      // A rollback is a destructive, whole-machine change — exactly the kind of
+      // action an audit trail exists for, and one webhooks do not carry.
+      this.audit.record(user, {
+        action: 'sandbox.rollback',
+        resourceType: 'sandbox',
+        resourceId: sandboxId,
+        details: { snapshotId: body.snapshotId },
+      })
+      return {
+        status: 'restored',
+        sandboxId: result.sandboxID || sandboxId,
+        snapshotId: result.snapshotID || body.snapshotId,
+        ...(result.operationID ? { operationId: result.operationID } : {}),
+        ...(result.status ? { upstreamStatus: result.status } : {}),
+      }
     })
-    // The guest disk moved under envd; the cached session is no longer valid.
-    this.driver.forget(sandboxId)
-    this.log.info({ sandboxId, snapshotId: body.snapshotId, ownerSub: user.sub }, 'sandbox rolled back')
-    // A rollback is a destructive, whole-machine change — exactly the kind of
-    // action an audit trail exists for, and one webhooks do not carry.
-    this.audit.record(user, {
-      action: 'sandbox.rollback',
-      resourceType: 'sandbox',
-      resourceId: sandboxId,
-      details: { snapshotId: body.snapshotId },
-    })
-    return {
-      status: 'restored',
-      sandboxId: result.sandboxID || sandboxId,
-      snapshotId: result.snapshotID || body.snapshotId,
-      ...(result.operationID ? { operationId: result.operationID } : {}),
-      ...(result.status ? { upstreamStatus: result.status } : {}),
-    }
   }
 
   private async pauseRecordInternal(
@@ -4618,47 +4784,81 @@ export class CubeSandboxService {
   ): Promise<void> {
     const sandboxId = paused.sandboxId
     const subject = paused.organizationId ?? paused.ownerSub
-    if (paused.state !== 'paused' && reason !== 'tenant_spend_cap' && reason !== 'sustained_cpu_abuse') {
-      await this.billing.assertCanPauseSandbox?.(subject, this.subjectPausedUsage(subject))
-      const tenantId = paused.metadata?.tenant_id
-      if (tenantId && paused.projectId !== null && this.tenantQuotas) {
-        await this.tenantQuotas.assertTenantCanPause(
-          subject,
-          paused.projectId,
-          tenantId,
-          this.tenantPausedCount(subject, paused.projectId, tenantId),
-        )
+    const tenantId = paused.metadata?.tenant_id
+    const tenantPauseKey = tenantId && paused.projectId !== null ? this.tenantKey(subject, paused.projectId, tenantId) : null
+    const needsPauseAdmission = reason !== 'tenant_spend_cap' && reason !== 'sustained_cpu_abuse'
+
+    let reservedPause = false
+    if (needsPauseAdmission) {
+      await this.withResourceLocks([`pause-admission:${subject}`, `sandbox-op:${sandboxId}`], async () => {
+        if (!this.sandboxes.has(sandboxId)) throw sandboxNotFound(sandboxId)
+        if (paused.state === 'paused') return
+        await this.billing.assertCanPauseSandbox?.(subject, this.subjectPausedUsage(subject))
+        if (tenantId && paused.projectId !== null && this.tenantQuotas) {
+          await this.tenantQuotas.assertTenantCanPause(
+            subject,
+            paused.projectId,
+            tenantId,
+            this.tenantPausedCount(subject, paused.projectId, tenantId),
+          )
+        }
+        this.subjectPendingPauses.set(subject, (this.subjectPendingPauses.get(subject) ?? 0) + 1)
+        if (tenantPauseKey !== null) {
+          this.tenantPendingPauses.set(tenantPauseKey, (this.tenantPendingPauses.get(tenantPauseKey) ?? 0) + 1)
+        }
+        reservedPause = true
+      })
+    }
+
+    const executePause = async (): Promise<void> => {
+      if (!this.sandboxes.has(sandboxId)) throw sandboxNotFound(sandboxId)
+      await this.cubeApi.pauseSandbox(sandboxId)
+      if (!this.sandboxes.has(sandboxId)) return
+      paused.state = 'paused'
+      paused.pausedAt = new Date().toISOString()
+      await this.tokenStore.setConfiguration(sandboxId, this.durableConfiguration(paused)).catch(() => {})
+      // vCPU and RAM stop; the disk does not. The ledger closes the compute meters
+      // and leaves storage accruing, which is what a paused sandbox actually costs.
+      await this.billing.recorder.sandboxPaused({ sandboxId })
+      // envd is frozen with the VM; a later resume brings up a new session.
+      this.driver.forget(sandboxId)
+      this.cpuAbuse.forget(sandboxId)
+      this.log.info({ sandboxId, ownerSub: paused.ownerSub, reason }, 'sandbox paused')
+      await this.events.publish({
+        type: 'sandbox.paused',
+        subjectId: actor ? this.billing.subjectOf(actor) : subject,
+        ...(paused.projectId === null ? {} : { projectId: paused.projectId }),
+        sandboxId,
+      })
+      if (actor) {
+        this.audit.record(actor, {
+          action: 'sandbox.pause',
+          resourceType: 'sandbox',
+          resourceId: sandboxId,
+        })
       }
     }
-    await this.cubeApi.pauseSandbox(sandboxId)
-    paused.state = 'paused'
-    paused.pausedAt = new Date().toISOString()
-    await this.tokenStore.setConfiguration(sandboxId, this.durableConfiguration(paused)).catch(() => {})
-    // vCPU and RAM stop; the disk does not. The ledger closes the compute meters
-    // and leaves storage accruing, which is what a paused sandbox actually costs.
-    await this.billing.recorder.sandboxPaused({ sandboxId })
-    // envd is frozen with the VM; a later resume brings up a new session.
-    this.driver.forget(sandboxId)
-    this.cpuAbuse.forget(sandboxId)
-    this.log.info({ sandboxId, ownerSub: paused.ownerSub, reason }, 'sandbox paused')
-    await this.events.publish({
-      type: 'sandbox.paused',
-      subjectId: actor ? this.billing.subjectOf(actor) : subject,
-      ...(paused.projectId === null ? {} : { projectId: paused.projectId }),
-      sandboxId,
-    })
-    if (actor) {
-      this.audit.record(actor, {
-        action: 'sandbox.pause',
-        resourceType: 'sandbox',
-        resourceId: sandboxId,
-      })
+
+    try {
+      if (reason === 'tenant_spend_cap') {
+        await executePause()
+      } else {
+        await this.withResourceLocks([`sandbox-op:${sandboxId}`], executePause)
+      }
+    } finally {
+      if (reservedPause) {
+        this.releaseSubjectPendingPause(subject)
+        this.releaseTenantPendingPause(tenantPauseKey)
+      }
     }
   }
 
   /** Freeze the MicroVM (native CubeAPI, 204 with no body). */
   async pause(user: AuthenticatedUser, sandboxId: string): Promise<PauseResponse> {
     const paused = await this.assertOwnedSandbox(user, sandboxId)
+    if (paused.isTemplateBuilder) {
+      throw conflict('Disposable template build VMs cannot be paused.')
+    }
     if ((await this.driver.getInfo(sandboxId)).metadata.corevelosHostedRelease) throw conflict('Managed release runtimes cannot be paused.')
     await this.pauseRecordInternal(paused, 'manual', user)
     return { status: 'paused', sandboxId }
@@ -4675,17 +4875,23 @@ export class CubeSandboxService {
     startClass: SandboxStartClass = 'free',
   ): Promise<ResumeResponse> {
     const record = await this.assertOwnedSandbox(user, sandboxId)
+    // Join any in-flight auto-wake before entering resume admission so we never double-wake.
+    const inFlightWake = this.wakeInFlight.get(sandboxId)
+    if (inFlightWake) {
+      await inFlightWake.catch(() => undefined)
+    }
     const subject = record.organizationId ?? record.ownerSub
-    return this.withAdmission(
-      user.sub,
-      record.projectId,
+    return this.withResourceLocks(
+      [...this.admissionKeys(user.sub, record.projectId, subject), `sandbox-op:${sandboxId}`],
       () => this.resumeAdmitted(user, sandboxId, body, startClass),
-      subject,
     )
   }
 
   private async resumeAdmitted(user: AuthenticatedUser, sandboxId: string, body: ResumeBody, startClass: SandboxStartClass): Promise<ResumeResponse> {
     const record = await this.assertOwnedSandbox(user, sandboxId)
+    if (record.isTemplateBuilder) {
+      throw conflict('Disposable template build VMs cannot be resumed. Create a new build VM instead.')
+    }
     const subject = record.organizationId ?? record.ownerSub
     const preResumeInfo = await this.driver.getInfo(sandboxId).catch(() => undefined)
     const isPaused = (preResumeInfo?.state ?? record.state) === 'paused'
@@ -4947,10 +5153,14 @@ export class CubeSandboxService {
     if (record.isTemplateBuilder) {
       const createdMs = Date.parse(record.createdAt)
       const maxRemaining = Number.isFinite(createdMs)
-        ? Math.max(1, Math.floor((createdMs + TEMPLATE_BUILD_MAX_SECONDS * 1000 - Date.now()) / 1000))
+        ? Math.floor((createdMs + TEMPLATE_BUILD_MAX_SECONDS * 1000 - Date.now()) / 1000)
         : TEMPLATE_BUILD_MAX_SECONDS
+      if (maxRemaining <= 0) {
+        throw conflict('The template build VM lifetime deadline (20 minutes) has expired.')
+      }
       appliedSeconds = appliedSeconds === -1 ? maxRemaining : Math.min(appliedSeconds, maxRemaining)
-    } else if (this.billing.enforcesEntitlements && !record.isManagedDatabase) {
+    }
+    if (this.billing.enforcesEntitlements && !record.isManagedDatabase) {
       const subject = record.organizationId ?? record.ownerSub
       const hardMax = (await this.billing.hardMaxLifetimeSecondsFor?.(subject)) ?? record.hardMaxLifetimeSeconds ?? null
       if (hardMax !== null && hardMax > 0) {
@@ -5023,7 +5233,8 @@ export class CubeSandboxService {
         : TEMPLATE_BUILD_MAX_SECONDS
       if (maxRemaining <= 0) throw conflict('The template build VM lifetime deadline (20 minutes) has expired.')
       timeoutSeconds = Math.min(timeoutSeconds, maxRemaining)
-    } else if (this.billing.enforcesEntitlements && !record.isManagedDatabase) {
+    }
+    if (this.billing.enforcesEntitlements && !record.isManagedDatabase) {
       const subject = record.organizationId ?? record.ownerSub
       const hardMax = (await this.billing.hardMaxLifetimeSecondsFor?.(subject)) ?? record.hardMaxLifetimeSeconds ?? null
       await this.assertTimeoutPolicyAllowed(subject, timeoutSeconds, hardMax)
@@ -5091,7 +5302,17 @@ export class CubeSandboxService {
     user: AuthenticatedUser,
     query: ListSnapshotsQuery,
   ): Promise<ListSnapshotsResponse> {
-    if (query.sandboxId !== undefined) await this.assertOwnedSandbox(user, query.sandboxId)
+    // A snapshot outlives the sandbox it was taken from, so filter by owned/accessible
+    // snapshot registry entries rather than requiring the origin sandbox to still be live.
+    const allOwned = await this.storageStore.all('snapshot')
+    const accessibleRecords = await this.projectResolver.filterAccessible(user, allOwned)
+    const filteredRecords = query.sandboxId === undefined
+      ? accessibleRecords
+      : accessibleRecords.filter((record) => record.sandboxId === query.sandboxId)
+    if (filteredRecords.length === 0) {
+      return { snapshots: [] }
+    }
+    const visible = new Set(filteredRecords.map((r) => r.snapshotId))
 
     const page = await this.cubeApi.listSnapshots({
       ...(query.sandboxId === undefined ? {} : { sandboxID: query.sandboxId }),
@@ -5100,14 +5321,6 @@ export class CubeSandboxService {
       ...(query.nextToken === undefined ? {} : { nextToken: query.nextToken }),
       ...(query.backend === undefined ? {} : { backend: query.backend }),
     })
-
-    const registry = new Map((await this.storageStore.all('snapshot')).map(record => [record.snapshotId, record]))
-    const candidates = page.items
-      .map((item) => registry.get(item.snapshotID))
-      .filter((record): record is SnapshotRecord => record !== undefined)
-    const visible = new Set(
-      (await this.projectResolver.filterAccessible(user, candidates)).map((r) => r.snapshotId),
-    )
 
     const snapshots = page.items
       .filter((item) => visible.has(item.snapshotID))
@@ -5355,46 +5568,48 @@ export class CubeSandboxService {
   }
 
   async createTemplateFromSandbox(user: AuthenticatedUser, body: CreateTemplateFromSandboxBody): Promise<TemplateBuildJob> {
-    const source = await this.assertOwnedSandboxBudget(user, body.sandboxId)
-    const subject = source.organizationId ?? source.ownerSub
-    await (this.billing.assertCanCreateTemplateCapture ?? this.billing.assertCanCreateSnapshot ?? this.billing.assertCanAccrue).call(this.billing, subject)
-    if (!this.captureTemplate) throw new AppError(503, 'template_capture_unavailable', 'Sandbox template capture is disabled on this deployment. Enable CUBE_TEMPLATE_CAPTURE_MODE=api (recommended), master, or cli. Published templates remain available.')
-    const info = await this.driver.getInfo(body.sandboxId)
-    if (info.metadata.corevelosHostedRelease) throw conflict('Managed release runtimes cannot be exported as templates.')
-    if (source.template === this.internalTemplate || info.metadata['velos.conversation']) throw new AppError(409, 'template_source_invalid', 'The live Velos agent workspace cannot be captured. Create a separate clean build sandbox.')
-    if (info.metadata['corevelos.templateBuild'] !== 'true') throw new AppError(409, 'template_source_invalid', 'Use a disposable sandbox created with metadata corevelos.templateBuild=true.')
-    if (info.state !== 'running') throw new AppError(409, 'template_source_invalid', 'The build sandbox must be running before capture.')
-    if (info.volumeMounts?.length) throw new AppError(409, 'template_source_invalid', 'Build sandboxes must not mount persistent customer volumes.')
-    if (body.dockerBuildId) {
-      try {
-        const prepared = await getDockerTemplatePreparation(this.driver, body.sandboxId, body.dockerBuildId)
-        if (prepared.state !== 'ready' || !prepared.imageId) throw new Error('not ready')
-        const binding = `python3 -c 'import json; p=json.load(open("/var/lib/corevelos-image/image.json")); assert p["buildId"] == "${body.dockerBuildId}" and p["imageId"] == "${prepared.imageId}"'`
-        const stopped = await this.driver.runCommand(body.sandboxId, { command: `${binding} && flock -n /var/lib/corevelos-image/build.lock corevelos-image stop && sync`, timeoutMs: 30_000 })
-        if (stopped.exitCode !== 0) throw new Error('not stopped')
-      } catch {
-        // This refusal is definitive: the native adapter has NOT been called.
-        // A guest read/stop timeout must not become an unknown native capture.
-        throw new AppError(409, 'template_source_invalid', 'Could not confirm a ready Docker preparation and clean daemon stop. Inspect this build sandbox and retry capture with the same key after resolving it.')
+    return this.withResourceLocks([`sandbox-op:${body.sandboxId}`], async () => {
+      const source = await this.assertOwnedSandboxBudget(user, body.sandboxId)
+      const subject = source.organizationId ?? source.ownerSub
+      await (this.billing.assertCanCreateTemplateCapture ?? this.billing.assertCanCreateSnapshot ?? this.billing.assertCanAccrue).call(this.billing, subject)
+      if (!this.captureTemplate) throw new AppError(503, 'template_capture_unavailable', 'Sandbox template capture is disabled on this deployment. Enable CUBE_TEMPLATE_CAPTURE_MODE=api (recommended), master, or cli. Published templates remain available.')
+      const info = await this.driver.getInfo(body.sandboxId)
+      if (info.metadata.corevelosHostedRelease) throw conflict('Managed release runtimes cannot be exported as templates.')
+      if (source.template === this.internalTemplate || info.metadata['velos.conversation']) throw new AppError(409, 'template_source_invalid', 'The live Velos agent workspace cannot be captured. Create a separate clean build sandbox.')
+      if (info.metadata['corevelos.templateBuild'] !== 'true') throw new AppError(409, 'template_source_invalid', 'Use a disposable sandbox created with metadata corevelos.templateBuild=true.')
+      if (info.state !== 'running') throw new AppError(409, 'template_source_invalid', 'The build sandbox must be running before capture.')
+      if (info.volumeMounts?.length) throw new AppError(409, 'template_source_invalid', 'Build sandboxes must not mount persistent customer volumes.')
+      if (body.dockerBuildId) {
+        try {
+          const prepared = await getDockerTemplatePreparation(this.driver, body.sandboxId, body.dockerBuildId)
+          if (prepared.state !== 'ready' || !prepared.imageId) throw new Error('not ready')
+          const binding = `python3 -c 'import json; p=json.load(open("/var/lib/corevelos-image/image.json")); assert p["buildId"] == "${body.dockerBuildId}" and p["imageId"] == "${prepared.imageId}"'`
+          const stopped = await this.driver.runCommand(body.sandboxId, { command: `${binding} && flock -n /var/lib/corevelos-image/build.lock corevelos-image stop && sync`, timeoutMs: 30_000 })
+          if (stopped.exitCode !== 0) throw new Error('not stopped')
+        } catch {
+          // This refusal is definitive: the native adapter has NOT been called.
+          // A guest read/stop timeout must not become an unknown native capture.
+          throw new AppError(409, 'template_source_invalid', 'Could not confirm a ready Docker preparation and clean daemon stop. Inspect this build sandbox and retry capture with the same key after resolving it.')
+        }
       }
-    }
-    const job = await this.captureTemplate(body.sandboxId)
-    try {
-      await this.templateStore.insert({
-        source: 'user', alias: null, published: false, templateId: job.templateID,
-        ownerSub: user.sub, organizationId: source.organizationId, projectId: source.projectId,
-        createdAt: new Date().toISOString(), buildId: job.jobID, image: '', captureSandboxId: body.sandboxId,
-        ...(body.name === undefined ? {} : { name: body.name }),
-      }, user.apiKeyId)
-    } catch (error) {
-      await this.cubeApi.deleteTemplate(job.templateID).catch(() => this.log.error({ templateId: job.templateID }, 'unregistered capture requires operator cleanup'))
-      throw error
-    }
-    await this.billing.recorder.snapshotCreated({ subjectId: source.organizationId ?? source.ownerSub,
-      resourceId: job.templateID, attributes: { sandboxId: body.sandboxId, source: 'template_capture' },
-      openedByKeyId: this.billing.credentialKeyOf(user), projectId: source.projectId ?? undefined })
-    this.audit.record(user, { action: 'template.build', resourceType: 'template', resourceId: job.templateID, details: { sourceSandboxId: body.sandboxId } })
-    return this.toBuildJob(job)
+      const job = await this.captureTemplate(body.sandboxId)
+      try {
+        await this.templateStore.insert({
+          source: 'user', alias: null, published: false, templateId: job.templateID,
+          ownerSub: user.sub, organizationId: source.organizationId, projectId: source.projectId,
+          createdAt: new Date().toISOString(), buildId: job.jobID, image: '', captureSandboxId: body.sandboxId,
+          ...(body.name === undefined ? {} : { name: body.name }),
+        }, user.apiKeyId)
+      } catch (error) {
+        await this.cubeApi.deleteTemplate(job.templateID).catch(() => this.log.error({ templateId: job.templateID }, 'unregistered capture requires operator cleanup'))
+        throw error
+      }
+      await this.billing.recorder.snapshotCreated({ subjectId: source.organizationId ?? source.ownerSub,
+        resourceId: job.templateID, attributes: { sandboxId: body.sandboxId, source: 'template_capture' },
+        openedByKeyId: this.billing.credentialKeyOf(user), projectId: source.projectId ?? undefined })
+      this.audit.record(user, { action: 'template.build', resourceType: 'template', resourceId: job.templateID, details: { sourceSandboxId: body.sandboxId } })
+      return this.toBuildJob(job)
+    })
   }
 
   /**
@@ -5755,15 +5970,20 @@ export class CubeSandboxService {
       undecided: 0,
     }
     const cutoff = Date.now() - this.orphanGraceMs
-    const candidates = [...this.sandboxes.values()]
-      .filter(
-        (record) =>
-          record.firstGuestContactAt === undefined && Date.parse(record.createdAt) <= cutoff,
-      )
-      // Bounded on purpose. A globally broken guest path makes every tracked sandbox a
-      // candidate at once; a sweep that tried to settle all of them would run for as
-      // long as the fleet is large. The rest are picked up by the next sweep.
-      .slice(0, ORPHAN_SWEEP_BATCH)
+    const eligible = [...this.sandboxes.values()].filter(
+      (record) =>
+        record.state !== 'paused' &&
+        record.firstGuestContactAt === undefined &&
+        Date.parse(record.createdAt) <= cutoff,
+    )
+    // Rotate across eligible candidates so skipped/undecided entries at the front
+    // of the map cannot permanently starve newer broken sandboxes behind them.
+    const start = eligible.length > 0 ? this.orphanSweepCursor % eligible.length : 0
+    const rotated = start > 0 ? [...eligible.slice(start), ...eligible.slice(0, start)] : eligible
+    const candidates = rotated.slice(0, ORPHAN_SWEEP_BATCH)
+    if (eligible.length > 0) {
+      this.orphanSweepCursor = (start + candidates.length) % eligible.length
+    }
 
     for (const record of candidates) {
       result.examined += 1
@@ -5780,6 +6000,7 @@ export class CubeSandboxService {
         result.undecided += 1
         continue
       }
+      this.syncObservedState(record, state)
       if (state !== 'running') {
         result.skipped += 1
         continue
@@ -5841,10 +6062,7 @@ export class CubeSandboxService {
         result.undecided += 1
         continue
       }
-      this.sandboxes.delete(sandboxId)
-      this.lastUpstreamIdleRefreshAt.delete(sandboxId)
-      this.driver.forget(sandboxId)
-      this.forgetExposure(sandboxId)
+      this.evictLocalRecord(record)
       await this.billing.recorder.sandboxVoided({ sandboxId })
       result.reaped += 1
       // Alertable. One of these is a customer who could not use what they asked for;

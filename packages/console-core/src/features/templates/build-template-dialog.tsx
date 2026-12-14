@@ -1,6 +1,6 @@
 import { useActiveProject, useCurrentWorkspaceId } from '../workspace/workspace-state'
 import { DockerTemplateDialog } from './docker-template-dialog'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 
 import { CreateTemplateFromSandboxBodySchema, CreateTemplateBodySchema, type TemplateBuildJob } from '@corevelos/contract'
 
@@ -79,6 +79,10 @@ function ExistingTemplateDialog({
   const active = useActiveProject()
   const [image, setImage] = useState('')
   const [name, setName] = useState('')
+
+  useEffect(() => {
+    setCaptureKey(crypto.randomUUID())
+  }, [sandboxId, name])
   const [cpu, setCpu] = useState('')
   const [memory, setMemory] = useState('')
   const [maxCpu, setMaxCpu] = useState('')
@@ -151,7 +155,7 @@ function ExistingTemplateDialog({
   }
 
   if (capabilities.data?.ociImport !== true) return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={(next) => { if (!capture.isPending) onOpenChange(next) }}>
       <DialogContent className="sm:max-w-xl">
         <form onSubmit={(event) => {
           event.preventDefault()
@@ -175,14 +179,14 @@ function ExistingTemplateDialog({
               {errors.capture ? <p role="alert" className="text-sm text-text-secondary">{errors.capture}</p> : null}
             </>}
           </div>
-          <DialogFooter><Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>Cancel</Button><Button type="submit" disabled={!capabilities.data?.sandboxCapture || !prepared || capture.isPending}>{capture.isPending ? 'Capturing…' : 'Capture template'}</Button></DialogFooter>
+          <DialogFooter><Button type="button" variant="ghost" disabled={capture.isPending} onClick={() => onOpenChange(false)}>Cancel</Button><Button type="submit" disabled={!capabilities.data?.sandboxCapture || !prepared || capture.isPending}>{capture.isPending ? 'Capturing…' : 'Capture template'}</Button></DialogFooter>
         </form>
       </DialogContent>
     </Dialog>
   )
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={(next) => { if (!create.isPending) onOpenChange(next) }}>
       <DialogContent className="sm:max-w-2xl">
         <form onSubmit={submit}>
           <DialogHeader>

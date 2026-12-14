@@ -41,6 +41,11 @@ import { workspaceToolbarClassName } from './workspace-styles'
  * `/snapshots` is linked rather than duplicated.
  */
 
+function isSnapshotReady(status: string): boolean {
+  const normalized = status.toLowerCase()
+  return normalized === 'ready' || normalized === 'available' || normalized === 'completed'
+}
+
 function RollbackDialog({
   sandbox,
   snapshot,
@@ -56,7 +61,12 @@ function RollbackDialog({
   })
 
   return (
-    <Dialog open={snapshot !== null} onOpenChange={(open) => (open ? null : onClose())}>
+    <Dialog
+      open={snapshot !== null}
+      onOpenChange={(open) => {
+        if (!open && !rollback.isPending) onClose()
+      }}
+    >
       <DialogContent>
         <DialogHeader>
           <DialogTitle>Roll back this machine?</DialogTitle>
@@ -121,8 +131,19 @@ function SnapshotCard({
 
       <SnapshotStatusBadge status={snapshot.status} />
 
-      <Button variant="outline" size="xs" disabled={disabled || snapshot.mode === 'fs-only'} onClick={onRollback}
-        title={snapshot.mode === 'fs-only' ? 'Filesystem-only snapshots create new VMs with a cold boot' : undefined}>
+      <Button
+        variant="outline"
+        size="xs"
+        disabled={disabled || snapshot.mode === 'fs-only' || !isSnapshotReady(snapshot.status)}
+        onClick={onRollback}
+        title={
+          snapshot.mode === 'fs-only'
+            ? 'Filesystem-only snapshots create new VMs with a cold boot'
+            : !isSnapshotReady(snapshot.status)
+              ? `Snapshot status is "${snapshot.status}" — wait until it is ready before rolling back.`
+              : undefined
+        }
+      >
         <RotateCcw />
         Roll back
       </Button>
@@ -185,9 +206,20 @@ export function SnapshotsPanel({ sandbox }: { sandbox: SandboxDto }) {
 
       <div className="flex flex-col gap-3 p-3">
         {query.isError ? (
-          <Alert variant="danger" title={describeError(query.error).title}>
-            {describeError(query.error).hint}
-          </Alert>
+          <div className="flex items-start gap-2">
+            <Alert variant="danger" title={describeError(query.error).title} className="min-w-0 flex-1">
+              {describeError(query.error).hint}
+            </Alert>
+            <Button
+              type="button"
+              variant="secondary"
+              size="xs"
+              disabled={query.isFetching}
+              onClick={() => void query.refetch()}
+            >
+              Retry
+            </Button>
+          </div>
         ) : null}
 
         {query.isPending ? (
@@ -198,7 +230,7 @@ export function SnapshotsPanel({ sandbox }: { sandbox: SandboxDto }) {
               </li>
             ))}
           </ul>
-        ) : snapshots.length === 0 ? (
+        ) : query.isError && query.data === undefined ? null : snapshots.length === 0 ? (
           <EmptyState
             icon={Camera}
             title="No snapshots yet"

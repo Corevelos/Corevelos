@@ -430,14 +430,19 @@ export function createHostingGateway({
     client: Duplex,
     kind: StreamKind,
     clientKey?: string,
-  ): Promise<{ publisher: Publisher, kind: StreamKind, id?: string }> {
+  ): Promise<{ publisher: Publisher, kind: StreamKind, id?: string, releaseProbe: () => void }> {
     if (closed || drainingGateway) throw new EdgeOverloadError('Hosted edge is draining.', 503, 2)
     const initial = publishers.get(route.id)
     const eligible = (target: Publisher | undefined): target is Publisher =>
       Boolean(target && publishers.get(route.id) === target && target.route.revision === route.revision &&
         target.socket.readyState === WebSocket.OPEN && !client.destroyed && !closed && !drainingGateway)
-    if (!eligible(initial)) throw new EdgeOverloadError('Hosted service unavailable.', 503, 1)
-    if (!initial.breaker.allow()) throw new EdgeOverloadError('Hosted service circuit breaker open.', 503, 3)
+    if (initial && initial.route.revision !== route.revision) {
+      lookup.invalidateService?.(route.id)
+      throw new EdgeOverloadError('Hosted service unavailable.', 503, 1)
+    }
+    if (!eligible(initial)) {
+      throw new EdgeOverloadError('Hosted service unavailable.', 503, 1)
+    }
 
     const tier: ServiceTier = initial.route.tier ?? route.tier ?? 'free'
     const overload = overloadManager.evaluateNow()
@@ -457,15 +462,20 @@ export function createHostingGateway({
       if (!rate.ok) throw new EdgeOverloadError('Too many requests.', 429, rate.retryAfterSeconds)
     }
 
+    // Acquire circuit-breaker permission ONLY after overload/rate-limit checks pass so
+    // shed/rate-limited requests never consume a half-open probe slot.
+    const probe = initial.breaker.tryAcquire()
+    if (!probe.allowed) throw new EdgeOverloadError('Hosted service circuit breaker open.', 503, 3)
+
     const reserve = (target: Publisher) => {
       if (kind === 'http') activeHttpStreams++
       else activePersistentStreams++
       if (kind === 'http') target.pendingHttpCount++
       else target.pendingPersistentCount++
-      if (target.mux) return { publisher: target, kind }
+      if (target.mux) return { publisher: target, kind, releaseProbe: probe.release }
       const id = randomBytes(32).toString('base64url')
       target.pending.add(id)
-      return { publisher: target, kind, id }
+      return { publisher: target, kind, id, releaseProbe: probe.release }
     }
 
     if (hasCapacity(initial, kind)) return reserve(initial)
@@ -474,10 +484,11 @@ export function createHostingGateway({
     const limits = serviceLimits(initial, kind)
     const globalQueueLimit = maxHttpStreams + maxPersistentStreams
     if (waitQueue.sizeOf(route.id) >= limits.queue || waitQueue.totalQueued() >= globalQueueLimit) {
+      probe.release()
       throw new EdgeOverloadError('Hosted service queue full.', 503, 1)
     }
 
-    return new Promise<{ publisher: Publisher, kind: StreamKind, id?: string }>((resolve, reject) => {
+    return new Promise<{ publisher: Publisher, kind: StreamKind, id?: string, releaseProbe: () => void }>((resolve, reject) => {
       let settled = false
       const cleanup = () => {
         clearTimeout(timeout)
@@ -488,6 +499,7 @@ export function createHostingGateway({
         if (settled) return
         settled = true
         cleanup()
+        probe.release()
         reject(error)
       }
       const cancel = () => fail(new Error('Client disconnected.'))
@@ -514,6 +526,7 @@ export function createHostingGateway({
           settled = true
           clearTimeout(timeout)
           client.off('close', cancel)
+          probe.release()
           reject(error)
         },
       }
@@ -540,10 +553,10 @@ export function createHostingGateway({
     route: EdgeRoute,
     client: Duplex,
     options: { kind?: StreamKind, clientIp?: string, clientFingerprint?: string } = {},
-  ): Promise<{ stream: Duplex, publisher: Publisher }> {
+  ): Promise<{ stream: Duplex, publisher: Publisher, releaseProbe: () => void }> {
     const kind = options.kind ?? 'http'
     const slot = await acquireSlot(route, client, kind, options.clientIp)
-    const { publisher, id } = slot
+    const { publisher, id, releaseProbe } = slot
     if (publisher.mux) {
       let reserved = true
       const transferReservation = () => {
@@ -559,15 +572,19 @@ export function createHostingGateway({
         const stream = publisher.mux.openStream()
         transferReservation()
         trackStream(publisher, stream, kind, options.clientFingerprint)
-        return { stream, publisher }
+        return { stream, publisher, releaseProbe }
       } catch (error) {
+        releaseProbe()
         transferReservation()
         finishDrain(publisher)
         releaseSlotCount(kind, publisher.route.id)
         throw error
       }
     }
-    if (!id) throw new Error('Missing legacy tunnel token.')
+    if (!id) {
+      releaseProbe()
+      throw new Error('Missing legacy tunnel token.')
+    }
     try {
       const stream = await new Promise<Duplex>((resolve, reject) => {
         const timeout = setTimeout(() => {
@@ -584,7 +601,7 @@ export function createHostingGateway({
           client.off('close', cancel)
         }
         const fail = (err: Error) => { clean(); reject(err) }
-        const cancel = () => fail(new Error('Client disconnected.'))
+        const cancel = () => { releaseProbe(); fail(new Error('Client disconnected.')) }
         pending.set(id, {
           publisher,
           kind,
@@ -599,8 +616,9 @@ export function createHostingGateway({
         client.once('close', cancel)
         publisher.socket.send(id, error => { if (error && pending.has(id)) fail(error) })
       })
-      return { stream, publisher }
+      return { stream, publisher, releaseProbe }
     } catch (error) {
+      releaseProbe()
       finishDrain(publisher)
       releaseSlotCount(kind, publisher.route.id)
       throw error
@@ -617,6 +635,7 @@ export function createHostingGateway({
 
     let stream: Duplex | undefined
     let publisher: Publisher | undefined
+    let releaseProbe: (() => void) | undefined
     let responded = false
     let clientAborted = false
     let uploadTimer: NodeJS.Timeout | undefined
@@ -627,6 +646,7 @@ export function createHostingGateway({
       const opened = await open(route, req.socket, { kind: 'http', clientIp: clientIpOf(req, req.socket) })
       stream = opened.stream
       publisher = opened.publisher
+      releaseProbe = opened.releaseProbe
       const target = http.request({
         path,
         method: req.method,
@@ -664,22 +684,26 @@ export function createHostingGateway({
       target.on('error', () => {
         clearUploadTimer()
         if (!responded && !clientAborted) publisher?.breaker.recordFailure()
+        else if (!responded) releaseProbe?.()
         httpError(res, 502, { closeConnection: drainingGateway || overloadManager.state() !== 'normal' })
       })
       res.once('close', () => {
         clientAborted = true
         clearUploadTimer()
+        if (!responded) releaseProbe?.()
         target.destroy()
         stream?.destroy()
       })
       req.on('error', error => {
         clearUploadTimer()
+        if (!responded) releaseProbe?.()
         target.destroy(error)
       })
       armUploadTimer()
       req.pipe(target)
     } catch (error) {
       clearUploadTimer()
+      if (!responded) releaseProbe?.()
       stream?.destroy()
       if (error instanceof EdgeOverloadError) {
         return httpError(res, error.statusCode, {
@@ -732,12 +756,16 @@ export function createHostingGateway({
       if (path !== '/v1/connect') return deny(socket)
       const route = await lookup({ kind: 'client', value: token })
       if (!route) return deny(socket)
-      const { stream } = await open(route, socket, {
+      const { stream, publisher, releaseProbe } = await open(route, socket, {
         kind: 'persistent',
         clientIp: clientIpOf(req, socket),
         clientFingerprint: createHash('sha256').update(token).digest('hex'),
       })
-      if (socket.destroyed) return stream.destroy()
+      if (socket.destroyed) {
+        releaseProbe()
+        return stream.destroy()
+      }
+      publisher.breaker.recordSuccess()
       socket.once('close', () => stream.destroy())
       return accept(req, socket, head, ws => bridge(websocketStream(ws), stream))
     }
@@ -745,10 +773,14 @@ export function createHostingGateway({
     if (hops >= 2) return deny(socket, 508)
     const route = await lookup({ kind: 'hostname', value: host })
     if (!route) return deny(socket)
-    const { stream, publisher } = await open(route, socket, {
+    const { stream, publisher, releaseProbe } = await open(route, socket, {
       kind: 'persistent',
       clientIp: clientIpOf(req, socket),
     })
+    if (socket.destroyed) {
+      releaseProbe()
+      return stream.destroy()
+    }
     let upgradedUpstream = false
     const target = http.request({
       path,
@@ -756,7 +788,11 @@ export function createHostingGateway({
       headers: requestHeaders(req, true, hops + 1),
       createConnection: () => stream,
     })
-    socket.once('close', () => { target.destroy(); stream.destroy() })
+    socket.once('close', () => {
+      if (!upgradedUpstream) releaseProbe()
+      target.destroy()
+      stream.destroy()
+    })
     target.once('error', () => {
       if (!upgradedUpstream) publisher.breaker.recordFailure()
       deny(socket, 502)
@@ -811,11 +847,15 @@ export function createHostingGateway({
       socket.on('error', () => {})
       void lookup({ kind: 'port', value: port }).then(async route => {
         if (!route) return socket.destroy()
-        const { stream } = await open(route, socket, {
+        const { stream, publisher, releaseProbe } = await open(route, socket, {
           kind: 'persistent',
           clientIp: socket.remoteAddress,
         })
-        if (socket.destroyed) return stream.destroy()
+        if (socket.destroyed) {
+          releaseProbe()
+          return stream.destroy()
+        }
+        publisher.breaker.recordSuccess()
         bridge(socket, stream)
         socket.resume()
       }).catch(() => socket.destroy()).finally(() => { upgrading-- })

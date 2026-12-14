@@ -68,7 +68,7 @@ export function BuildMonitor({
   const state = build.data?.state ?? 'queued'
   const progress = build.data?.progress ?? 0
   const lines = logs.data?.lines ?? []
-  const settled = state === 'ready' || state === 'failed'
+  const settled = build.isError || state === 'ready' || state === 'failed' || state === 'unknown'
   const steps = buildPhaseSteps(state, build.data?.message, progress)
 
   const [elapsedSeconds, setElapsedSeconds] = useState(0)
@@ -90,6 +90,10 @@ export function BuildMonitor({
 
   useEffect(() => {
     setElapsedSeconds(0)
+    setAliasOpen(false)
+    setAliasDraft('')
+    setAliasError(undefined)
+    setSavedAlias(undefined)
   }, [templateId, buildId])
 
   useEffect(() => {
@@ -123,9 +127,9 @@ export function BuildMonitor({
       <div className="flex flex-wrap items-center gap-2">
         {state === 'ready' ? (
           <CircleCheck className="size-4 shrink-0 text-state-running" aria-hidden />
-        ) : state === 'failed' ? (
+        ) : build.isError || state === 'failed' ? (
           <CircleX className="size-4 shrink-0 text-state-error" aria-hidden />
-        ) : (
+        ) : state === 'unknown' ? null : (
           <Spinner className="size-4 shrink-0" />
         )}
 
@@ -199,7 +203,18 @@ export function BuildMonitor({
 
       {build.isError ? (
         <Alert variant="danger" title={describeError(build.error).title}>
-          {describeError(build.error).hint}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span>{describeError(build.error).hint}</span>
+            <Button
+              type="button"
+              variant="secondary"
+              size="xs"
+              disabled={build.isFetching}
+              onClick={() => void build.refetch()}
+            >
+              Retry
+            </Button>
+          </div>
         </Alert>
       ) : state === 'failed' ? (
         <Alert variant="danger" title="The image build failed">

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 
 import { CreateVolumeBodySchema, type VolumeDetail } from '@corevelos/contract'
 
@@ -42,6 +42,13 @@ export function CreateVolumeDialog({
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [failure, setFailure] = useState<ReturnType<typeof describeError> | undefined>(undefined)
   const active = useActiveProject()
+
+  useEffect(() => {
+    if (!open) {
+      setErrors({})
+      setFailure(undefined)
+    }
+  }, [open])
 
   const create = useAction('volume.create', {
     notifyErrors: false,

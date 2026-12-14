@@ -29,9 +29,15 @@ import { AppError, badRequest, forbidden, unauthorized, upstreamUnavailable } fr
 import { verifyPreviewToken } from '../services/sandboxScopedTokens.js'
 
 const INTERNAL_CONTROL_PORTS = new Set([49983, 49999])
+const MAX_WS_BUFFERED_BYTES = 8 * 1024 * 1024
+const WS_HANDSHAKE_TIMEOUT_MS = 15_000
+const HTTP_HEADER_TIMEOUT_MS = 30_000
 
 const PreviewParamsSchema = SandboxIdParamsSchema.extend({
-  port: z.coerce.number().int().min(1).max(65535),
+  port: z
+    .union([z.number().int(), z.string().regex(/^\d+$/, 'port must be a whole number')])
+    .transform((v) => Number(v))
+    .pipe(z.number().int().min(1).max(65535)),
 })
 
 const HOP_BY_HOP_HEADERS = new Set([
@@ -50,6 +56,49 @@ const HOP_BY_HOP_HEADERS = new Set([
   'e2b-traffic-access-token',
   'cube-traffic-access-token',
 ])
+
+const STRIPPED_UPSTREAM_RESPONSE_HEADERS = new Set([
+  'content-encoding',
+  // Prevent untrusted guest apps from clobbering the scoped cv_preview_* auth cookie
+  // or setting same-origin cookies (such as CSRF cookies) on the control-plane origin.
+  'set-cookie',
+  'clear-site-data',
+  'access-control-allow-credentials',
+])
+
+/**
+ * RFC 6455 / `ws` forbids transmitting close codes 1004, 1005, 1006, 1015, and 1016–2999.
+ * Passing them to `socket.close()` throws synchronously and crashes the process.
+ */
+function sanitizeWsCloseCode(code: number): number {
+  if ((code >= 1000 && code <= 1014 && code !== 1004 && code !== 1005 && code !== 1006) || (code >= 3000 && code <= 4999)) {
+    return code
+  }
+  return code === 1005 ? 1000 : 1011
+}
+
+/** RFC 6455 close reason payload ceiling is 123 UTF-8 bytes (125 minus 2-byte status code). */
+function truncateWsCloseReason(reason: string): string {
+  const buf = Buffer.from(reason, 'utf8')
+  if (buf.length <= 123) return reason
+  let end = 123
+  // Step back past any UTF-8 continuation bytes so we never split a multi-byte character.
+  while (end > 0 && (buf[end]! & 0xc0) === 0x80) end--
+  return buf.subarray(0, end).toString('utf8')
+}
+
+function safeWsClose(socket: WebSocket, code: number, reason = ''): void {
+  if (socket.readyState !== WebSocket.OPEN && socket.readyState !== WebSocket.CONNECTING) return
+  try {
+    socket.close(sanitizeWsCloseCode(code), truncateWsCloseReason(reason))
+  } catch {
+    try {
+      socket.terminate()
+    } catch {
+      // Ignore already-closed sockets
+    }
+  }
+}
 
 export interface PreviewUpstreamTarget {
   /** Base HTTP URL of the guest port (e.g. `https://3000-sbx_123.sandbox.corevelos.com` or `http://127.0.0.1:45123`). */
@@ -124,11 +173,13 @@ function extractPreviewToken(request: FastifyRequest, sandboxId: string, port: n
   return { fromQuery: false }
 }
 
-function stripPreviewQueryParams(rawUrl: string, prefixPath: string): string {
+function stripPreviewQueryParams(rawUrl: string): string {
   const qIndex = rawUrl.indexOf('?')
   const pathPart = qIndex === -1 ? rawUrl : rawUrl.slice(0, qIndex)
   const searchPart = qIndex === -1 ? '' : rawUrl.slice(qIndex + 1)
-  const suffix = pathPart.startsWith(prefixPath) ? pathPart.slice(prefixPath.length) : '/'
+  // Strip `/api/v1/preview/<sandboxId>/<port>` regardless of URL-encoding or leading-zero port spellings.
+  const match = /^\/api\/v1\/preview\/[^/]+\/[^/]+(\/.*)?$/.exec(pathPart)
+  const suffix = match ? (match[1] ?? '/') : '/'
   // Collapse leading slashes so protocol-relative paths (`//evil.com`) can never redirect origin resolution.
   const guestPath = `/${suffix.replace(/^\/+/, '')}`
   if (!searchPart) return guestPath
@@ -163,14 +214,20 @@ const previewProxyRoutes: FastifyPluginAsyncZod<PreviewProxyPluginOptions> = asy
   const publicApiUrl = opts.publicApiUrl ?? ''
   const authCookieSecure = opts.authCookieSecure ?? false
 
-  // Encapsulated strictly to `/api/v1/preview/*`: accept arbitrary content types
-  // (HTML forms, multipart uploads, text/plain, binary) as raw Buffers for passthrough.
+  // Encapsulated strictly to `/api/v1/preview/*`: remove Fastify's built-in JSON/text
+  // parsers so every content type (including raw JSON webhooks, empty JSON POSTs,
+  // HTML forms, multipart uploads, binary) passes through untouched as a raw Buffer.
+  fastify.removeContentTypeParser(['application/json', 'text/plain'])
   fastify.addContentTypeParser('*', { parseAs: 'buffer', bodyLimit: 32 * 1024 * 1024 }, (_request, body, done) => {
     done(null, body)
   })
 
   async function authorizeAndPrepare(request: FastifyRequest, reply?: FastifyReply) {
-    const { sandboxId, port } = PreviewParamsSchema.parse(request.params)
+    const parsedParams = PreviewParamsSchema.safeParse(request.params)
+    if (!parsedParams.success) {
+      throw new AppError(400, 'validation_failed', parsedParams.error.issues[0]?.message ?? 'Invalid preview parameters.')
+    }
+    const { sandboxId, port } = parsedParams.data
     if (INTERNAL_CONTROL_PORTS.has(port)) {
       throw forbidden('Internal sandbox agent ports (49983, 49999) are not accessible through preview URLs.')
     }
@@ -218,12 +275,7 @@ const previewProxyRoutes: FastifyPluginAsyncZod<PreviewProxyPluginOptions> = asy
 
   async function proxyHttp(request: FastifyRequest, reply: FastifyReply) {
     const { sandboxId, port, upstream, woken, wakeLatencyMs } = await authorizeAndPrepare(request, reply)
-    const prefix = `/api/v1/preview/${encodeURIComponent(sandboxId)}/${port}`
-    const rawPrefix = `/api/v1/preview/${sandboxId}/${port}`
-    const guestPathAndQuery = stripPreviewQueryParams(
-      request.url,
-      request.url.startsWith(prefix) ? prefix : rawPrefix,
-    )
+    const guestPathAndQuery = stripPreviewQueryParams(request.url)
     const targetUrl = buildSafeUpstreamUrl(guestPathAndQuery, upstream.httpBaseUrl)
 
     const headers = new Headers()
@@ -250,6 +302,16 @@ const previewProxyRoutes: FastifyPluginAsyncZod<PreviewProxyPluginOptions> = asy
       }
     }
 
+    const abortController = new AbortController()
+    const onClientClose = () => {
+      if (!reply.raw.writableEnded) abortController.abort()
+    }
+    reply.raw.once('close', onClientClose)
+    // Apply the 30s timeout only while waiting for upstream response headers so
+    // long-lived SSE / streaming guest endpoints are not aborted after 30s.
+    const headerTimer = setTimeout(() => abortController.abort(), HTTP_HEADER_TIMEOUT_MS)
+    headerTimer.unref()
+
     let upstreamRes: Response
     try {
       upstreamRes = await fetch(targetUrl, {
@@ -257,16 +319,22 @@ const previewProxyRoutes: FastifyPluginAsyncZod<PreviewProxyPluginOptions> = asy
         headers,
         body,
         redirect: 'manual',
-        signal: AbortSignal.timeout(30_000),
+        signal: abortController.signal,
       })
     } catch {
+      clearTimeout(headerTimer)
+      reply.raw.off('close', onClientClose)
       throw upstreamUnavailable(`Preview port ${port} on sandbox ${sandboxId} is not responding.`, 2)
     }
+    clearTimeout(headerTimer)
 
     reply.code(upstreamRes.status)
+    // Strip Fastify-level CORS credentials header so a guest-controlled
+    // Access-Control-Allow-Origin can never combine with credentials:true.
+    reply.removeHeader('access-control-allow-credentials')
     upstreamRes.headers.forEach((value, key) => {
       const lower = key.toLowerCase()
-      if (HOP_BY_HOP_HEADERS.has(lower) || lower === 'content-encoding') return
+      if (HOP_BY_HOP_HEADERS.has(lower) || STRIPPED_UPSTREAM_RESPONSE_HEADERS.has(lower)) return
       reply.header(key, value)
     })
     reply.header('x-corevelos-preview-port', String(port))
@@ -274,10 +342,14 @@ const previewProxyRoutes: FastifyPluginAsyncZod<PreviewProxyPluginOptions> = asy
       reply.header('x-corevelos-wake-ms', String(wakeLatencyMs))
     }
     if (request.method === 'HEAD' || upstreamRes.status === 204 || upstreamRes.status === 304 || upstreamRes.body === null) {
+      reply.raw.off('close', onClientClose)
       await upstreamRes.body?.cancel().catch(() => {})
       return reply.send()
     }
-    return reply.send(Readable.fromWeb(upstreamRes.body as unknown as NodeWebReadableStream))
+    const stream = Readable.fromWeb(upstreamRes.body as unknown as NodeWebReadableStream)
+    stream.once('end', () => reply.raw.off('close', onClientClose))
+    stream.once('error', () => reply.raw.off('close', onClientClose))
+    return reply.send(stream)
   }
 
   function proxyWs(socket: WebSocket, request: FastifyRequest) {
@@ -345,12 +417,7 @@ const previewProxyRoutes: FastifyPluginAsyncZod<PreviewProxyPluginOptions> = asy
         if (clientClosed || socket.readyState !== WebSocket.OPEN) return
         activeSandboxId = sandboxId
 
-        const prefix = `/api/v1/preview/${encodeURIComponent(sandboxId)}/${port}`
-        const rawPrefix = `/api/v1/preview/${sandboxId}/${port}`
-        const guestPathAndQuery = stripPreviewQueryParams(
-          request.url,
-          request.url.startsWith(prefix) ? prefix : rawPrefix,
-        )
+        const guestPathAndQuery = stripPreviewQueryParams(request.url)
         const httpUrl = buildSafeUpstreamUrl(guestPathAndQuery, upstream.httpBaseUrl)
         httpUrl.protocol = httpUrl.protocol === 'https:' ? 'wss:' : 'ws:'
 
@@ -364,7 +431,10 @@ const previewProxyRoutes: FastifyPluginAsyncZod<PreviewProxyPluginOptions> = asy
           ? protocolsHeader.split(',').map((p) => p.trim()).filter(Boolean)
           : undefined
 
-        const nextUpstream = new WebSocket(httpUrl.toString(), protocols, { headers: wsHeaders })
+        const nextUpstream = new WebSocket(httpUrl.toString(), protocols, {
+          headers: wsHeaders,
+          handshakeTimeout: WS_HANDSHAKE_TIMEOUT_MS,
+        })
         upstreamWs = nextUpstream
 
         nextUpstream.on('open', () => {
@@ -382,24 +452,28 @@ const previewProxyRoutes: FastifyPluginAsyncZod<PreviewProxyPluginOptions> = asy
         })
         nextUpstream.on('message', (data, isBinary) => {
           touch()
-          if (socket.readyState === WebSocket.OPEN) {
-            socket.send(data, { binary: isBinary })
+          if (socket.readyState !== WebSocket.OPEN) return
+          if (socket.bufferedAmount > MAX_WS_BUFFERED_BYTES) {
+            safeWsClose(socket, 1008, 'output backlog exceeded')
+            closeUpstream()
+            return
           }
+          socket.send(data, { binary: isBinary })
         })
         nextUpstream.on('close', (code, reason) => {
           if (socket.readyState === WebSocket.OPEN) {
-            socket.close(code >= 1000 && code <= 4999 ? code : 1000, reason.toString('utf8').slice(0, 120))
+            safeWsClose(socket, code, reason.toString('utf8'))
           }
         })
         nextUpstream.on('error', () => {
-          if (socket.readyState === WebSocket.OPEN) socket.close(1011, 'upstream_ws_error')
+          if (socket.readyState === WebSocket.OPEN) safeWsClose(socket, 1011, 'upstream_ws_error')
         })
       } catch (error) {
         pendingFrames.length = 0
         const status = error instanceof AppError ? error.statusCode : 500
-        const closeCode = status === 401 || status === 403 ? 4403 : status === 404 ? 4404 : 1011
+        const closeCode = status === 400 ? 4400 : status === 401 || status === 403 ? 4403 : status === 404 ? 4404 : 1011
         if (socket.readyState === WebSocket.OPEN) {
-          socket.close(closeCode, error instanceof Error ? error.message.slice(0, 120) : 'preview_error')
+          safeWsClose(socket, closeCode, error instanceof AppError ? error.message : 'preview_error')
         }
       }
     })()
@@ -409,6 +483,7 @@ const previewProxyRoutes: FastifyPluginAsyncZod<PreviewProxyPluginOptions> = asy
     fastify.route({
       method: 'GET',
       url: path,
+      exposeHeadRoute: false,
       config: { rateLimit: false },
       handler: proxyHttp,
       wsHandler: proxyWs,

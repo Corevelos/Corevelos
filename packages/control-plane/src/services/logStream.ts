@@ -266,7 +266,11 @@ class SandboxLogWatcher extends Watcher<LogStreamEvent> {
     if (entries === null || limit === undefined) return
     const total = entries.length
     const window = total > limit ? entries.slice(total - limit) : entries
-    listener({ type: 'snapshot', logs: window, total, truncated: window.length < total })
+    try {
+      listener({ type: 'snapshot', logs: window, total, truncated: window.length < total })
+    } catch (error) {
+      this.log.warn({ err: error, sandboxId: this.sandboxId }, 'log stream snapshot listener threw')
+    }
   }
 
   async poll(): Promise<void> {
@@ -311,6 +315,8 @@ interface TailState {
   stdout: string
   stderr: string
   droppedChars: number
+  droppedStdoutChars?: number
+  droppedStderrChars?: number
   running: boolean
 }
 
@@ -335,17 +341,21 @@ class ProcessOutputWatcher extends Watcher<ProcessOutputStreamEvent> {
   }
 
   private snapshotAt(listener: (event: ProcessOutputStreamEvent) => void, state: TailState): void {
-    listener({
-      type: 'snapshot',
-      output: {
-        pid: this.pid,
-        running: state.running,
-        stdout: state.stdout,
-        stderr: state.stderr,
-        truncated: state.droppedChars > 0,
-        droppedChars: state.droppedChars,
-      },
-    })
+    try {
+      listener({
+        type: 'snapshot',
+        output: {
+          pid: this.pid,
+          running: state.running,
+          stdout: state.stdout,
+          stderr: state.stderr,
+          truncated: state.droppedChars > 0,
+          droppedChars: state.droppedChars,
+        },
+      })
+    } catch (error) {
+      this.log.warn({ err: error, sandboxId: this.sandboxId, pid: this.pid }, 'output stream snapshot listener threw')
+    }
   }
 
   async poll(): Promise<void> {
@@ -361,10 +371,12 @@ class ProcessOutputWatcher extends Watcher<ProcessOutputStreamEvent> {
       }
 
       const previous = this.last
-      const next = {
+      const next: TailState = {
         stdout: output.stdout,
         stderr: output.stderr,
         droppedChars: output.droppedChars,
+        ...(output.droppedStdoutChars === undefined ? {} : { droppedStdoutChars: output.droppedStdoutChars }),
+        ...(output.droppedStderrChars === undefined ? {} : { droppedStderrChars: output.droppedStderrChars }),
         running: output.running,
       }
       this.last = next
@@ -396,7 +408,7 @@ class ProcessOutputWatcher extends Watcher<ProcessOutputStreamEvent> {
     }
   }
 
-  /** The exact diff — see the class doc for the clip arithmetic. */
+  /** The exact diff — uses per-stream clip deltas so stdout overflow never duplicates stderr. */
   private diff(
     previous: TailState,
     next: TailState,
@@ -406,21 +418,49 @@ class ProcessOutputWatcher extends Watcher<ProcessOutputStreamEvent> {
       this.resnapshot(next)
       return
     }
-    if (clipped > 0) this.emit({ type: 'dropped', chars: clipped })
 
+    const hasPerStream =
+      previous.droppedStdoutChars !== undefined &&
+      previous.droppedStderrChars !== undefined &&
+      next.droppedStdoutChars !== undefined &&
+      next.droppedStderrChars !== undefined
+
+    const streamClips: Record<'stdout' | 'stderr', number> = hasPerStream
+      ? {
+          stdout: next.droppedStdoutChars! - previous.droppedStdoutChars!,
+          stderr: next.droppedStderrChars! - previous.droppedStderrChars!,
+        }
+      : {
+          // Legacy driver without per-stream clip counters: if only one stream changed,
+          // attribute the clip to it; otherwise check both cleanly before emitting anything.
+          stdout: next.stdout === previous.stdout ? 0 : clipped,
+          stderr: next.stderr === previous.stderr ? 0 : clipped,
+        }
+
+    if (streamClips.stdout < 0 || streamClips.stderr < 0) {
+      this.resnapshot(next)
+      return
+    }
+
+    const appends: Array<{ stream: 'stdout' | 'stderr'; chunk: string }> = []
     for (const stream of ['stdout', 'stderr'] as const) {
       const before = previous[stream]
       const after = next[stream]
-      // The surviving prefix of the old tail, given the clip count.
-      const skip = Math.min(clipped, before.length)
+      const streamClip = streamClips[stream]
+      const skip = Math.min(streamClip, before.length)
       const survivor = before.slice(skip)
       if (!after.startsWith(survivor)) {
-        // Not explainable as clip-plus-append: the tail was replaced.
+        // Not explainable as clip-plus-append: resnapshot BEFORE emitting any partial events.
         this.resnapshot(next)
         return
       }
       const chunk = after.slice(survivor.length)
-      if (chunk.length > 0) this.emit({ type: 'append', stream, chunk })
+      if (chunk.length > 0) appends.push({ stream, chunk })
+    }
+
+    if (clipped > 0) this.emit({ type: 'dropped', chars: clipped })
+    for (const { stream, chunk } of appends) {
+      this.emit({ type: 'append', stream, chunk })
     }
   }
 

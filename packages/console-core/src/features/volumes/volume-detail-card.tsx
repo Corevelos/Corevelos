@@ -45,7 +45,10 @@ export function VolumeDetailCard({
       setFailure(undefined)
       onDeleted()
     },
-    onError: (error) => setFailure(describeError(error)),
+    onError: (error) => {
+      setFailure(describeError(error))
+      void detail.refetch()
+    },
   })
 
   const volume = detail.data
@@ -153,7 +156,7 @@ export function VolumeDetailCard({
       <ConfirmDialog
         open={confirming}
         onOpenChange={(open) => {
-          if (!open) {
+          if (!open && !remove.isPending) {
             setConfirming(false)
             setFailure(undefined)
           }

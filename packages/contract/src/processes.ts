@@ -16,6 +16,7 @@
  * answer after a service restart, or for a process the guest started itself.
  */
 import { z } from 'zod'
+import { SandboxIdParamsSchema } from './primitives.js'
 
 /** One entry from envd's process list. Includes PTY sessions and template start commands. */
 export const ProcessInfoSchema = z.object({
@@ -105,7 +106,7 @@ export const KillProcessResponseSchema = z.object({
  */
 export const ProcessIdParamsSchema = z
   .object({
-    sandboxId: z.string().min(1).max(128),
+    sandboxId: SandboxIdParamsSchema.shape.sandboxId,
     pid: z
       .union([z.number().int(), z.string().regex(/^\d+$/, 'pid must be a whole number')])
       .transform((value) => Number(value))

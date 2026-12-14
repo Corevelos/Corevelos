@@ -40,6 +40,12 @@ export function MachineOverview({ sandbox }: { sandbox: SandboxDetailDto }) {
   const mounts = sandbox.volumeMounts ?? []
   const alwaysOn = isEffectiveUnlimited(sandbox)
   const allowUnlimited = limits.allowUnlimitedSandboxTimeout !== false
+  const hardMax = limits.hardMaxSandboxLifetimeSeconds ?? null
+  const maxTimeoutSeconds =
+    hardMax !== null && hardMax > 0
+      ? Math.min(limits.maxSandboxTimeoutSeconds, hardMax)
+      : limits.maxSandboxTimeoutSeconds
+  const hostingFailure = hosting.error ? describeError(hosting.error) : undefined
   const link = (tab: 'terminal' | 'metrics') => ({
     to: '/machines/$sandboxId' as const,
     params: { sandboxId: sandbox.sandboxId },
@@ -139,8 +145,8 @@ export function MachineOverview({ sandbox }: { sandbox: SandboxDetailDto }) {
               : allowUnlimited
                 ? 'For a continuous service, set no expiry from the machine actions.'
                 : features.billing
-                  ? `Your current plan limits machines to ${formatCompactDuration(limits.maxSandboxTimeoutSeconds)}. Add credits in Billing for always-on machines.`
-                  : `This deployment limits machines to ${formatCompactDuration(limits.maxSandboxTimeoutSeconds)}.`}{' '}
+                  ? `Your current plan limits machines to ${formatCompactDuration(maxTimeoutSeconds)}. Add credits in Billing for always-on machines.`
+                  : `This deployment limits machines to ${formatCompactDuration(maxTimeoutSeconds)}.`}{' '}
             Restart policies restart the whole VM on its current node.
           </p>
         </InspectSection>
@@ -192,11 +198,11 @@ export function MachineOverview({ sandbox }: { sandbox: SandboxDetailDto }) {
           <Alert
             className="mt-4"
             variant={isNotFound(hosting.error) ? 'neutral' : 'danger'}
-            title="App access unavailable"
+            title={isNotFound(hosting.error) ? 'App access unavailable' : (hostingFailure?.title ?? 'App access unavailable')}
           >
             {isNotFound(hosting.error)
               ? 'Application access is unavailable on this installation.'
-              : describeError(hosting.error).hint}
+              : hostingFailure?.hint}
           </Alert>
         ) : null}
         {hosting.data && services.length === 0 && !settingUpAccess ? (

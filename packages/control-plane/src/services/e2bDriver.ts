@@ -117,6 +117,8 @@ interface TrackedProcess {
   stdout: string
   stderr: string
   droppedChars: number
+  droppedStdoutChars: number
+  droppedStderrChars: number
 }
 
 /** Appends to a bounded tail, dropping from the front. Newest output always survives. */
@@ -979,6 +981,8 @@ print('COREVELOS_KERNEL_INTERRUPTED')`
       stdout: '',
       stderr: '',
       droppedChars: 0,
+      droppedStdoutChars: 0,
+      droppedStderrChars: 0,
     }
     const stopCapture = () => {
       if (!record.detached) {
@@ -998,6 +1002,8 @@ print('COREVELOS_KERNEL_INTERRUPTED')`
       const { text, dropped } = appendTail(record[stream], accepted)
       record[stream] = text
       record.droppedChars += dropped
+      if (stream === 'stdout') record.droppedStdoutChars += dropped
+      else record.droppedStderrChars += dropped
       if (bytes >= MAX_BACKGROUND_CAPTURE_BYTES) stopCapture()
     }
 
@@ -1087,6 +1093,8 @@ print('COREVELOS_KERNEL_INTERRUPTED')`
       ...(record.exitCode === undefined ? {} : { exitCode: record.exitCode }),
       ...(record.error === undefined ? {} : { error: record.error }),
       droppedChars: record.droppedChars,
+      droppedStdoutChars: record.droppedStdoutChars,
+      droppedStderrChars: record.droppedStderrChars,
     }
   }
 

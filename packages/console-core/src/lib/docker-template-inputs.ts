@@ -2,15 +2,26 @@ import { DockerContextPathSchema, DOCKER_TEMPLATE_CHUNK_BYTES, DOCKER_TEMPLATE_M
 
 export interface DockerInputFile { path: string; file: Blob; executable?: boolean }
 
+function isExcludedDockerPath(path: string): boolean {
+  return path.split('/').some(
+    (part) =>
+      ['.git', '.hg', '.svn', 'node_modules', '.aws', '.ssh', '.gnupg'].includes(part) ||
+      (/^\.env(?:\.|$)/.test(part) && !['.env.example', '.env.sample', '.env.template'].includes(part)),
+  )
+}
+
 /** Folder pickers include the selected directory's name; Docker needs its contents. */
 export function dockerContextFiles(files: readonly { name: string; webkitRelativePath?: string; size: number }[], folder: boolean): { paths: string[]; excluded: string[] } {
   const paths: string[] = [], excluded: string[] = []
   for (const file of files) {
-    const original = folder ? file.webkitRelativePath ?? file.name : file.name
+    const original = folder ? (file.webkitRelativePath || file.name) : file.name
     const path = folder && original.includes('/') ? original.slice(original.indexOf('/') + 1) : original
+    if (isExcludedDockerPath(path)) {
+      excluded.push(path)
+      continue
+    }
     DockerContextPathSchema.parse(path)
-    if (path.split('/').some(part => ['.git', '.hg', '.svn', 'node_modules', '.aws', '.ssh', '.gnupg'].includes(part) || /^\.env(?:\.|$)/.test(part) && !['.env.example', '.env.sample', '.env.template'].includes(part))) excluded.push(path)
-    else paths.push(path)
+    paths.push(path)
   }
   if (new Set(paths).size !== paths.length) throw new Error('Selected files have duplicate paths.')
   if (paths.length > 2000) throw new Error('Select at most 2000 context files.')

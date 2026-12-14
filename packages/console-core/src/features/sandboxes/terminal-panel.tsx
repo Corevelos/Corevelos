@@ -226,6 +226,12 @@ export function TerminalPanel({ sandboxId, paused }: { sandboxId: string; paused
   const secondsLeft = useCountdown(waitingUntil)
 
   useEffect(() => {
+    setMode('pty')
+    setFallbackReason(null)
+    setWaitingUntil(null)
+  }, [sandboxId])
+
+  useEffect(() => {
     let refitFrame: number | null = null
 
     const syncFullscreenState = () => {
@@ -599,11 +605,13 @@ function commandEditor(
   isDisposed: () => boolean,
 ): (chunk: string) => void {
   let queue: Promise<void> = Promise.resolve()
+  let queueGeneration = 0
   let lastWasReturn = false
 
   const enqueue = (line: string) => {
+    const gen = queueGeneration
     queue = queue.then(async () => {
-      if (isDisposed()) return
+      if (isDisposed() || gen !== queueGeneration) return
       state.submitting = true
       try {
         await session.submit(line)
@@ -612,7 +620,7 @@ function commandEditor(
       } finally {
         state.submitting = false
       }
-      if (!isDisposed()) drawPrompt(terminal, session, state)
+      if (!isDisposed() && gen === queueGeneration) drawPrompt(terminal, session, state)
     })
   }
 
@@ -668,9 +676,14 @@ function commandEditor(
         state.buffer = state.buffer.slice(0, state.cursor) + state.buffer.slice(state.cursor + 1)
         break
       case '\x03':
+        // Drop any pasted lines waiting behind the current command.
+        queueGeneration += 1
         if (state.submitting) {
           session.interrupt()
           terminal.write('^C\r\n')
+          state.buffer = ''
+          state.cursor = 0
+          state.historyIndex = -1
           return
         }
         terminal.write('^C\r\n')

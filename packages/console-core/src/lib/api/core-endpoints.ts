@@ -161,8 +161,9 @@ function processPath(sandboxId: string, pid: number, suffix = ''): string {
 export function ptyUrl(sandboxId: string, query: PtyQueryInput): string {
   const path = `${consoleEnv.apiBaseUrl}${sandboxPath(sandboxId, '/pty')}`
   const search = buildQuery(query as Record<string, string | number | boolean | undefined>)
-  const scheme = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-  return `${scheme}//${window.location.host}${path}${search}`
+  const url = new URL(`${path}${search}`, window.location.href)
+  url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
+  return url.toString()
 }
 
 export const coreApi = {

@@ -227,6 +227,9 @@ export function DeployCodePanel({ input }: { input: DeploySnippetInput }) {
           <p className="mt-2 text-xs leading-relaxed text-text-muted">
             Reads your key from <code className="font-mono text-text-secondary">COREVELOS_API_KEY</code>.
             Secret values are never included.
+            {!input.serviceId && input.environment.length > 0 ? (
+              <> Saving environment variables requires a signed-in console session rather than an API key.</>
+            ) : null}
           </p>
         </div>
       ) : null}

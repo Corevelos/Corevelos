@@ -51,12 +51,14 @@ export class ServiceCircuitBreaker {
   private windowStart = 0
   private openUntil = 0
   private halfOpenProbeInFlight = false
+  private halfOpenProbeStartedAt = 0
 
   constructor(
     private readonly failureThreshold = 10,
     private readonly windowMs = 10_000,
     private readonly openDurationMs = 3_000,
     private readonly now: () => number = () => performance.now(),
+    private readonly probeTimeoutMs = 15_000,
   ) {}
 
   state(at = this.now()): CircuitState {
@@ -66,12 +68,34 @@ export class ServiceCircuitBreaker {
   }
 
   allow(at = this.now()): boolean {
+    return this.tryAcquire(at).allowed
+  }
+
+  /**
+   * Acquires permission to attempt an upstream transport request. When the breaker
+   * is `half_open`, returns a single-use `release()` guard so client aborts or
+   * pre-upstream rejections never permanently leak `halfOpenProbeInFlight`.
+   */
+  tryAcquire(at = this.now()): { allowed: true; isProbe: boolean; release: () => void } | { allowed: false } {
     const current = this.state(at)
-    if (current === 'closed') return true
-    if (current === 'open') return false
-    if (this.halfOpenProbeInFlight) return false
+    if (current === 'closed') return { allowed: true, isProbe: false, release: () => {} }
+    if (current === 'open') return { allowed: false }
+    if (this.halfOpenProbeInFlight) {
+      if (at - this.halfOpenProbeStartedAt < this.probeTimeoutMs) return { allowed: false }
+      this.halfOpenProbeInFlight = false
+    }
     this.halfOpenProbeInFlight = true
-    return true
+    this.halfOpenProbeStartedAt = at
+    let settled = false
+    return {
+      allowed: true,
+      isProbe: true,
+      release: () => {
+        if (settled) return
+        settled = true
+        this.halfOpenProbeInFlight = false
+      },
+    }
   }
 
   recordSuccess(): void {
@@ -79,11 +103,13 @@ export class ServiceCircuitBreaker {
     this.windowStart = 0
     this.openUntil = 0
     this.halfOpenProbeInFlight = false
+    this.halfOpenProbeStartedAt = 0
   }
 
   recordFailure(at = this.now()): void {
     if (this.state(at) === 'half_open') {
       this.halfOpenProbeInFlight = false
+      this.halfOpenProbeStartedAt = 0
       this.openUntil = at + this.openDurationMs
       return
     }

@@ -109,14 +109,26 @@ const TABS: readonly { value: WorkspaceTab; label: string; icon: typeof Info }[]
 /** The explorer's root has to be discovered before the tree can open anywhere. */
 function ExplorerPane({
   sandboxId,
+  paused,
   selectedPath,
   onSelect,
+  onClearSelection,
 }: {
   sandboxId: string
+  paused: boolean
   selectedPath: string | null
   onSelect: (path: string) => void
+  onClearSelection: () => void
 }) {
-  const roots = useGuestRoots(sandboxId)
+  const roots = useGuestRoots(sandboxId, { enabled: !paused })
+
+  if (paused) {
+    return (
+      <div className="p-3 text-xs leading-relaxed text-text-muted">
+        Machine is paused. Resume it to browse or edit files.
+      </div>
+    )
+  }
 
   if (roots.isPending) {
     return (
@@ -145,6 +157,7 @@ function ExplorerPane({
       root={root}
       selectedPath={selectedPath}
       onSelect={onSelect}
+      onClearSelection={onClearSelection}
     />
   )
 }
@@ -172,6 +185,10 @@ export function SandboxDetailPage({
     })
   }
 
+  const clearOpenFile = () => {
+    void navigate({ search: (previous) => ({ ...previous, file: undefined }), replace: true })
+  }
+
   const openFile = (path: string) => {
     // Opening a file switches to the editor: selecting in the tree and then having
     // to find the tab would be a two-step version of one intention.
@@ -188,46 +205,47 @@ export function SandboxDetailPage({
     )
   }
 
-  if (query.isError) {
-    if (isNotFound(query.error)) {
-      return (
-        <EmptyState
-          className="h-full"
-          icon={PackageX}
-          title="This machine was cleaned up or removed"
-          description={
-            features.billing ? (
-              <>
-                <span className="font-mono text-text-secondary">{sandboxId}</span> is no longer
-                active. Temporary trial machines stop automatically — add credits in Billing for
-                unlimited uptime and persistent storage.
-              </>
-            ) : (
-              <>
-                <span className="font-mono text-text-secondary">{sandboxId}</span> is no longer
-                available in this workspace.
-              </>
-            )
-          }
-          action={
-            <div className="flex flex-wrap items-center justify-center gap-2">
-              {features.billing ? (
-                <Button variant="primary" size="sm" asChild>
-                  <Link to="/billing">Add credits in Billing</Link>
-                </Button>
-              ) : null}
-              <Button variant="secondary" size="sm" asChild>
-                <Link to="/machines">
-                  <ArrowLeft />
-                  Back to machines
-                </Link>
+  if (query.isError && isNotFound(query.error)) {
+    return (
+      <EmptyState
+        className="h-full"
+        icon={PackageX}
+        title="This machine was cleaned up or removed"
+        description={
+          features.billing ? (
+            <>
+              <span className="font-mono text-text-secondary">{sandboxId}</span> is no longer
+              active. Temporary trial machines stop automatically — add credits in Billing for
+              unlimited uptime and persistent storage.
+            </>
+          ) : (
+            <>
+              <span className="font-mono text-text-secondary">{sandboxId}</span> is no longer
+              available in this workspace.
+            </>
+          )
+        }
+        action={
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            {features.billing ? (
+              <Button variant="primary" size="sm" asChild>
+                <Link to="/billing">Add credits in Billing</Link>
               </Button>
-            </div>
-          }
-        />
-      )
-    }
+            ) : null}
+            <Button variant="secondary" size="sm" asChild>
+              <Link to="/machines">
+                <ArrowLeft />
+                Back to machines
+              </Link>
+            </Button>
+          </div>
+        }
+      />
+    )
+  }
 
+  const sandbox = query.data
+  if (query.isError && sandbox === undefined) {
     return (
       <div className="p-6">
         <ErrorAlert error={query.error} />
@@ -235,8 +253,8 @@ export function SandboxDetailPage({
     )
   }
 
-  const sandbox = query.data
   if (sandbox === undefined) return null
+  const pollError = query.isError ? query.error : undefined
   const name = sandbox.metadata.name?.trim()
   const paused = sandbox.state === 'paused' || sandbox.state === 'pausing'
 
@@ -276,6 +294,21 @@ export function SandboxDetailPage({
         </div>
       </header>
 
+      {pollError !== undefined ? (
+        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border-subtle bg-surface-base px-4 py-2">
+          <ErrorAlert error={pollError} className="min-w-0 flex-1" />
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            disabled={query.isFetching}
+            onClick={() => void query.refetch()}
+          >
+            Retry
+          </Button>
+        </div>
+      ) : null}
+
       <Tabs value={tab} onValueChange={setTab} className="flex min-h-0 flex-1 flex-col">
         <div className="shrink-0 overflow-x-auto border-b border-border-subtle bg-surface-base px-4 py-2">
           <TabsList variant="workspace" aria-label="Machine tools">
@@ -309,8 +342,10 @@ export function SandboxDetailPage({
                 <div className="h-full min-h-0 overflow-y-auto">
                   <ExplorerPane
                     sandboxId={sandbox.sandboxId}
+                    paused={paused}
                     selectedPath={file ?? null}
                     onSelect={openFile}
+                    onClearSelection={clearOpenFile}
                   />
                 </div>
               </Panel>

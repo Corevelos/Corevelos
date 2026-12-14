@@ -177,7 +177,10 @@ export class TemplateBuildQueue {
       throw new AppError(503, 'upstream_unavailable', 'Template build queue is shutting down.')
     }
     const immediate = this.checkCapacity(request.subject, request.maxPerWorkspace)
-    if (immediate.allowed && this.waiting.length === 0) {
+    const hasEligibleWaiterAhead = this.waiting.some(
+      (w) => this.checkCapacity(w.subject, w.maxPerWorkspace).allowed,
+    )
+    if (immediate.allowed && !hasEligibleWaiterAhead) {
       return this.claim(request.subject)
     }
 
@@ -187,13 +190,18 @@ export class TemplateBuildQueue {
         throw new AppError(503, 'upstream_unavailable', 'Template build queue is shutting down.')
       }
       const afterReconcile = this.checkCapacity(request.subject, request.maxPerWorkspace)
-      if (afterReconcile.allowed && this.waiting.length === 0) {
+      const eligibleAfterReconcile = this.waiting.some(
+        (w) => this.checkCapacity(w.subject, w.maxPerWorkspace).allowed,
+      )
+      if (afterReconcile.allowed && !eligibleAfterReconcile) {
         return this.claim(request.subject)
       }
     }
     const current = this.checkCapacity(request.subject, request.maxPerWorkspace)
 
-    if (this.waiting.length >= this.maxQueue) {
+    const maxPerSubjectQueue = Math.max(1, Math.min(this.maxQueue, Math.max(4, request.maxPerWorkspace * 2)))
+    const subjectQueued = this.waiting.filter((w) => w.subject === request.subject).length
+    if (this.waiting.length >= this.maxQueue || subjectQueued >= maxPerSubjectQueue) {
       throw this.busyError(
         current.scope,
         current.activeBuilds,

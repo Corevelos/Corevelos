@@ -238,6 +238,26 @@ export function describeBillingNoticeText(text: string): ErrorDescription | null
  * `bad_request` on `/code` most often means the guest image ships no kernel for
  * the requested language. Returns a title, optional hint, and visual tone.
  */
+function formatValidationIssues(details: unknown): string | undefined {
+  const list = Array.isArray(details)
+    ? details
+    : details && typeof details === 'object' && Array.isArray((details as { issues?: unknown }).issues)
+      ? (details as { issues: unknown[] }).issues
+      : undefined
+  if (!list || list.length === 0) return undefined
+  const formatted: string[] = []
+  for (const item of list.slice(0, 2)) {
+    if (!item || typeof item !== 'object') continue
+    const issue = item as { path?: unknown; message?: unknown }
+    if (typeof issue.message !== 'string' || issue.message.trim().length === 0) continue
+    const path = Array.isArray(issue.path) && issue.path.length > 0
+      ? issue.path.map((segment) => String(segment)).join('.')
+      : ''
+    formatted.push(path ? `${path}: ${issue.message}` : issue.message)
+  }
+  return formatted.length > 0 ? formatted.join(' · ') : undefined
+}
+
 export function describeError(error: unknown): ErrorDescription {
   if (!isApiError(error)) {
     const raw = error instanceof Error && error.message ? error.message : 'Something went wrong.'
@@ -363,6 +383,14 @@ export function describeError(error: unknown): ErrorDescription {
   }
 
   switch (error.code) {
+    case 'validation_failed': {
+      const hint = formatValidationIssues(error.details)
+      return {
+        title: fallback,
+        ...(hint === undefined ? {} : { hint }),
+        tone: 'danger',
+      }
+    }
     case 'network_unreachable':
       return {
         title: 'Cannot reach the control plane.',

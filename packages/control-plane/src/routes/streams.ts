@@ -73,7 +73,50 @@ function frame(event: string, payload: unknown): string {
  * or `null` when the socket is already unusable (client gone mid-handshake, or
  * the backlog bound hit).
  */
-function openSse(request: FastifyRequest, reply: FastifyReply): {
+function trackDisconnect(request: FastifyRequest, reply: FastifyReply) {
+  let gone = request.raw.destroyed || reply.raw.destroyed
+  const listeners = new Set<() => void>()
+  const markGone = () => {
+    if (gone) return
+    gone = true
+    for (const fn of [...listeners]) {
+      try {
+        fn()
+      } catch {
+        // Ignore cleanup callback errors
+      }
+    }
+    listeners.clear()
+  }
+  reply.raw.once('close', markGone)
+  request.raw.once('close', markGone)
+  request.raw.once('aborted', markGone)
+  return {
+    get isDisconnected() {
+      return gone || request.raw.destroyed || reply.raw.destroyed
+    },
+    onDisconnect(fn: () => void) {
+      if (this.isDisconnected) {
+        fn()
+        return
+      }
+      listeners.add(fn)
+    },
+    dispose() {
+      reply.raw.off('close', markGone)
+      request.raw.off('close', markGone)
+      request.raw.off('aborted', markGone)
+      listeners.clear()
+    },
+  }
+}
+
+function openSse(
+  request: FastifyRequest,
+  reply: FastifyReply,
+  onClose?: () => void,
+): {
+  readonly closed: boolean
   write(event: string, payload: unknown): void
   comment(text: string): void
   end(): void
@@ -83,11 +126,18 @@ function openSse(request: FastifyRequest, reply: FastifyReply): {
   raw.writeHead(200, SSE_HEADERS)
 
   let closed = false
-  request.raw.on('close', () => {
+  const finish = () => {
+    if (closed) return
     closed = true
-  })
+    onClose?.()
+  }
+  raw.once('close', finish)
+  request.raw.once('close', finish)
 
   return {
+    get closed() {
+      return closed
+    },
     write(event, payload) {
       if (closed) return
       raw.write(frame(event, payload))
@@ -95,7 +145,7 @@ function openSse(request: FastifyRequest, reply: FastifyReply): {
         // The PTY gateway's rule, applied here: a client this far behind is
         // not reading, and holding more trades the process's memory for a
         // stream nobody is watching.
-        closed = true
+        finish()
         raw.end()
       }
     },
@@ -104,7 +154,7 @@ function openSse(request: FastifyRequest, reply: FastifyReply): {
     },
     end() {
       if (!closed) {
-        closed = true
+        finish()
         raw.end()
       }
     },
@@ -211,25 +261,47 @@ const streamRoutes: FastifyPluginAsyncZod<StreamRoutesOptions> = async (fastify,
       },
     },
     async (request, reply) => {
-      // While errors can still be status codes.
-      await fastify.sandboxes.assertOwnership(requireUser(request), request.params.sandboxId)
+      const disconnect = trackDisconnect(request, reply)
+      try {
+        // While errors can still be status codes.
+        await fastify.sandboxes.assertOwnership(requireUser(request), request.params.sandboxId)
+      } catch (error) {
+        disconnect.dispose()
+        throw error
+      }
+      if (disconnect.isDisconnected) {
+        disconnect.dispose()
+        return
+      }
 
-      const sse = openSse(request, reply)
+      let feed: { close(): void } | undefined
+      let keepalive: ReturnType<typeof setInterval> | undefined
+      let cleanedUp = false
+      const cleanup = () => {
+        if (cleanedUp) return
+        cleanedUp = true
+        if (keepalive !== undefined) clearInterval(keepalive)
+        feed?.close()
+        disconnect.dispose()
+      }
+
+      const sse = openSse(request, reply, cleanup)
       const { sandboxId } = request.params
       const limit = request.query.limit ?? DEFAULT_LOG_LIMIT
 
       // The terminal event ends the reply; everything else leaves it open.
-      const feed = fastify.logStream.watchLogs(sandboxId, limit, (event) => {
+      feed = fastify.logStream.watchLogs(sandboxId, limit, (event) => {
         sse.write(event.type, event)
         if (event.type === 'gone') sse.end()
       })
+      if (sse.closed) {
+        cleanup()
+        return
+      }
 
-      // The client disconnecting is the ordinary end of a stream: leave the
-      // watcher (the last one out stops the poller) and close the socket.
-      request.raw.on('close', () => feed.close())
-      const keepalive = setInterval(() => sse.comment('keepalive'), KEEPALIVE_MS)
+      keepalive = setInterval(() => sse.comment('keepalive'), KEEPALIVE_MS)
       keepalive.unref()
-      request.raw.on('close', () => clearInterval(keepalive))
+      disconnect.onDisconnect(() => sse.end())
     },
   )
 
@@ -251,20 +323,44 @@ const streamRoutes: FastifyPluginAsyncZod<StreamRoutesOptions> = async (fastify,
       },
     },
     async (request, reply) => {
-      await fastify.sandboxes.assertOwnership(requireUser(request), request.params.sandboxId)
+      const disconnect = trackDisconnect(request, reply)
+      try {
+        await fastify.sandboxes.assertOwnership(requireUser(request), request.params.sandboxId)
+      } catch (error) {
+        disconnect.dispose()
+        throw error
+      }
+      if (disconnect.isDisconnected) {
+        disconnect.dispose()
+        return
+      }
 
-      const sse = openSse(request, reply)
+      let feed: { close(): void } | undefined
+      let keepalive: ReturnType<typeof setInterval> | undefined
+      let cleanedUp = false
+      const cleanup = () => {
+        if (cleanedUp) return
+        cleanedUp = true
+        if (keepalive !== undefined) clearInterval(keepalive)
+        feed?.close()
+        disconnect.dispose()
+      }
+
+      const sse = openSse(request, reply, cleanup)
       const { sandboxId, pid } = request.params
 
-      const feed = fastify.logStream.watchOutput(sandboxId, pid, (event) => {
+      feed = fastify.logStream.watchOutput(sandboxId, pid, (event) => {
         sse.write(event.type, event)
         if (event.type === 'exit') sse.end()
       })
+      if (sse.closed) {
+        cleanup()
+        return
+      }
 
-      request.raw.on('close', () => feed.close())
-      const keepalive = setInterval(() => sse.comment('keepalive'), KEEPALIVE_MS)
+      keepalive = setInterval(() => sse.comment('keepalive'), KEEPALIVE_MS)
       keepalive.unref()
-      request.raw.on('close', () => clearInterval(keepalive))
+      disconnect.onDisconnect(() => sse.end())
     },
   )
 
@@ -283,14 +379,26 @@ const streamRoutes: FastifyPluginAsyncZod<StreamRoutesOptions> = async (fastify,
       },
     },
     async (request, reply) => {
+      const disconnect = trackDisconnect(request, reply)
       const user = requireUser(request)
       const { sandboxId } = request.params
       const { path: watchPath, recursive, pollIntervalMs } = request.query
-      const depth = recursive ? 10 : 1
+      // Match ListFilesQuerySchema's DoS depth cap (5) rather than walking depth 10 over "/".
+      const depth = recursive ? 5 : 1
 
       // Check ownership and take the baseline snapshot BEFORE hijacking so 404/403
       // return standard JSON error responses rather than a broken stream.
-      const initial = await fastify.sandboxes.listFiles(user, sandboxId, { path: watchPath, depth })
+      let initial: Awaited<ReturnType<typeof fastify.sandboxes.listFiles>>
+      try {
+        initial = await fastify.sandboxes.listFilesPassive(user, sandboxId, { path: watchPath, depth })
+      } catch (error) {
+        disconnect.dispose()
+        throw error
+      }
+      if (disconnect.isDisconnected) {
+        disconnect.dispose()
+        return
+      }
       const snapshot = new Map<string, { sig: string; type: 'file' | 'dir' | 'other' }>()
       const entryKind = (t: string | undefined): 'file' | 'dir' | 'other' =>
         t === 'file' ? 'file' : t === 'dir' ? 'dir' : 'other'
@@ -301,17 +409,31 @@ const streamRoutes: FastifyPluginAsyncZod<StreamRoutesOptions> = async (fastify,
         })
       }
 
-      const sse = openSse(request, reply)
-      sse.write('ready', { type: 'ready', path: watchPath, timestamp: new Date().toISOString() })
-
       let closed = false
       let polling = false
+      let pollTimer: ReturnType<typeof setInterval> | undefined
+      let heartbeatTimer: ReturnType<typeof setInterval> | undefined
+      const cleanup = () => {
+        if (closed) return
+        closed = true
+        if (pollTimer !== undefined) clearInterval(pollTimer)
+        if (heartbeatTimer !== undefined) clearInterval(heartbeatTimer)
+        disconnect.dispose()
+      }
+
+      const sse = openSse(request, reply, cleanup)
+      sse.write('ready', { type: 'ready', path: watchPath, timestamp: new Date().toISOString() })
+      if (sse.closed) {
+        cleanup()
+        return
+      }
+
       const poll = async () => {
-        if (closed || polling) return
+        if (closed || sse.closed || polling) return
         polling = true
         try {
-          const listing = await fastify.sandboxes.listFiles(user, sandboxId, { path: watchPath, depth })
-          if (closed) return
+          const listing = await fastify.sandboxes.listFilesPassive(user, sandboxId, { path: watchPath, depth })
+          if (closed || sse.closed) return
           const timestamp = new Date().toISOString()
           const next = new Map<string, { sig: string; type: 'file' | 'dir' | 'other' }>()
           for (const entry of listing.entries) {
@@ -353,9 +475,8 @@ const streamRoutes: FastifyPluginAsyncZod<StreamRoutesOptions> = async (fastify,
           snapshot.clear()
           for (const [k, v] of next) snapshot.set(k, v)
         } catch (error) {
-          if (error instanceof AppError && (error.statusCode === 404 || error.statusCode === 403)) {
+          if (error instanceof AppError && (error.statusCode === 404 || error.statusCode === 403 || error.statusCode === 409)) {
             sse.write('error', { type: 'error', message: error.message, timestamp: new Date().toISOString() })
-            closed = true
             sse.end()
           }
         } finally {
@@ -363,20 +484,16 @@ const streamRoutes: FastifyPluginAsyncZod<StreamRoutesOptions> = async (fastify,
         }
       }
 
-      const pollTimer = setInterval(() => {
+      pollTimer = setInterval(() => {
         void poll()
       }, pollIntervalMs)
       pollTimer.unref()
-      const heartbeatTimer = setInterval(() => {
-        if (!closed) sse.write('heartbeat', { type: 'heartbeat', timestamp: new Date().toISOString() })
+      heartbeatTimer = setInterval(() => {
+        if (!closed && !sse.closed) sse.write('heartbeat', { type: 'heartbeat', timestamp: new Date().toISOString() })
       }, KEEPALIVE_MS)
       heartbeatTimer.unref()
 
-      request.raw.on('close', () => {
-        closed = true
-        clearInterval(pollTimer)
-        clearInterval(heartbeatTimer)
-      })
+      disconnect.onDisconnect(() => sse.end())
     },
   )
 }

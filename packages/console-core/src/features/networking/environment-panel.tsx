@@ -347,8 +347,16 @@ export function EnvironmentPanel({ service }: { service: HostedService }) {
         />
       ) : null}
       {revoke || remove ? (
-        <Dialog open onOpenChange={(open) => { if (!open) { setRevoke(undefined); setRemove(undefined) } }}>
-          <DialogContent>
+        <Dialog
+          open
+          onOpenChange={(open) => {
+            if (!open && !revokeMutation.isPending && !unset.isPending) {
+              setRevoke(undefined)
+              setRemove(undefined)
+            }
+          }}
+        >
+          <DialogContent showClose={!revokeMutation.isPending && !unset.isPending}>
             <DialogHeader>
               <DialogTitle>
                 {revoke
@@ -447,6 +455,7 @@ function EnvironmentEditor({
           className="space-y-4"
           onSubmit={(event) => {
             event.preventDefault()
+            if (save.isPending) return
             if (editor.mode === 'import') {
               save.mutate({ baseRevision: base, kind, dotenv: value })
               return

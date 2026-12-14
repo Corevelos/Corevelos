@@ -33,8 +33,8 @@ export const FleetSearchSchema = z.object({
   state: z.enum(['running', 'paused', 'pausing', 'unknown']).optional(),
   label: z.string().max(2048).optional(),
   cursor: z.string().min(1).max(512).optional(),
-  q: z.string().max(128).optional(),
-  project: ProjectIdSchema.optional(),
+  q: z.string().max(128).optional().catch(undefined),
+  project: ProjectIdSchema.optional().catch(undefined),
   quickstart: z
     .union([z.boolean(), z.enum(['true', 'false']).transform((value) => value === 'true')])
     .transform((value) => (value ? true : undefined))
@@ -44,11 +44,23 @@ export const FleetSearchSchema = z.object({
 
 export type FleetSearch = z.infer<typeof FleetSearchSchema>
 
+function parseFleetSearchSafe(input: Record<string, unknown>): FleetSearch {
+  const first = FleetSearchSchema.safeParse(input)
+  if (first.success) return first.data
+  const sanitized: Record<string, unknown> = { ...input }
+  for (const issue of first.error.issues) {
+    const key = issue.path[0]
+    if (typeof key === 'string') delete sanitized[key]
+  }
+  const second = FleetSearchSchema.safeParse(sanitized)
+  return second.success ? second.data : {}
+}
+
 /** Cloudflare and GitHub both return `state`, which is also the machine filter. */
 export function parseFleetLocation(input: Record<string, unknown>): FleetSearch {
   const state = input.state
   if (typeof state === 'string' && /^gh_[A-Za-z0-9_-]{43}$/.test(state)) {
-    return FleetSearchSchema.parse({
+    return parseFleetSearchSafe({
       ...input,
       state: undefined,
       githubState: state,
@@ -59,10 +71,10 @@ export function parseFleetLocation(input: Record<string, unknown>): FleetSearch 
     })
   }
   if (typeof state === 'string' && /^[A-Za-z0-9_-]{43}$/.test(state)) {
-    return FleetSearchSchema.parse({ ...input, state: undefined, stateToken: state,
+    return parseFleetSearchSafe({ ...input, state: undefined, stateToken: state,
       oauthError: Object.hasOwn(input, 'error') || undefined })
   }
-  return FleetSearchSchema.parse(input)
+  return parseFleetSearchSafe(input)
 }
 
 export function canonicalMachineFleet(search: FleetSearch, hash = '') {
@@ -104,7 +116,7 @@ export const WorkspaceSearchSchema = z.object({
   follow: z
     .union([z.boolean(), z.enum(['true', 'false']).transform((value) => value === 'true')])
     .default(true),
-  level: z.enum(['all', 'debug', 'info', 'warn', 'error']).default('all'),
+  level: z.enum(['all', 'debug', 'info', 'warn', 'error']).catch('all').default('all'),
   sampling: z.literal(true).catch(true).default(true),
   every: z.literal(DEFAULT_METRICS_INTERVAL_MS)
     .catch(DEFAULT_METRICS_INTERVAL_MS)

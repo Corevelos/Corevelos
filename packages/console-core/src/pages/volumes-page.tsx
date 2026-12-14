@@ -40,7 +40,7 @@ import { useVolumes } from '../lib/api/core-hooks'
  */
 
 export const VolumesSearchSchema = z.object({
-  volume: z.string().min(1).max(128).optional(),
+  volume: z.string().min(1).max(128).optional().catch(undefined),
 })
 
 export function VolumesPage({ inspected }: { inspected?: string }) {
@@ -64,7 +64,11 @@ export function VolumesPage({ inspected }: { inspected?: string }) {
 
         <div className="ml-auto flex items-center gap-2">
           <span className="text-xs text-text-faint">
-            {query.isPending ? 'Loading...' : `${volumes.length} volume${volumes.length === 1 ? '' : 's'}`}
+            {query.isPending
+              ? 'Loading...'
+              : query.isError && query.data === undefined
+                ? 'Unavailable'
+                : `${volumes.length} volume${volumes.length === 1 ? '' : 's'}`}
           </span>
           <Button size="sm" onClick={() => setCreateOpen(true)}>
             <Plus className="size-3.5" aria-hidden />
@@ -76,7 +80,18 @@ export function VolumesPage({ inspected }: { inspected?: string }) {
       <PageBody aria-label="Volumes content">
 
         {query.isError ? (
-          <ErrorAlert error={query.error} />
+          <div className="flex items-start gap-2">
+            <ErrorAlert error={query.error} className="min-w-0 flex-1" />
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              disabled={query.isFetching}
+              onClick={() => void query.refetch()}
+            >
+              Retry
+            </Button>
+          </div>
         ) : null}
 
         {inspected === undefined ? null : (
@@ -89,7 +104,7 @@ export function VolumesPage({ inspected }: { inspected?: string }) {
 
         {query.isPending ? (
           <Skeleton className="h-32 w-full" />
-        ) : volumes.length === 0 ? (
+        ) : query.isError && query.data === undefined ? null : volumes.length === 0 ? (
           <ResourceEmptyState
             icon={HardDrive}
             title="No volumes yet"

@@ -19,7 +19,7 @@ import { TemplateCategoryBar } from '../features/templates/template-category-bar
 import { TemplateGrid } from '../features/templates/template-grid'
 import { useActiveProject } from '../features/workspace/workspace-state'
 import { describeError } from '../lib/api/errors'
-import { useTemplates } from '../lib/api/core-hooks'
+import { useTemplate, useTemplates } from '../lib/api/core-hooks'
 import { isTemplateBuilding, templateName } from '../lib/templates'
 import {
   buildUnifiedTemplates,
@@ -110,6 +110,15 @@ export function TemplatesPage({ search: routeSearch }: { search: TemplatesPageSe
     kind,
     source: effectiveSourceForQuery === 'velos' ? 'user' : effectiveSourceForQuery,
   })
+  const selectedVmFromList = selectedVmId !== undefined
+    ? templatesQuery.data?.find(
+        (item) => item.templateId === selectedVmId || item.aliases.includes(selectedVmId),
+      )
+    : undefined
+  const selectedVmDetailQuery = useTemplate(
+    selectedVmId !== undefined && selectedVmFromList === undefined ? selectedVmId : null,
+    { enabled: selectedVmId !== undefined && selectedVmFromList === undefined },
+  )
   const catalogQuery = useHostedCatalog()
 
   const unified = useMemo(
@@ -236,6 +245,8 @@ export function TemplatesPage({ search: routeSearch }: { search: TemplatesPageSe
             search: (prev) => ({
               ...prev,
               create: undefined,
+              kind: 'template',
+              source: 'all',
               template: undefined,
               build: undefined,
               vm: templateId,
@@ -247,10 +258,19 @@ export function TemplatesPage({ search: routeSearch }: { search: TemplatesPageSe
   }
 
   if (selectedVmId !== undefined) {
-    const selectedVm = templatesQuery.data?.find(
-      (item) => item.templateId === selectedVmId || item.aliases.includes(selectedVmId),
-    )
-    if (templatesQuery.isPending && !templatesQuery.data) {
+    const selectedVm = selectedVmFromList ?? (selectedVmDetailQuery.data
+      ? {
+          templateId: selectedVmDetailQuery.data.templateId,
+          aliases: selectedVmDetailQuery.data.aliases,
+          name: selectedVmDetailQuery.data.name,
+          kind: selectedVmDetailQuery.data.kind,
+          status: 'READY',
+        }
+      : undefined)
+    if (
+      (templatesQuery.isPending && !templatesQuery.data) ||
+      (!selectedVm && selectedVmDetailQuery.isPending)
+    ) {
       return (
         <PageShell>
           <PageHeader>
@@ -608,6 +628,8 @@ export function TemplatesPage({ search: routeSearch }: { search: TemplatesPageSe
               void navigate({
                 search: (prev) => ({
                   ...prev,
+                  kind: 'template',
+                  source: 'all',
                   template: undefined,
                   build: undefined,
                   vm: readyTemplateId,

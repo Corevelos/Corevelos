@@ -63,7 +63,7 @@ export function exampleEnvironmentKeys(file: string): string[] {
   for (const line of file.split(/\r?\n/)) {
     const match = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]{0,127})\s*=/.exec(line)
     const key = match?.[1]
-    if (key && !PLATFORM_KEYS.has(key) && !keys.includes(key)) keys.push(key)
+    if (key && !PLATFORM_KEYS.has(key) && !key.startsWith('COREVELOS_') && !keys.includes(key)) keys.push(key)
     if (keys.length >= 50) break
   }
   return keys

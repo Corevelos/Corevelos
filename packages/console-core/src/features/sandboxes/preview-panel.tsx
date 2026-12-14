@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { Eye, EyeOff, ExternalLink, Globe, KeyRound, Lock } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 
 import { Alert } from '../../components/ui/alert'
 import { Badge } from '../../components/ui/badge'
@@ -88,11 +88,27 @@ function TcpPortMapping({ sandboxId, port }: { sandboxId: string; port: number }
   )
 }
 
+function previewSchemeForDomain(domain: string): 'http' | 'https' {
+  const host = domain.trim().toLowerCase().split(':')[0] ?? ''
+  if (host === 'localhost' || host.endsWith('.localhost') || host === '127.0.0.1' || host === '[::1]') {
+    return 'http'
+  }
+  return 'https'
+}
+
+function shellSingleQuote(value: string): string {
+  return `'${value.replace(/'/g, "'\\''")}'`
+}
+
 export function PreviewPanel({ sandboxId, paused }: { sandboxId: string; paused: boolean }) {
   const query = usePreviewUrls(sandboxId)
   const [portText, setPortText] = useState(DEFAULT_PORT_TEXT)
   const [pathText, setPathText] = useState('')
   const [tokenRevealed, setTokenRevealed] = useState(false)
+
+  useEffect(() => {
+    setTokenRevealed(false)
+  }, [sandboxId])
 
   if (query.isPending) {
     return (
@@ -119,16 +135,17 @@ export function PreviewPanel({ sandboxId, paused }: { sandboxId: string; paused:
   const port = parsePreviewPort(portText)
   const restricted = info.exposure === 'restricted'
   const token = info.trafficAccessToken
+  const scheme = previewSchemeForDomain(info.domain)
   const url =
     port === undefined
       ? null
-      : buildPreviewUrl({ domain: info.domain, sandboxId: info.sandboxId, port, path: pathText })
+      : buildPreviewUrl({ domain: info.domain, sandboxId: info.sandboxId, port, path: pathText, scheme })
   const curl =
     url === null
       ? null
       : token === undefined
-        ? `curl ${url}`
-        : `curl -H '${previewTokenHeaderName()}: ${token}' ${url}`
+        ? `curl ${shellSingleQuote(url)}`
+        : `curl -H ${shellSingleQuote(`${previewTokenHeaderName()}: ${token}`)} ${shellSingleQuote(url)}`
 
   return (
     <div className="flex max-w-2xl flex-col gap-4 overflow-y-auto p-4">
@@ -239,7 +256,7 @@ export function PreviewPanel({ sandboxId, paused }: { sandboxId: string; paused:
           {curl === null ? null : (
             <div className="flex min-w-0 items-center gap-1.5">
               <code className="min-w-0 flex-1 truncate font-mono text-xs text-text-secondary">
-                curl -H &apos;{previewTokenHeaderName()}: …&apos; {url}
+                curl -H &apos;{previewTokenHeaderName()}: …&apos; {shellSingleQuote(url!)}
               </code>
               <CopyButton value={curl} label="curl command with the token" />
             </div>
@@ -271,7 +288,7 @@ export function PreviewPanel({ sandboxId, paused }: { sandboxId: string; paused:
         Every field above comes from{' '}
         <span className="font-mono">GET /api/v1/sandboxes/{'{id}'}/preview-urls</span> and the
         builder rule{' '}
-        <span className="font-mono">{'https://{port}-{sandboxId}.{domain}{path}'}</span> — here{' '}
+        <span className="font-mono">{`${scheme}://{port}-{sandboxId}.{domain}{path}`}</span> — here{' '}
         <span className="font-mono">domain</span> is{' '}
         <span className="font-mono">{info.domain}</span>
         {pathText.trim() === '' ? '' : ` and the path is ${normalizePreviewPath(pathText)}`}.

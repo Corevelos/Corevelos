@@ -57,6 +57,9 @@ export interface ProcessOutputStreamOptions {
   onDrop?: ((error: unknown) => void) | undefined
 }
 
+/** Server keepalives arrive every 15s; 60s of silence signals a blackholed connection. */
+const STREAM_READ_TIMEOUT_MS = 60_000
+
 /**
  * Opens the lifecycle-log stream: a `snapshot`, then one `log` per new line,
  * then `gone` when the sandbox dies.
@@ -67,12 +70,19 @@ export async function openLogStream(options: LogStreamOptions): Promise<StreamHa
   const forwardAbort = () => controller.abort()
   signal?.addEventListener('abort', forwardAbort, { once: true })
   if (signal?.aborted) controller.abort()
+  const detachSignal = () => signal?.removeEventListener('abort', forwardAbort)
 
-  const response = await apiStream({
-    path: `/sandboxes/${encodeURIComponent(options.sandboxId)}/logs/stream`,
-    ...(options.limit === undefined ? {} : { query: { limit: options.limit } }),
-    signal: controller.signal,
-  })
+  let response: Response
+  try {
+    response = await apiStream({
+      path: `/sandboxes/${encodeURIComponent(options.sandboxId)}/logs/stream`,
+      ...(options.limit === undefined ? {} : { query: { limit: options.limit } }),
+      signal: controller.signal,
+    })
+  } catch (error) {
+    detachSignal()
+    throw error
+  }
 
   void pump(
     response,
@@ -81,9 +91,15 @@ export async function openLogStream(options: LogStreamOptions): Promise<StreamHa
     options.onEvent,
     onDrop,
     controller.signal,
+    detachSignal,
   )
 
-  return { close: () => controller.abort() }
+  return {
+    close: () => {
+      detachSignal()
+      controller.abort()
+    },
+  }
 }
 
 /**
@@ -96,11 +112,18 @@ export async function openProcessOutputStream(options: ProcessOutputStreamOption
   const forwardAbort = () => controller.abort()
   signal?.addEventListener('abort', forwardAbort, { once: true })
   if (signal?.aborted) controller.abort()
+  const detachSignal = () => signal?.removeEventListener('abort', forwardAbort)
 
-  const response = await apiStream({
-    path: `/sandboxes/${encodeURIComponent(options.sandboxId)}/processes/${encodeURIComponent(String(options.pid))}/output/stream`,
-    signal: controller.signal,
-  })
+  let response: Response
+  try {
+    response = await apiStream({
+      path: `/sandboxes/${encodeURIComponent(options.sandboxId)}/processes/${encodeURIComponent(String(options.pid))}/output/stream`,
+      signal: controller.signal,
+    })
+  } catch (error) {
+    detachSignal()
+    throw error
+  }
 
   void pump(
     response,
@@ -109,9 +132,15 @@ export async function openProcessOutputStream(options: ProcessOutputStreamOption
     options.onEvent,
     onDrop,
     controller.signal,
+    detachSignal,
   )
 
-  return { close: () => controller.abort() }
+  return {
+    close: () => {
+      detachSignal()
+      controller.abort()
+    },
+  }
 }
 
 /**
@@ -126,10 +155,11 @@ async function pump<Event>(
   onEvent: (event: Event) => void,
   onDrop: ((error: unknown) => void) | undefined,
   signal: AbortSignal,
+  onFinally?: () => void,
 ): Promise<void> {
   let terminal = false
   try {
-    for await (const frame of parseSseFrames(response)) {
+    for await (const frame of parseSseFrames(response, undefined, STREAM_READ_TIMEOUT_MS)) {
       if (signal.aborted) return
       let json: unknown
       try {
@@ -166,5 +196,7 @@ async function pump<Event>(
     // leaving, not a failure.
     if (signal.aborted) return
     onDrop?.(error)
+  } finally {
+    onFinally?.()
   }
 }

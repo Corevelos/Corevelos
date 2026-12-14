@@ -289,12 +289,18 @@ export const hostingRoutes: FastifyPluginAsyncZod<{
         isReplacement: Boolean(service.sandboxId),
       })
       const release = await services.releases.enqueue(actor, service.id, request.body.requestId, request.body.spec)
-      await services.setServiceCompute(
-        service.id,
-        request.body.spec.cpu ?? null,
-        request.body.spec.memory ?? null,
-        request.body.spec.rootfsSize ?? null,
-      )
+      if (
+        request.body.spec.cpu !== undefined ||
+        request.body.spec.memory !== undefined ||
+        request.body.spec.rootfsSize !== undefined
+      ) {
+        await services.setServiceCompute(
+          service.id,
+          request.body.spec.cpu ?? service.cpu ?? null,
+          request.body.spec.memory ?? service.memory ?? null,
+          request.body.spec.rootfsSize ?? service.rootfsSize ?? null,
+        )
+      }
       if (request.body.spec.source.kind === 'github' && request.body.spec.source.installationId &&
           !/^[a-f0-9]{40}$/.test(request.body.spec.source.ref)) {
         await services.saveServiceSource(actor, service.id, {

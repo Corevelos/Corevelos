@@ -158,6 +158,16 @@ function ProjectResources({ search }: { search: MachinesPageSearch }) {
   })
 
   useEffect(() => {
+    setCursorHistory([])
+  }, [scopeKey])
+
+  useEffect(() => {
+    if (search.cursor === undefined) {
+      setCursorHistory([])
+    }
+  }, [search.cursor])
+
+  useEffect(() => {
     if (!userId || locallyGraduated) return
     if (onboarding.data?.graduated || mineTotal > 0 || personalHasApps) {
       markGraduated(userId)
@@ -589,12 +599,16 @@ function ProjectResources({ search }: { search: MachinesPageSearch }) {
               <RunsGroupTable
                 projectId={fleetProject}
                 onInspectGroup={(groupKey, groupValue) => {
+                  const candidateLabel = `${groupKey}=${groupValue}`
+                  const labelInvalid = describeLabelFilter(candidateLabel) !== undefined
                   setInventoryTab('machines')
                   setCursorHistory([])
                   void navigate({
                     search: previous => ({
                       ...previous,
-                      label: `${groupKey}=${groupValue}`,
+                      ...(labelInvalid
+                        ? { label: undefined, q: groupValue }
+                        : { label: candidateLabel }),
                       cursor: undefined,
                     }),
                   })
@@ -608,12 +622,15 @@ function ProjectResources({ search }: { search: MachinesPageSearch }) {
               workspace={workspace}
               activity={activityControls}
               onChange={update => {
-                setCursorHistory([])
                 void navigate({
                   search: previous => {
                     const prev = previous as MachinesPageSearch
+                    const next = update({ ...prev, q: prev.q ?? prev.appQuery })
+                    if (next.cursor === undefined && prev.cursor !== undefined) {
+                      setCursorHistory([])
+                    }
                     return {
-                      ...update({ ...prev, q: prev.q ?? prev.appQuery }),
+                      ...next,
                       appQuery: undefined,
                       quickstart: undefined,
                     }
@@ -664,18 +681,21 @@ function ProjectResources({ search }: { search: MachinesPageSearch }) {
                       type="button"
                       variant="ghost"
                       size="sm"
-                      onClick={() => void navigate({
-                        search: previous => ({
-                          ...previous,
-                          q: undefined,
-                          appQuery: undefined,
-                          state: undefined,
-                          label: undefined,
-                          cursor: undefined,
-                          quickstart: undefined,
-                        }),
-                        replace: true,
-                      })}
+                      onClick={() => {
+                        setCursorHistory([])
+                        void navigate({
+                          search: previous => ({
+                            ...previous,
+                            q: undefined,
+                            appQuery: undefined,
+                            state: undefined,
+                            label: undefined,
+                            cursor: undefined,
+                            quickstart: undefined,
+                          }),
+                          replace: true,
+                        })
+                      }}
                     >
                       Clear filters
                     </Button>

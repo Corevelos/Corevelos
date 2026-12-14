@@ -1,7 +1,7 @@
 import type { ExecutionResult, RunCodeLanguage, RunCodeResponse } from '@corevelos/contract'
 import Editor, { type OnMount } from '@monaco-editor/react'
 import { CirclePlay, Download, Eraser, RefreshCw, ShieldAlert, TriangleAlert } from 'lucide-react'
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import { Alert } from '../../components/ui/alert'
 import { Badge } from '../../components/ui/badge'
@@ -215,7 +215,7 @@ function LogStream({ lines, variant }: { lines: readonly string[]; variant: 'std
   )
 }
 
-function RunOutput({ run }: { run: RunCodeResponse }) {
+function RunOutput({ run, runId }: { run: RunCodeResponse; runId: number }) {
   return (
     <div className="flex flex-col gap-2.5">
       <p className="text-xs text-text-faint">
@@ -236,7 +236,7 @@ function RunOutput({ run }: { run: RunCodeResponse }) {
       <LogStream lines={run.logs.stderr} variant="stderr" />
 
       {run.results.map((result, index) => (
-        <ResultView key={index} result={result} index={index} />
+        <ResultView key={`${runId}-${index}`} result={result} index={index} />
       ))}
     </div>
   )
@@ -245,16 +245,29 @@ function RunOutput({ run }: { run: RunCodeResponse }) {
 export function RunnerPanel({ sandboxId, paused }: { sandboxId: string; paused: boolean }) {
   const languages = useCodeLanguages(sandboxId, paused)
   const [preferredLanguage, setLanguage] = useState<RunCodeLanguage>('python')
-  const [drafts, setDrafts] = useState<Partial<Record<RunCodeLanguage, string>>>({})
+  const [drafts, setDrafts] = useState<Record<string, string>>({})
   const available = languages.isError ? undefined : languages.data?.languages
   const selected = selectedCodeLanguage(available, preferredLanguage)
   const language = selected ?? preferredLanguage
-  const code = drafts[language] ?? STARTERS[language]
-  const [run, setRun] = useState<RunCodeResponse | null>(null)
+  const draftKey = `${sandboxId}:${language}`
+  const code = drafts[draftKey] ?? STARTERS[language]
+  const [runState, setRunState] = useState<{ id: number; sandboxId: string; response: RunCodeResponse } | null>(null)
+  const runCounterRef = useRef(0)
+  const activeSandboxRef = useRef(sandboxId)
+  activeSandboxRef.current = sandboxId
+
+  useEffect(() => {
+    setRunState((current) => (current && current.sandboxId === sandboxId ? current : null))
+  }, [sandboxId])
 
   const execute = useAction('sandbox.runCode', {
-    onSuccess: (result) => setRun(result),
+    onSuccess: (result, input) => {
+      if (input.sandboxId !== activeSandboxRef.current) return
+      runCounterRef.current += 1
+      setRunState({ id: runCounterRef.current, sandboxId: input.sandboxId, response: result })
+    },
   })
+  const run = runState !== null && runState.sandboxId === sandboxId ? runState : null
 
   const runRef = useRef<() => void>(() => {})
   runRef.current = () => {
@@ -280,7 +293,7 @@ export function RunnerPanel({ sandboxId, paused }: { sandboxId: string; paused: 
             disabled={execute.isPending || paused || languages.isFetching}
             onValueChange={(next) => {
               setLanguage(next as RunCodeLanguage)
-              setRun(null)
+              setRunState(null)
             }}
           >
             <SelectTrigger className={cn(workspaceSelectClassName, 'h-8 w-36 text-xs')} aria-label="Code language">
@@ -327,7 +340,7 @@ export function RunnerPanel({ sandboxId, paused }: { sandboxId: string; paused: 
         </Button>
 
         {run === null ? null : (
-          <Button variant="ghost" size="xs" className={toolbarControlClassName} onClick={() => setRun(null)}>
+          <Button variant="ghost" size="xs" className={toolbarControlClassName} onClick={() => setRunState(null)}>
             <Eraser />
             Clear output
           </Button>
@@ -370,7 +383,7 @@ export function RunnerPanel({ sandboxId, paused }: { sandboxId: string; paused: 
               language={LANGUAGES[language].monaco}
               theme={MONACO_THEME}
               value={code}
-              onChange={(next) => setDrafts(previous => ({ ...previous, [language]: next ?? '' }))}
+              onChange={(next) => setDrafts(previous => ({ ...previous, [draftKey]: next ?? '' }))}
               onMount={handleMount}
               loading={<Spinner />}
               options={{
@@ -395,7 +408,7 @@ export function RunnerPanel({ sandboxId, paused }: { sandboxId: string; paused: 
               {capability?.behaviour ?? 'Run code to see output here.'}
             </p>
           ) : (
-            <RunOutput run={run} />
+            <RunOutput run={run.response} runId={run.id} />
           )}
         </div>
       </div>

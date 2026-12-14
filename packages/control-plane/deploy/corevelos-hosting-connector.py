@@ -333,6 +333,8 @@ async def publish(gateway, token, port, ready_file=None, readiness_path=None, ta
                 _, listener = await asyncio.wait_for(asyncio.open_connection("127.0.0.1", port), timeout=3)
                 listener.close()
                 await asyncio.wait_for(listener.wait_closed(), timeout=2)
+            if ready_file:
+                ready_file.with_name("local-ready").touch()
             queue_limit = 64 if publisher_path == "/v3/publish" else 4
             async with session(f"{gateway}{publisher_path}", token, max_queue=queue_limit) as control:
                 if publisher_path in ("/v2/publish", "/v3/publish"):

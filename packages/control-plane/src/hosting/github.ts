@@ -466,7 +466,7 @@ export class GitHubAppClient {
     }
     return {
       repositories: matched.slice(0, 50),
-      totalCount: matched.length || totalCount,
+      totalCount: matched.length,
       nextPage: null,
     }
   }

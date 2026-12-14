@@ -175,6 +175,16 @@ export interface CreateOssAppOptions {
   rateLimit?: { max: number; timeWindowMs: number }
 }
 
+/** Redacts query-carried credentials from request URLs before writing access logs. */
+export function redactRequestLogUrl(url: string): string {
+  const [pathname, search] = url.split('?', 2)
+  const redactQuery =
+    pathname === '/mcp' ||
+    pathname?.startsWith('/api/v1/preview/') ||
+    (search !== undefined && /(?:^|&)(?:cv_token|token)=/i.test(search))
+  return redactQuery ? pathname ?? url : url
+}
+
 function codeForStatus(status: number): ErrorCode {
   if (status === 400) return 'bad_request'
   if (status === 401) return 'unauthorized'
@@ -285,6 +295,14 @@ export async function createOssApp(opts: CreateOssAppOptions = {}) {
       level: config.LOG_LEVEL,
       name: `${SERVICE_NAME}-oss`,
       redact: ['req.headers.authorization', 'req.headers.cookie', 'req.body.password', 'req.body.apiKey'],
+      serializers: {
+        req: (request: FastifyRequest) => ({
+          method: request.method,
+          url: redactRequestLogUrl(request.url),
+          hostname: request.hostname,
+          remoteAddress: request.ip,
+        }),
+      },
     },
     bodyLimit: config.BODY_LIMIT_BYTES,
     trustProxy: config.TRUST_PROXY,

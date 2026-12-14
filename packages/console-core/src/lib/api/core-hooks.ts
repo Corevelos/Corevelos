@@ -66,6 +66,7 @@ import { metricsTransport, type ResourceSample } from '../transport/metrics'
 import { appendResourceReading, type ResourceReading } from '../resource-history'
 
 import { coreApi as api } from './core-endpoints'
+import { isNotFound } from './errors'
 import { coreQueryKeys as queryKeys } from './core-keys'
 
 const FLEET_POLL_MS = consoleEnv.fleetPollMs
@@ -228,7 +229,7 @@ export function useSandbox(sandboxId: string): UseQueryResult<SandboxDetailDto> 
   return useQuery({
     queryKey: queryKeys.sandboxes.detail(sandboxId),
     queryFn: ({ signal }) => api.getSandbox(sandboxId, signal),
-    refetchInterval: FLEET_POLL_MS,
+    refetchInterval: (query) => (isNotFound(query.state.error) ? false : FLEET_POLL_MS),
     staleTime: FLEET_POLL_MS,
   })
 }

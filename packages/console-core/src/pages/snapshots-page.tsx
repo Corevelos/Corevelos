@@ -27,7 +27,7 @@ import { formatAbsolute, formatRelative, truncateId } from '../lib/format'
  */
 
 export const SnapshotsSearchSchema = z.object({
-  sandboxId: z.string().min(1).max(128).optional(),
+  sandboxId: z.string().min(1).max(128).optional().catch(undefined),
 })
 
 export function SnapshotsPage({ sandboxId }: { sandboxId?: string }) {
@@ -57,14 +57,27 @@ export function SnapshotsPage({ sandboxId }: { sandboxId?: string }) {
           <span className="text-xs text-text-faint">
             {query.isPending
               ? 'Loading…'
-              : `${snapshots.length}${query.hasNextPage ? '+' : ''} snapshot${snapshots.length === 1 ? '' : 's'}`}
+              : query.isError && query.data === undefined
+                ? 'Unavailable'
+                : `${snapshots.length}${query.hasNextPage ? '+' : ''} snapshot${snapshots.length === 1 ? '' : 's'}`}
           </span>
         </div>
       </PageHeader>
 
       <PageBody aria-label="Snapshots content">
         {query.isError ? (
-          <ErrorAlert error={query.error} />
+          <div className="flex items-start gap-2">
+            <ErrorAlert error={query.error} className="min-w-0 flex-1" />
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              disabled={query.isFetching}
+              onClick={() => void query.refetch()}
+            >
+              Retry
+            </Button>
+          </div>
         ) : null}
 
         {query.isPending ? (
@@ -73,7 +86,7 @@ export function SnapshotsPage({ sandboxId }: { sandboxId?: string }) {
               <Skeleton key={row} className="h-11 w-full" />
             ))}
           </div>
-        ) : snapshots.length === 0 ? (
+        ) : query.isError && query.data === undefined ? null : snapshots.length === 0 ? (
           sandboxId === undefined ? (
             <ResourceEmptyState
               icon={Camera}

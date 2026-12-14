@@ -12,7 +12,7 @@ import {
   GitFork,
   Trash2,
 } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
 
 import { ConfirmDialog } from '../../components/confirm-dialog'
@@ -225,13 +225,25 @@ function ExtendDialog({
       ? Math.min(limits.maxSandboxTimeoutSeconds, hardMax)
       : limits.maxSandboxTimeoutSeconds
   const currentlyUnlimited = isEffectiveUnlimited(sandbox)
+  const defaultSeconds = String(
+    Math.min(limits.defaultSandboxTimeoutSeconds ?? DEFAULT_LIMITS.defaultSandboxTimeoutSeconds, maxSeconds),
+  )
   const [mode, setMode] = useState<LifetimeMode>(
     allowUnlimited && currentlyUnlimited ? 'unlimited' : 'set',
   )
-  const effectiveMode: LifetimeMode = !allowUnlimited && mode === 'unlimited' ? 'set' : mode
-  const [seconds, setSeconds] = useState(
-    String(Math.min(limits.defaultSandboxTimeoutSeconds ?? DEFAULT_LIMITS.defaultSandboxTimeoutSeconds, maxSeconds)),
-  )
+  const effectiveMode: LifetimeMode =
+    (!allowUnlimited && mode === 'unlimited') || (currentlyUnlimited && mode === 'add')
+      ? 'set'
+      : mode
+  const [seconds, setSeconds] = useState(defaultSeconds)
+  const [secondsError, setSecondsError] = useState<string | undefined>(undefined)
+
+  useEffect(() => {
+    if (!open) return
+    setMode(allowUnlimited && currentlyUnlimited ? 'unlimited' : 'set')
+    setSeconds(defaultSeconds)
+    setSecondsError(undefined)
+  }, [open, sandbox.sandboxId, allowUnlimited, currentlyUnlimited, defaultSeconds])
 
   const setLifetime = useAction('sandbox.extend', { onSuccess: () => onOpenChange(false) })
   const addLifetime = useAction('sandbox.refresh', {
@@ -265,7 +277,13 @@ function ExtendDialog({
 
         <div className="flex flex-col gap-1.5">
           <Label>Mode</Label>
-          <Select value={effectiveMode} onValueChange={(next) => setMode(next as LifetimeMode)}>
+          <Select
+            value={effectiveMode}
+            onValueChange={(next) => {
+              setMode(next as LifetimeMode)
+              setSecondsError(undefined)
+            }}
+          >
             <SelectTrigger aria-label="How to change the lifetime">
               <SelectValue />
             </SelectTrigger>
@@ -287,6 +305,7 @@ function ExtendDialog({
           <p className="text-xs text-text-muted">No scheduled expiry while funded. Runs until you pause or delete it; balance checks and usage billing still apply.</p>
         ) : <Field
           label={effectiveMode === 'set' ? 'Seconds from now' : 'Seconds to add'}
+          error={secondsError}
           hint={
             effectiveMode === 'set'
               ? `Replaces whatever is left. Up to ${formatDuration(maxSeconds * 1000)}${hardMax !== null && hardMax > 0 ? ' (total runtime is capped from machine creation)' : ''}.`
@@ -301,7 +320,10 @@ function ExtendDialog({
               min={1}
               max={maxSeconds}
               value={seconds}
-              onChange={(event) => setSeconds(event.target.value)}
+              onChange={(event) => {
+                setSeconds(event.target.value)
+                setSecondsError(undefined)
+              }}
             />
           )}
         </Field>}
@@ -315,12 +337,22 @@ function ExtendDialog({
             size="sm"
             loading={busy}
             onClick={() => {
-              if (effectiveMode !== 'add') {
-                setLifetime.mutate({ sandboxId: sandbox.sandboxId, timeoutSeconds: effectiveMode === 'unlimited' ? NEVER_TIMEOUT : seconds.trim() })
+              if (effectiveMode === 'unlimited') {
+                setLifetime.mutate({ sandboxId: sandbox.sandboxId, timeoutSeconds: NEVER_TIMEOUT })
+                return
+              }
+              const trimmed = seconds.trim()
+              const parsed = /^\d+$/.test(trimmed) ? Number(trimmed) : Number.NaN
+              if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > maxSeconds) {
+                setSecondsError(`Enter a whole number between 1 and ${maxSeconds} seconds.`)
+                return
+              }
+              if (effectiveMode === 'set') {
+                setLifetime.mutate({ sandboxId: sandbox.sandboxId, timeoutSeconds: parsed })
               } else {
                 addLifetime.mutate({
                   sandboxId: sandbox.sandboxId,
-                  extendBySeconds: seconds.trim(),
+                  extendBySeconds: parsed,
                 })
               }
             }}
@@ -348,8 +380,16 @@ function callerLabels(
   metadata: Readonly<Record<string, string>>,
 ): readonly (readonly [string, string])[] {
   return Object.entries(metadata).filter(
-    ([key]) => key !== 'X-Caller' && !key.startsWith('cube.') && !key.startsWith('corevelos.'),
+    ([key]) => key !== 'X-Caller' && key !== 'forkedFrom' && !key.startsWith('cube.') && !key.startsWith('corevelos.'),
   )
+}
+
+function validateSnapshotName(value: string): string | undefined {
+  const trimmed = value.trim()
+  if (trimmed === '') return undefined
+  if (trimmed.length > 64) return 'Use 64 characters or fewer.'
+  if (/^(tpl-|snap-)/i.test(trimmed)) return 'Snapshot names cannot start with tpl- or snap-.'
+  return undefined
 }
 
 /**
@@ -385,13 +425,26 @@ function ForkDialog({
     hardMax !== null && hardMax > 0
       ? Math.min(limits.maxSandboxTimeoutSeconds, hardMax)
       : limits.maxSandboxTimeoutSeconds
-  const [seconds, setSeconds] = useState(
-    String(Math.min(limits.defaultSandboxTimeoutSeconds ?? DEFAULT_LIMITS.defaultSandboxTimeoutSeconds, maxSeconds)),
+  const defaultSeconds = String(
+    Math.min(limits.defaultSandboxTimeoutSeconds ?? DEFAULT_LIMITS.defaultSandboxTimeoutSeconds, maxSeconds),
   )
+  const [seconds, setSeconds] = useState(defaultSeconds)
   const [unlimited, setUnlimited] = useState(false)
   const effectiveUnlimited = allowUnlimited && unlimited
   const [snapshotName, setSnapshotName] = useState('')
+  const [secondsError, setSecondsError] = useState<string | undefined>(undefined)
+  const [nameError, setNameError] = useState<string | undefined>(undefined)
   const [child, setChild] = useState<IntentResult<'sandbox.fork'> | undefined>(undefined)
+
+  useEffect(() => {
+    if (!open) return
+    setSeconds(defaultSeconds)
+    setUnlimited(false)
+    setSnapshotName('')
+    setSecondsError(undefined)
+    setNameError(undefined)
+    setChild(undefined)
+  }, [open, sandbox.sandboxId, defaultSeconds])
 
   const fork = useAction('sandbox.fork', {
     onSuccess: (result) => {
@@ -453,6 +506,7 @@ function ForkDialog({
             </p>
             <Field
               label="Child lifetime (seconds)"
+              error={secondsError}
               hint={`Deliberately not inherited — the parent's remaining time is an accident of when you forked. Up to ${formatDuration(maxSeconds * 1000)}.`}
               required
             >
@@ -464,13 +518,17 @@ function ForkDialog({
                   max={maxSeconds}
                   disabled={effectiveUnlimited}
                   value={seconds}
-                  onChange={(event) => setSeconds(event.target.value)}
+                  onChange={(event) => {
+                    setSeconds(event.target.value)
+                    setSecondsError(undefined)
+                  }}
                 />
               )}
             </Field>
 
             <Field
               label="Snapshot name"
+              error={nameError}
               hint="Optional. This snapshot outlives the fork and is yours to delete, so a name helps."
             >
               {(control) => (
@@ -479,7 +537,10 @@ function ForkDialog({
                   value={snapshotName}
                   placeholder={`fork-${truncateId(sandbox.sandboxId, 8, 0)}`}
                   spellCheck={false}
-                  onChange={(event) => setSnapshotName(event.target.value)}
+                  onChange={(event) => {
+                    setSnapshotName(event.target.value)
+                    setNameError(undefined)
+                  }}
                 />
               )}
             </Field>
@@ -530,17 +591,32 @@ function ForkDialog({
               size="sm"
               loading={fork.isPending}
               disabled={!running}
-              onClick={() =>
+              onClick={() => {
+                let nextTimeout: number = NEVER_TIMEOUT
+                if (!effectiveUnlimited) {
+                  const trimmed = seconds.trim()
+                  const parsed = /^\d+$/.test(trimmed) ? Number(trimmed) : Number.NaN
+                  if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > maxSeconds) {
+                    setSecondsError(`Enter a whole number between 1 and ${maxSeconds} seconds.`)
+                    return
+                  }
+                  nextTimeout = parsed
+                }
+                const nextNameError = validateSnapshotName(snapshotName)
+                if (nextNameError) {
+                  setNameError(nextNameError)
+                  return
+                }
                 fork.mutate({
                   sandboxId: sandbox.sandboxId,
-                  timeoutSeconds: effectiveUnlimited ? NEVER_TIMEOUT : seconds.trim(),
+                  timeoutSeconds: nextTimeout,
                   snapshotName: snapshotName.trim() === '' ? undefined : snapshotName.trim(),
                   metadata: {
                     ...Object.fromEntries(kept),
                     forkedFrom: sandbox.sandboxId,
                   },
                 })
-              }
+              }}
             >
               Fork machine
             </Button>
@@ -561,7 +637,12 @@ function ForkRow({ label, value }: { label: string; value: string }) {
           variant="ghost"
           size="icon-xs"
           aria-label={`Copy ${label.toLowerCase()} id`}
-          onClick={() => void copyText(value)}
+          onClick={() =>
+            void copyText(value).then((ok) => {
+              if (ok) toast.success(`${label} ID copied`)
+              else toast.error('Could not copy', { description: 'The browser refused clipboard access.' })
+            })
+          }
         >
           <Copy className="size-3.5" aria-hidden />
         </Button>
@@ -586,6 +667,15 @@ function SnapshotDialog({
 }) {
   const [name, setName] = useState('')
   const [mode, setMode] = useState<'full' | 'fs-only'>('full')
+  const [nameError, setNameError] = useState<string | undefined>(undefined)
+
+  useEffect(() => {
+    if (!open) return
+    setName('')
+    setMode('full')
+    setNameError(undefined)
+  }, [open, sandbox.sandboxId])
+
   const snapshot = useAction('sandbox.snapshot', {
     onSuccess: (result) => {
       onOpenChange(false)
@@ -614,12 +704,15 @@ function SnapshotDialog({
             <option value="fs-only">Filesystem only</option>
           </select>}
         </Field>
-        <Field label="Name" hint="Optional. A label to recognise it by in the catalogue.">
+        <Field label="Name" error={nameError} hint="Optional. A label to recognise it by in the catalogue.">
           {(control) => (
             <Input
               {...control}
               value={name}
-              onChange={(event) => setName(event.target.value)}
+              onChange={(event) => {
+                setName(event.target.value)
+                setNameError(undefined)
+              }}
               placeholder="before-upgrade"
               spellCheck={false}
             />
@@ -627,20 +720,25 @@ function SnapshotDialog({
         </Field>
 
         <DialogFooter>
-          <Button variant="ghost" size="sm" onClick={() => onOpenChange(false)}>
+          <Button variant="ghost" size="sm" disabled={snapshot.isPending} onClick={() => onOpenChange(false)}>
             Cancel
           </Button>
           <Button
             variant="primary"
             size="sm"
             loading={snapshot.isPending}
-            onClick={() =>
+            onClick={() => {
+              const nextNameError = validateSnapshotName(name)
+              if (nextNameError) {
+                setNameError(nextNameError)
+                return
+              }
               snapshot.mutate({
                 sandboxId: sandbox.sandboxId,
                 name: name.trim() === '' ? undefined : name.trim(),
                 mode,
               })
-            }
+            }}
           >
             Take snapshot
           </Button>

@@ -166,6 +166,8 @@ export interface DriverProcessOutput {
   exitCode?: number
   error?: string
   droppedChars: number
+  droppedStdoutChars?: number
+  droppedStderrChars?: number
 }
 
 /** A non-zero `exitCode` is a successful call, not an error. */

@@ -100,7 +100,7 @@ function verdictFor(code: number, reasonText: string, everReady: boolean, attemp
         fallbackAdvised: false,
       }
     case PTY_CLOSE.unauthorized:
-      return { reason: 'the session expired', retryable: true, fallbackAdvised: false }
+      return { reason: 'the session expired', retryable: false, fallbackAdvised: false }
     case PTY_CLOSE.sandboxGone:
       return { reason: 'the machine is gone', retryable: false, fallbackAdvised: false }
     case PTY_CLOSE.clientTooSlow:
@@ -144,6 +144,7 @@ class PtySession implements PtyTerminalSession {
   readonly #encoder = new TextEncoder()
 
   #socket: WebSocket | null = null
+  #generation = 0
   #attempt = 0
   #everReady = false
   #ready = false
@@ -190,6 +191,7 @@ class PtySession implements PtyTerminalSession {
 
   #connect(): void {
     if (this.#disposed) return
+    const generation = ++this.#generation
     this.#attempt += 1
     this.#ready = false
     this.#exited = false
@@ -235,8 +237,14 @@ class PtySession implements PtyTerminalSession {
 
     socket.binaryType = 'arraybuffer'
     this.#socket = socket
-    socket.onmessage = (event: MessageEvent) => this.#onMessage(event)
-    socket.onclose = (event: CloseEvent) => this.#onClose(event.code, event.reason)
+    socket.onmessage = (event: MessageEvent) => {
+      if (generation !== this.#generation) return
+      this.#onMessage(event)
+    }
+    socket.onclose = (event: CloseEvent) => {
+      if (generation !== this.#generation) return
+      this.#onClose(event.code, event.reason, generation)
+    }
     // `onerror` is always followed by `onclose`, which carries the code. Handling it
     // here as well would report the same failure twice.
     socket.onerror = () => {}
@@ -292,6 +300,7 @@ class PtySession implements PtyTerminalSession {
   #onReady(pid: number, reattached: boolean, cols?: number, rows?: number): void {
     this.#ready = true
     this.#everReady = true
+    this.#renewed = false
     this.#attempt = 0
     this.#pid = pid
     this.#appliedGeometry = cols === undefined || rows === undefined ? null : { cols, rows }
@@ -304,12 +313,12 @@ class PtySession implements PtyTerminalSession {
     this.#flushPending()
   }
 
-  #onClose(code: number, reasonText: string): void {
+  #onClose(code: number, reasonText: string, generation: number): void {
     this.#socket = null
     this.#ready = false
     this.#stopHeartbeat()
     this.#clearPending()
-    if (this.#disposed) return
+    if (this.#disposed || generation !== this.#generation) return
 
     // A stale socket produced no close code worth reading: this side gave up on it.
     if (this.#staleClose) {
@@ -318,12 +327,12 @@ class PtySession implements PtyTerminalSession {
     }
 
     // An expired bearer is the one failure a reconnect can actually fix, and only
-    // after renewing it. Once per session, so a dead grant cannot spin.
+    // after renewing it. Once per consecutive failure, so a dead grant cannot spin.
     if (code === PTY_CLOSE.unauthorized && !this.#renewed && (isConsoleSessionRenewable() || consoleEnv.usesCookieAuth)) {
       this.#renewed = true
       this.#onStatus({ phase: 'connecting', attempt: this.#attempt })
       void refreshConsoleSession().then((renewed) => {
-        if (this.#disposed) return
+        if (this.#disposed || generation !== this.#generation) return
         if (renewed) this.#connect()
         else
           this.#onStatus({
@@ -371,6 +380,7 @@ class PtySession implements PtyTerminalSession {
   #scheduleReconnect(reason: string): void {
     // The tty died with the socket, so what comes back is a new shell. The attempt
     // number rides along because the notice counts it down on screen.
+    this.#attachPid = undefined
     const delayMs = backoffMs(Math.max(this.#attempt, 1))
     this.#onStatus({ phase: 'waiting', attempt: this.#attempt, delayMs, reason })
     this.#reconnectTimer = window.setTimeout(() => {
@@ -397,9 +407,36 @@ class PtySession implements PtyTerminalSession {
       if (this.#pongTimer !== undefined) return
       this.#pongTimer = window.setTimeout(() => {
         this.#pongTimer = undefined
+        if (this.#disposed) return
         this.#staleClose = true
-        // Closing locally is what turns a silently dead socket into a reconnect.
-        this.#socket?.close()
+        // Detach immediately rather than waiting for a blackholed TCP socket's
+        // close handshake, then schedule reconnect right away.
+        const stale = this.#socket
+        this.#socket = null
+        this.#ready = false
+        this.#generation += 1
+        this.#stopHeartbeat()
+        this.#clearPending()
+        if (stale !== null) {
+          stale.onclose = null
+          stale.onmessage = null
+          stale.onerror = null
+          try {
+            stale.close()
+          } catch {
+            /* Already closed or tearing down. */
+          }
+        }
+        if (this.#attempt >= MAX_ATTEMPTS) {
+          this.#onStatus({
+            phase: 'closed',
+            reason: `the gateway stopped answering, and ${MAX_ATTEMPTS} attempts to reconnect failed`,
+            retryable: true,
+            fallbackAdvised: false,
+          })
+          return
+        }
+        this.#scheduleReconnect('the gateway stopped answering')
       }, PONG_GRACE_MS)
     }, PING_INTERVAL_MS)
   }
@@ -499,9 +536,12 @@ class PtySession implements PtyTerminalSession {
   /** Starts over: a fresh tty, the backoff reset, and no reattach to a dead pid. */
   reconnect(): void {
     if (this.#disposed) return
+    this.#generation += 1
     this.#cancelTimers()
+    this.#clearPending()
     this.#attachPid = undefined
     this.#attempt = 0
+    this.#renewed = false
     const socket = this.#socket
     this.#socket = null
     if (socket !== null) {
@@ -534,6 +574,7 @@ class PtySession implements PtyTerminalSession {
    */
   dispose(): void {
     this.#disposed = true
+    this.#generation += 1
     this.#cancelTimers()
     this.#clearPending()
     const socket = this.#socket

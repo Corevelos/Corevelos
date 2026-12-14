@@ -200,6 +200,7 @@ function TriSelect({
   onChange,
   allowLabel = 'Allow',
   denyLabel = 'Restrict',
+  disabled = false,
 }: {
   label: string
   hint: string
@@ -207,11 +208,12 @@ function TriSelect({
   onChange: (next: Tri) => void
   allowLabel?: string
   denyLabel?: string
+  disabled?: boolean
 }) {
   return (
     <div className="flex flex-col gap-1.5">
       <Label>{label}</Label>
-      <Select value={value} onValueChange={(next) => onChange(next as Tri)}>
+      <Select value={value} disabled={disabled} onValueChange={(next) => onChange(next as Tri)}>
         <SelectTrigger aria-label={label}>
           <SelectValue />
         </SelectTrigger>
@@ -239,7 +241,7 @@ export function EgressPolicyDialog({
 }) {
   const [draft, setDraft] = useState<PolicyDraft>(EMPTY)
   const [topErrors, setTopErrors] = useState<Record<string, string>>({})
-  const [ruleErrors, setRuleErrors] = useState<Record<number, string[]>>({})
+  const [ruleErrors, setRuleErrors] = useState<Record<string, string[]>>({})
   const [failure, setFailure] = useState<ReturnType<typeof describeError> | undefined>(undefined)
   const seeded = useRef(false)
 
@@ -263,11 +265,18 @@ export function EgressPolicyDialog({
     onError: (error) => setFailure(describeError(error)),
   })
 
-  const patchRule = (id: string, patch: Partial<RuleDraft>) =>
+  const patchRule = (id: string, patch: Partial<RuleDraft>) => {
     setDraft((prev) => ({
       ...prev,
       rules: prev.rules.map((rule) => (rule.id === id ? { ...rule, ...patch } : rule)),
     }))
+    setRuleErrors((prev) => {
+      if (!(id in prev)) return prev
+      const next = { ...prev }
+      delete next[id]
+      return next
+    })
+  }
 
   const patchInject = (ruleId: string, injectId: string, patch: Partial<InjectDraft>) =>
     setDraft((prev) => ({
@@ -288,12 +297,15 @@ export function EgressPolicyDialog({
     const parsed = SandboxNetworkPolicySchema.safeParse(buildPolicy(draft))
     if (!parsed.success) {
       const top: Record<string, string> = {}
-      const perRule: Record<number, string[]> = {}
+      const perRule: Record<string, string[]> = {}
       for (const issue of parsed.error.issues) {
         const [first, second, ...rest] = issue.path
         if (first === 'rules' && typeof second === 'number') {
-          const where = rest.length === 0 ? 'rule' : rest.join('.')
-          perRule[second] = [...(perRule[second] ?? []), `${where}: ${issue.message}`]
+          const ruleId = draft.rules[second]?.id
+          if (ruleId !== undefined) {
+            const where = rest.length === 0 ? 'rule' : rest.join('.')
+            perRule[ruleId] = [...(perRule[ruleId] ?? []), `${where}: ${issue.message}`]
+          }
         } else if (typeof first === 'string') {
           top[first] = top[first] ?? issue.message
         } else {
@@ -352,8 +364,9 @@ export function EgressPolicyDialog({
               label="Public access"
               allowLabel="Public"
               denyLabel="Require access token"
-              hint="Allow machine services to be reached without an access token."
+              hint="Preview link exposure is fixed when a machine is created."
               value={draft.publicTraffic}
+              disabled
               onChange={(publicTraffic) => setDraft((prev) => ({ ...prev, publicTraffic }))}
             />
           </div>
@@ -495,12 +508,18 @@ export function EgressPolicyDialog({
                   size="icon-xs"
                   aria-label={`Remove rule ${index + 1}`}
                   className="ml-auto"
-                  onClick={() =>
+                  onClick={() => {
                     setDraft((prev) => ({
                       ...prev,
                       rules: prev.rules.filter((candidate) => candidate.id !== rule.id),
                     }))
-                  }
+                    setRuleErrors((prev) => {
+                      if (!(rule.id in prev)) return prev
+                      const next = { ...prev }
+                      delete next[rule.id]
+                      return next
+                    })
+                  }}
                 >
                   <X className="size-3.5" aria-hidden />
                 </Button>
@@ -639,7 +658,7 @@ export function EgressPolicyDialog({
                 </span>
               </div>
 
-              {(ruleErrors[index] ?? []).map((message) => (
+              {(ruleErrors[rule.id] ?? []).map((message) => (
                 <p key={message} className="text-xs text-tone-danger">
                   {message}
                 </p>

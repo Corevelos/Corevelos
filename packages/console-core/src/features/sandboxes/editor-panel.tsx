@@ -12,6 +12,7 @@ import { Tooltip } from '../../components/ui/tooltip'
 import { useCoreAction as useAction } from '../../lib/actions/core-use-action'
 import { describeError } from '../../lib/api/errors'
 import { useFile, useLimits } from '../../lib/api/core-hooks'
+import { buildGuestEditorModelUri } from '../../lib/file-tree'
 import { formatBytes } from '../../lib/format'
 import { languageForPath, MONACO_FONT_FAMILY, MONACO_THEME } from '../../lib/monaco'
 import { cn } from '../../lib/utils'
@@ -32,6 +33,8 @@ import { workspaceToolbarClassName } from './workspace-styles'
  * that file's own undo history — which is why `path` is passed rather than swapping
  * `value` on a single model.
  */
+export { buildGuestEditorModelUri }
+
 export function EditorPanel({
   sandboxId,
   path,
@@ -46,26 +49,35 @@ export function EditorPanel({
    * and the operator would meet the limit as a 413 instead of as a message.
    */
   const writeCeiling = useLimits().limits.bodyLimitBytes
-  const [draft, setDraft] = useState<string | null>(null)
-  const [sizeError, setSizeError] = useState<string | null>(null)
+  const activeKey = path === null ? null : `${sandboxId}:${path}`
+  const activeKeyRef = useRef<string | null>(activeKey)
+  activeKeyRef.current = activeKey
+
+  const [draftState, setDraftState] = useState<{ key: string; text: string } | null>(null)
+  const [sizeErrorState, setSizeErrorState] = useState<{ key: string; message: string } | null>(null)
 
   const save = useAction('file.write', {
-    onSuccess: () => {
-      // The draft is dropped rather than kept: the fetched content is refetched by
-      // the intent's invalidation, and holding a draft equal to it would leave a
-      // dirty mark on an identical file.
-      setDraft(null)
-      setSizeError(null)
+    onSuccess: (_result, input) => {
+      const savedKey = `${input.sandboxId}:${input.path}`
+      // Only clear if the user is still viewing the saved file and hasn't typed more
+      // since saving.
+      setDraftState((current) =>
+        current && current.key === savedKey && current.text === input.content ? null : current,
+      )
+      setSizeErrorState((current) => (current?.key === savedKey ? null : current))
     },
   })
 
-  // A new file starts clean. Deliberately keyed on `path` alone: a refetch of the
-  // same file must not discard a draft, which is why `file.data` is not a dependency.
+  // Drop stale drafts when switching to a different sandbox/file. Draft lookup below
+  // is also keyed synchronously by `activeKey` so Monaco never sees one stale frame
+  // of the previous file's text under the new model URI.
   useEffect(() => {
-    setDraft(null)
-    setSizeError(null)
-  }, [path])
+    setDraftState((current) => (current?.key === activeKey ? current : null))
+    setSizeErrorState((current) => (current?.key === activeKey ? current : null))
+  }, [activeKey])
 
+  const draft = activeKey !== null && draftState?.key === activeKey ? draftState.text : null
+  const sizeError = activeKey !== null && sizeErrorState?.key === activeKey ? sizeErrorState.message : null
   const content = file.data
   const value = draft ?? content ?? ''
   const dirty = draft !== null && draft !== content
@@ -77,17 +89,18 @@ export function EditorPanel({
    */
   const saveRef = useRef<() => void>(() => {})
   saveRef.current = () => {
-    if (path === null || !dirty || save.isPending) return
-    const bytes = new TextEncoder().encode(value).length
-    if (bytes > writeCeiling) {
-      setSizeError(
-        `This file is ${formatBytes(bytes)}, over the ${formatBytes(
+    if (path === null || activeKey === null || !dirty || save.isPending) return
+    const payloadBytes = new TextEncoder().encode(JSON.stringify({ path, content: value })).length
+    if (payloadBytes > writeCeiling) {
+      setSizeErrorState({
+        key: activeKey,
+        message: `This save payload is ${formatBytes(payloadBytes)}, over the ${formatBytes(
           writeCeiling,
         )} write limit. Save it from the terminal instead.`,
-      )
+      })
       return
     }
-    setSizeError(null)
+    setSizeErrorState(null)
     save.mutate({ sandboxId, path, content: value })
   }
 
@@ -124,8 +137,8 @@ export function EditorPanel({
             size="xs"
             disabled={save.isPending}
             onClick={() => {
-              setDraft(null)
-              setSizeError(null)
+              setDraftState(null)
+              setSizeErrorState(null)
             }}
           >
             <RotateCcw />
@@ -172,11 +185,14 @@ export function EditorPanel({
              * model to one file in one sandbox, which is what per-file undo needs, and
              * stays out of the way of the TypeScript service's `file://` handling.
              */
-            path={`guest://${sandboxId}${path}`}
+            path={buildGuestEditorModelUri(sandboxId, path)}
             language={languageForPath(path)}
             theme={MONACO_THEME}
             value={value}
-            onChange={(next) => setDraft(next ?? '')}
+            onChange={(next) => {
+              const key = activeKeyRef.current
+              if (key !== null) setDraftState({ key, text: next ?? '' })
+            }}
             onMount={handleMount}
             loading={<Spinner />}
             options={{

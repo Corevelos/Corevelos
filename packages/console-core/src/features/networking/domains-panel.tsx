@@ -222,7 +222,8 @@ export function DomainsPanel({
                   <Button
                     size="icon-xs"
                     variant="ghost"
-                    disabled={busy || domain.status === 'removing'}
+                    disabled={busy}
+                    title={domain.status === 'removing' ? 'Retry removing domain' : undefined}
                     aria-label={`Remove domain ${domain.hostname}`}
                     onClick={() => setRemoving(domain.hostname)}
                   >

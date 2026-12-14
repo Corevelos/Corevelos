@@ -181,9 +181,22 @@ function toApiError(response: ResponseLike, body: unknown, requestId: string | u
     })
   }
 
+  const fallbackCode =
+    response.status === 401
+      ? 'unauthorized'
+      : response.status === 403
+        ? 'forbidden'
+        : response.status === 404
+          ? 'not_found'
+          : response.status === 429
+            ? 'rate_limited'
+            : response.status >= 500
+              ? 'internal_error'
+              : 'bad_request'
+
   return new ApiError({
     status: response.status,
-    code: response.status >= 500 ? 'internal_error' : 'bad_request',
+    code: fallbackCode,
     message: `The control plane returned ${response.status} ${response.statusText || 'without a readable error body'}.`,
     details: body,
     retryAfterMs,
@@ -264,8 +277,22 @@ async function send(
     body = await readJsonBody(response)
     timing?.finish('completed')
   } catch (cause) {
-    timing?.finish(options.signal?.aborted ? 'aborted' : 'response-error')
-    throw cause
+    const aborted = options.signal?.aborted || (cause instanceof DOMException && cause.name === 'AbortError')
+    timing?.finish(aborted ? 'aborted' : 'response-error')
+    if (aborted) {
+      throw new ApiError({
+        status: 0,
+        code: 'request_aborted',
+        message: 'The request was cancelled.',
+        cause,
+      })
+    }
+    throw new ApiError({
+      status: 0,
+      code: 'network_unreachable',
+      message: 'The connection was interrupted while reading the response.',
+      cause,
+    })
   }
 
   if (!response.ok) {
@@ -383,7 +410,25 @@ export async function apiStream(options: StreamRequestOptions, allowRenewal = tr
   }
 
   if (!response.ok) {
-    const body = await readJsonBody(response)
+    let body: unknown
+    try {
+      body = await readJsonBody(response)
+    } catch (cause) {
+      if (options.signal?.aborted || (cause instanceof DOMException && cause.name === 'AbortError')) {
+        throw new ApiError({
+          status: 0,
+          code: 'request_aborted',
+          message: 'The stream was cancelled.',
+          cause,
+        })
+      }
+      throw new ApiError({
+        status: 0,
+        code: 'network_unreachable',
+        message: 'The connection was interrupted while reading the stream error.',
+        cause,
+      })
+    }
     const error = toApiError(
       {
         status: response.status,

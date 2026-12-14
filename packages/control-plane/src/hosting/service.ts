@@ -717,6 +717,9 @@ export class HostingService {
     if (!this.edgeDns.customDomainsEnabled || row.mode !== 'https') {
       throw conflict('Custom domains are available for public HTTPS services.')
     }
+    if (row.preview_of_service_id) {
+      throw conflict('Custom domains cannot be attached to temporary pull request preview services.')
+    }
     const protectedDomains = this.edgeDns.protectedDomains
     if (protectedDomains.some(root => hostname === root || hostname.endsWith('.' + root)) || hostname.length > 230) {
       throw badRequest('Use a domain you manage outside the reserved platform domains.')
@@ -847,6 +850,7 @@ export class HostingService {
       await this.deactivateGitHubDeployments(target.id).catch(() => {})
       if (target.hostname && this.edgeDns.requiresAliasRecord) {
         await this.edgeDns.removeAlias(target.hostname, target.id, target.dns_id ?? undefined)
+        await this.db.query('UPDATE hosted_services SET dns_id=NULL WHERE id=$1', [target.id]).catch(() => {})
       }
     }
   }
@@ -1119,7 +1123,7 @@ export class HostingService {
       )
       if (!result.rowCount) return false
       await tx.query(
-        `UPDATE hosting_service_sources src SET auto_deploy=false, updated_at=now()
+        `UPDATE hosting_service_sources src SET auto_deploy=false, pr_previews=false, updated_at=now()
          FROM hosted_services s JOIN projects p ON p.id=s.project_id
          WHERE src.service_id=s.id AND src.installation_id=$1 AND p.workspace_id=$2`,
         [installationId, subjectId],
@@ -1324,12 +1328,31 @@ export class HostingService {
     if (catalog && !this.catalogAppEnabled(catalog)) {
       throw conflict(`${catalog.name} requires a configured runtime template.`)
     }
-    const { rows: [latest] } = await this.db.query<{ id: string }>(
-      `SELECT id FROM hosted_releases WHERE service_id=$1 AND (activated_at IS NOT NULL OR ($2::boolean AND status IN ('failed','cancelled')))
+    const { rows: [latest] } = await this.db.query<{ id: string; spec: HostedReleaseSpec }>(
+      `SELECT id, spec FROM hosted_releases WHERE service_id=$1 AND (activated_at IS NOT NULL OR ($2::boolean AND status IN ('failed','cancelled')))
       ORDER BY created_at DESC,id DESC LIMIT 1`,
       [serviceId, Boolean(service.catalog_app)],
     )
     if (!latest) throw conflict('Link a GitHub repository or create a release before redeploying.')
+    // Unlinked public GitHub branch deploys have no hosting_service_sources row; rebuild the branch
+    // head from GitHub instead of restarting the previously built image snapshot.
+    if (
+      !service.catalog_app &&
+      latest.spec.source.kind === 'github' &&
+      !/^[a-f0-9]{40}$/.test(latest.spec.source.ref)
+    ) {
+      if (!this.settings.HOSTING_BUILD_TEMPLATE) throw conflict('GitHub source builds are disabled.')
+      const buildPolicy = await this.policy.getBuildEntitlements?.(this.subjectOf(actor)) ?? null
+      await this.releases.assertBuildAttemptAllowed(actor, buildPolicy)
+      const { cpu: _prevCpu, memory: _prevMem, rootfsSize: _prevDisk, ...baseSpec } = latest.spec
+      const rebuildSpec: HostedReleaseSpec = {
+        ...baseSpec,
+        ...(service.cpu !== null ? { cpu: service.cpu } : {}),
+        ...(service.memory !== null ? { memory: service.memory } : {}),
+        ...(service.rootfs_size !== null ? { rootfsSize: service.rootfs_size } : {}),
+      }
+      return this.releases.enqueue(actor, serviceId, requestId, rebuildSpec, false, { trigger: 'manual' })
+    }
     return this.releases.enqueue(actor, serviceId, requestId, latest.id, true, { trigger: 'manual', catalogRedeploy: Boolean(service.catalog_app) })
   }
 
@@ -1379,7 +1402,7 @@ export class HostingService {
       ...(input.cpu !== null ? { cpu: input.cpu } : {}),
       ...(input.memory !== null ? { memory: input.memory } : {}),
       ...(nextRootfsSize !== null ? { rootfsSize: nextRootfsSize } : {}),
-      isReplacement: Boolean(service.sandbox_id),
+      isReplacement: Boolean(service.sandbox_id ?? service.worker_sandbox_id),
     })
 
     if (latest && this.settings.HOSTING_RELEASES_ENABLED === 'true') {
@@ -1515,15 +1538,19 @@ export class HostingService {
 
     let deploymentId = row.github_deployment_id ? Number(row.github_deployment_id) : null
     if (!deploymentId && row.status !== 'retired' && row.service_deleted_at === null) {
-      const created = await this.github.createDeployment(installationId, owner, repo, {
-        ref: commitSha ?? row.spec.source.ref,
-        environment,
-        description: `Corevelos ${isPreview ? `PR #${row.pr_number} preview` : row.service_name}`,
-        transientEnvironment: isPreview,
-        productionEnvironment: !isPreview,
-      })
-      deploymentId = created.id
-      await this.releases.setGitHubDeploymentId(row.id, deploymentId)
+      try {
+        const created = await this.github.createDeployment(installationId, owner, repo, {
+          ref: commitSha ?? row.spec.source.ref,
+          environment,
+          description: `Corevelos ${isPreview ? `PR #${row.pr_number} preview` : row.service_name}`,
+          transientEnvironment: isPreview,
+          productionEnvironment: !isPreview,
+        })
+        deploymentId = created.id
+        await this.releases.setGitHubDeploymentId(row.id, deploymentId)
+      } catch {
+        // Branch protection or deployment permissions must not suppress commit statuses or PR comments.
+      }
     }
 
     const commitStatusByState: Record<typeof row.status, { state: 'pending' | 'success' | 'failure' | 'error'; description: string; targetUrl?: string } | undefined> = {
@@ -1536,10 +1563,14 @@ export class HostingService {
     }
     const commitUpdate = commitStatusByState[row.status]
     if (commitSha && commitUpdate) {
-      await this.github.createCommitStatus(installationId, owner, repo, commitSha, {
-        context,
-        ...commitUpdate,
-      })
+      try {
+        await this.github.createCommitStatus(installationId, owner, repo, commitSha, {
+          context,
+          ...commitUpdate,
+        })
+      } catch {
+        // Best-effort status reporting; continue updating deployment status & PR comment.
+      }
     }
 
     const deploymentStateMap: Record<typeof row.status, 'queued' | 'in_progress' | 'success' | 'failure' | 'inactive' | undefined> = {
@@ -1552,13 +1583,17 @@ export class HostingService {
     }
     const deploymentState = deploymentStateMap[row.status]
     if (deploymentId && deploymentState) {
-      await this.github.createDeploymentStatus(installationId, owner, repo, deploymentId, {
-        state: deploymentState,
-        environment,
-        description: commitUpdate?.description ?? (deploymentState === 'inactive' ? 'Deployment superseded or inactive.' : 'Corevelos deployment updated.'),
-        ...(deploymentState === 'success' && endpoint ? { environmentUrl: endpoint, autoInactive: true } : {}),
-        ...(consoleUrl ? { logUrl: consoleUrl } : {}),
-      })
+      try {
+        await this.github.createDeploymentStatus(installationId, owner, repo, deploymentId, {
+          state: deploymentState,
+          environment,
+          description: commitUpdate?.description ?? (deploymentState === 'inactive' ? 'Deployment superseded or inactive.' : 'Corevelos deployment updated.'),
+          ...(deploymentState === 'success' && endpoint ? { environmentUrl: endpoint, autoInactive: true } : {}),
+          ...(consoleUrl ? { logUrl: consoleUrl } : {}),
+        })
+      } catch {
+        // Best-effort deployment status reporting.
+      }
     }
 
     if (row.pr_number && row.parent_service_id && row.status !== 'retired') {
@@ -1581,14 +1616,18 @@ export class HostingService {
         `| --- | --- | --- |`,
         `| ${statusText} | ${shaLabel} | ${previewLink} |`,
       ].join('\n')
-      const commentId = await this.github.upsertPullRequestComment(
-        installationId, owner, repo, row.pr_number, marker, body,
-        row.github_comment_id ? Number(row.github_comment_id) : null,
-      )
-      await this.db.query(
-        'UPDATE hosting_github_previews SET github_comment_id=$3, head_sha=COALESCE($4,head_sha), updated_at=now() WHERE parent_service_id=$1 AND pr_number=$2',
-        [row.parent_service_id, row.pr_number, commentId, commitSha],
-      )
+      try {
+        const commentId = await this.github.upsertPullRequestComment(
+          installationId, owner, repo, row.pr_number, marker, body,
+          row.github_comment_id ? Number(row.github_comment_id) : null,
+        )
+        await this.db.query(
+          'UPDATE hosting_github_previews SET github_comment_id=$3, head_sha=COALESCE($4,head_sha), updated_at=now() WHERE parent_service_id=$1 AND pr_number=$2',
+          [row.parent_service_id, row.pr_number, commentId, commitSha],
+        )
+      } catch {
+        // Best-effort PR comment reporting.
+      }
     }
   }
 
@@ -1797,7 +1836,9 @@ export class HostingService {
           await tx.query('DELETE FROM hosting_github_previews WHERE parent_service_id=$1 AND pr_number=$2', [preview.parent_service_id, pr.number])
         })
         if (preview.hostname && this.edgeDns.requiresAliasRecord) {
-          await this.edgeDns.removeAlias(preview.hostname, preview.preview_service_id, preview.dns_id ?? undefined).catch(() => {})
+          await this.edgeDns.removeAlias(preview.hostname, preview.preview_service_id, preview.dns_id ?? undefined)
+            .then(() => this.db.query('UPDATE hosted_services SET dns_id=NULL WHERE id=$1', [preview.preview_service_id]))
+            .catch(() => {})
         }
         if (this.github) {
           const [origOwner, origRepo] = preview.repository.split('/') as [string, string]
@@ -1844,12 +1885,26 @@ export class HostingService {
       if (!previewServiceId) {
         const suffix = `-pr-${pr.number}`
         const prefix = parent.parent_name.slice(0, Math.max(1, 32 - suffix.length)).replace(/-+$/, '') || 'app'
-        const previewName = `${prefix}${suffix}`.slice(0, 32)
-        const createInput: CreateHostedService = parent.mode === 'worker'
-          ? { projectId: parent.project_id, name: previewName, mode: 'worker' }
-          : { projectId: parent.project_id, name: previewName, mode: parent.mode, port: parent.port ?? 8080 }
+        const primaryName = `${prefix}${suffix}`.slice(0, 32)
+        const disambigTag = createHash('sha256').update(parent.service_id).digest('hex').slice(0, 4)
+        const disambigSuffix = `-pr-${pr.number}-${disambigTag}`
+        const disambigPrefix = parent.parent_name.slice(0, Math.max(1, 32 - disambigSuffix.length)).replace(/-+$/, '') || 'app'
+        const fallbackName = `${disambigPrefix}${disambigSuffix}`.slice(0, 32)
+        const makeInput = (name: string): CreateHostedService => parent.mode === 'worker'
+          ? { projectId: parent.project_id, name, mode: 'worker' }
+          : { projectId: parent.project_id, name, mode: parent.mode, port: parent.port ?? 8080 }
         try {
-          const created = await this.create(actor, createInput)
+          let created: HostedService
+          try {
+            // Always requireNew=true so PR previews can NEVER hijack or delete an unrelated existing service.
+            created = await this.create(actor, makeInput(primaryName), true)
+          } catch (firstError) {
+            if (firstError instanceof AppError && firstError.statusCode === 409 && fallbackName !== primaryName) {
+              created = await this.create(actor, makeInput(fallbackName), true)
+            } else {
+              throw firstError
+            }
+          }
           previewServiceId = created.id
           await this.db.query(`
             INSERT INTO hosting_github_previews (parent_service_id, pr_number, preview_service_id, head_sha, updated_at)

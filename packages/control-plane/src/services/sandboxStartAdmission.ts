@@ -344,8 +344,8 @@ export class SandboxStartAdmission {
       timer.abort()
       this.checking = false
     }
-    const fresh = report?.nodesMeasured === 1 && report.measurementTimeKnown !== false &&
-      Math.abs(Date.now() - report.measuredAt) <= 5_000 ? report : null
+    const fresh = (report?.nodesMeasured ?? 0) >= 1 && report?.measurementTimeKnown !== false &&
+      Math.abs(Date.now() - report!.measuredAt) <= 5_000 ? report : null
     const available = fresh && fresh.memoryUsedBytes !== null ? fresh.memoryBytes - fresh.memoryUsedBytes : null
     const disk = fresh?.storageFreeBytes
     const unlimitedMemory = this.memoryOvercommitFactor === 0
@@ -403,10 +403,13 @@ export class SandboxStartAdmission {
     }
     if (!dispatchedAny && this.waiting.length > 0) {
       this.paidBurst = 0
+    }
+    if (this.waiting.length > 0 && this.activeCount < this.maxConcurrentStarts && !this.poll) {
       this.poll = setTimeout(() => {
         this.poll = undefined
         void this.dispatch()
       }, this.pollMs)
+      this.poll.unref()
     }
   }
 }

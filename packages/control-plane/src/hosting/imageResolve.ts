@@ -615,6 +615,12 @@ export async function resolveOciImageDigest(
       if (error instanceof UnsafeRegistryDestinationError) {
         throw badRequest('Registry host must be a public HTTPS registry.')
       }
+      const code = (error as NodeJS.ErrnoException | undefined)?.code
+      if (code === 'ENOTFOUND' || code === 'EAI_NONAME') {
+        throw badRequest(
+          `Registry host "${parsed.registry}" could not be found in DNS. Check the registry hostname or paste a @sha256 digest directly.`,
+        )
+      }
       throw new AppError(
         502,
         'upstream_error',

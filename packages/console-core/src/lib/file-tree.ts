@@ -89,3 +89,16 @@ export function buildRows(
   walk(root, 0)
   return rows
 }
+
+/**
+ * Encodes a guest path into a safe Monaco model URI so `#`, `?`, `%`, or spaces in
+ * filenames never truncate or collide model identities.
+ */
+export function buildGuestEditorModelUri(sandboxId: string, path: string): string {
+  const encodedPath = path
+    .split('/')
+    .map((segment) => encodeURIComponent(segment))
+    .join('/')
+  const normalizedPath = encodedPath.startsWith('/') ? encodedPath : `/${encodedPath}`
+  return `guest://${encodeURIComponent(sandboxId)}${normalizedPath}`
+}

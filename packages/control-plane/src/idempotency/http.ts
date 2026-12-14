@@ -94,7 +94,7 @@ export async function runIdempotent<T>(
     try {
       body = await run()
     } catch (error) {
-      await idempotency.release(subjectId, key, claim.claimToken)
+      await idempotency.release(subjectId, key, claim.claimToken).catch(() => {})
       throw error
     }
     // Once a resource exists, a failed persistence write must not free its key.

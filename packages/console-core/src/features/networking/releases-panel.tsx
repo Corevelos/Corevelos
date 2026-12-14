@@ -734,7 +734,10 @@ function ReleaseInspector({
   path: string
 }) {
   const hasBuildLogs =
-    release.spec.source.kind === 'github' && !release.rollbackFrom && !release.recoveryFrom
+    release.spec.source.kind === 'github' &&
+    !release.rollbackFrom &&
+    !release.recoveryFrom &&
+    release.trigger !== 'resize'
   const hasRuntimeLogs = Boolean(release.sandboxId)
 
   const defaultTab = hasBuildLogs && !hasRuntimeLogs ? 'build' : hasRuntimeLogs ? 'runtime' : hasBuildLogs ? 'build' : 'details'

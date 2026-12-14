@@ -397,10 +397,11 @@ const ptyRoutes: FastifyPluginAsyncZod<PtyRoutesOptions> = async (fastify, opts)
           ...(query.cwd === undefined ? {} : { cwd: query.cwd }),
         })
 
-        // The socket can close while the tty is starting. Whoever asked for it is
-        // already gone, so it must not be left running.
+        // The socket can close or detach while the tty is starting. Preserve an
+        // explicitly detached or reattached tty; kill only an abandoned new one.
         if (finished) {
-          void opened.kill().catch(() => undefined)
+          if (detaching || opened.reattached) opened.dispose()
+          else void opened.kill().catch(() => undefined)
           return
         }
 

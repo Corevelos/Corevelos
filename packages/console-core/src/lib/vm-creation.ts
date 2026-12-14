@@ -666,14 +666,16 @@ export interface CreateSandboxDraftInput {
 /** Builds the canonical `POST /api/v1/sandboxes` payload from form state. */
 export function buildCreateSandboxPayload(input: CreateSandboxDraftInput): CreateSandboxBodyInput {
   const livenessEnabled = input.restartPolicy !== 'Never' && input.probeKind !== 'none'
-  const port = Number(input.probePort.trim())
-  const livenessProbe = !livenessEnabled
+  const trimmedPort = input.probePort.trim()
+  const parsedPort = /^\d+$/.test(trimmedPort) ? Number(trimmedPort) : Number.NaN
+  const hasValidPort = Number.isInteger(parsedPort) && parsedPort >= 1 && parsedPort <= 65_535
+  const livenessProbe = !livenessEnabled || !hasValidPort
     ? undefined
     : input.probeKind === 'tcp'
-      ? { tcpSocket: { port } }
+      ? { tcpSocket: { port: parsedPort } }
       : {
           httpGet: {
-            port,
+            port: parsedPort,
             ...(input.probePath.trim() ? { path: input.probePath.trim() } : {}),
           },
         }

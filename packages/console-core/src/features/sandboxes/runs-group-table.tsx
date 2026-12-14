@@ -56,11 +56,11 @@ export function RunsGroupTable({ projectId, onInspectGroup }: RunsGroupTableProp
   const bulkKill = useBulkKillSandboxes()
 
   const selectableKeys = Array.from(
-    new Set([...PRESET_KEYS, ...(groupsQuery.data?.availableKeys ?? [])]),
+    new Set([...PRESET_KEYS, groupBy, ...(groupsQuery.data?.availableKeys ?? [])]),
   )
 
   const handleConfirmKill = async () => {
-    if (!confirmTarget) return
+    if (!confirmTarget || bulkKill.isPending) return
     const target = confirmTarget
     try {
       const result = await bulkKill.mutateAsync({
@@ -68,12 +68,26 @@ export function RunsGroupTable({ projectId, onInspectGroup }: RunsGroupTableProp
         ...(projectId ? { projectId } : {}),
       })
       setConfirmTarget(null)
-      toast.success(
-        `Killed ${result.killed} of ${result.matched} sandbox${result.matched === 1 ? '' : 'es'} in ${target.groupKey}=${target.groupValue}`,
-      )
+      const label = `${target.groupKey}=${target.groupValue}`
+      const firstError = result.failed[0]?.message
+      if (result.failed.length === 0) {
+        toast.success(
+          `Killed ${result.killed} of ${result.matched} sandbox${result.matched === 1 ? '' : 'es'} in ${label}`,
+        )
+      } else if (result.killed === 0) {
+        toast.error(
+          `Could not kill ${result.failed.length} sandbox${result.failed.length === 1 ? '' : 'es'} in ${label}`,
+          firstError ? { description: firstError } : undefined,
+        )
+      } else {
+        toast.warning(
+          `Killed ${result.killed} of ${result.matched} sandboxes in ${label} (${result.failed.length} failed)`,
+          firstError ? { description: firstError } : undefined,
+        )
+      }
     } catch (error) {
       const desc = describeError(error)
-      toast.error(desc.hint ?? desc.title)
+      toast.error(desc.title, desc.hint ? { description: desc.hint } : undefined)
     }
   }
 
@@ -189,7 +203,12 @@ export function RunsGroupTable({ projectId, onInspectGroup }: RunsGroupTableProp
         </div>
       )}
 
-      <Dialog open={confirmTarget !== null} onOpenChange={(open) => { if (!open) setConfirmTarget(null) }}>
+      <Dialog
+        open={confirmTarget !== null}
+        onOpenChange={(open) => {
+          if (!open && !bulkKill.isPending) setConfirmTarget(null)
+        }}
+      >
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Bulk kill sandboxes?</DialogTitle>

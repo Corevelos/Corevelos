@@ -100,10 +100,12 @@ export function useGitHubRepositories(installationId: number | undefined, search
 }
 
 export function useGitHubBranches(installationId: number | undefined, repository: string) {
+  const userId = useConsoleSessionStore((state) => state.userId)
+  const organizationId = useConsoleSessionStore((state) => state.organizationId)
   const parts = repository.split('/')
   const valid = Boolean(installationId && parts.length === 2 && parts[0] && parts[1])
   return useQuery({
-    queryKey: [...hostingKeys.githubInstallations, 'branches', installationId, repository],
+    queryKey: [...hostingKeys.githubInstallations, 'branches', installationId, repository, userId, organizationId],
     enabled: valid,
     queryFn: ({ signal }) => apiRequest(GitHubBranchesResponseSchema, {
       path: `${githubHostingPath}/installations/${installationId}/repos/${encodeURIComponent(parts[0]!)}/${encodeURIComponent(parts[1]!)}/branches`,

@@ -26,7 +26,7 @@ import {
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod'
 import { z } from 'zod'
 
-import { DEFAULT_LIMITS, type ContractLimits } from '@corevelos/contract'
+import { DEFAULT_LIMITS, boundedIntegerParam, type ContractLimits } from '@corevelos/contract'
 import { guestHttpResponseBudget, MAX_COMMAND_OUTPUT_BYTES } from '../services/guestResponseBudget.js'
 import { runIdempotent, idempotencyScope } from '../idempotency/http.js'
 import { AppError, badRequest, conflict } from '../errors.js'
@@ -231,8 +231,8 @@ const sandboxRoutes: FastifyPluginAsyncZod<SandboxRoutesOptions> = async (fastif
     schema: { tags: ['sandboxes'], security: [{ bearerAuth: [] }],
       summary: 'Get an exposed TCP port mapping',
       description: 'Direct TCP endpoint for a port declared by the template. Requires public exposure; applications must authenticate their own TCP clients.',
-      params: SandboxIdParamsSchema.extend({ port: z.coerce.number().int().min(1).max(65535) }),
-      response: { 200: ExposedPortEndpointSchema, 400: ErrorResponseSchema, 401: ErrorResponseSchema, 404: ErrorResponseSchema,
+      params: SandboxIdParamsSchema.extend({ port: boundedIntegerParam({ label: 'port', min: 1, max: 65535 }) }),
+      response: { 200: ExposedPortEndpointSchema, 400: ErrorResponseSchema, 401: ErrorResponseSchema, 403: ErrorResponseSchema, 404: ErrorResponseSchema,
         429: ErrorResponseSchema, 500: ErrorResponseSchema, 502: ErrorResponseSchema, 503: ErrorResponseSchema },
     },
   }, request => fastify.sandboxes.getExposedPort(requireUser(request), request.params.sandboxId, request.params.port))
@@ -356,11 +356,10 @@ const sandboxRoutes: FastifyPluginAsyncZod<SandboxRoutesOptions> = async (fastif
       },
     },
     async (request, reply) => {
-      const protoHeader = request.headers['x-forwarded-proto']
-      const proto = typeof protoHeader === 'string' && protoHeader.length > 0
-        ? protoHeader.split(',')[0]!.trim()
-        : request.protocol
-      const host = request.headers.host ?? `127.0.0.1:${fallbackPort}`
+      // Rely on Fastify's trustProxy-gated request.protocol (never raw spoofable x-forwarded-proto).
+      const proto = request.protocol === 'https' ? 'https' : 'http'
+      const rawHost = typeof request.headers.host === 'string' ? request.headers.host.trim() : ''
+      const host = /^[A-Za-z0-9.\-:\[\]]+$/.test(rawHost) ? rawHost : `127.0.0.1:${fallbackPort}`
       const result = await fastify.sandboxes.mintPreviewToken(
         requireUser(request),
         request.params.sandboxId,
@@ -634,11 +633,15 @@ const sandboxRoutes: FastifyPluginAsyncZod<SandboxRoutesOptions> = async (fastif
     },
     async (request, reply) => {
       const abort = new AbortController()
+      const release = guestHttpResponseBudget.hold(reply, MAX_COMMAND_OUTPUT_BYTES, 'json')
       const close = () => abort.abort()
       reply.raw.on('close', close)
       request.raw.on('aborted', close)
       try {
         return await fastify.sandboxes.runCode(requireUser(request), request.params.sandboxId, request.body, { signal: abort.signal })
+      } catch (error) {
+        release()
+        throw error
       } finally {
         reply.raw.off('close', close)
         request.raw.off('aborted', close)

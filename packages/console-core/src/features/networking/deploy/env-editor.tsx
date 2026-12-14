@@ -21,6 +21,40 @@ export function newEnvDraft(partial: Partial<EnvDraft> = {}): EnvDraft {
   return { id: `env-${sequence}`, name: '', value: '', secret: true, ...partial }
 }
 
+function parseDoubleQuotedDotenv(raw: string): string | undefined {
+  let out = ''
+  let i = 1
+  while (i < raw.length) {
+    const ch = raw[i]!
+    if (ch === '\\' && i + 1 < raw.length) {
+      const next = raw[i + 1]!
+      if (next === 'n') out += '\n'
+      else if (next === 'r') out += '\r'
+      else if (next === 't') out += '\t'
+      else if (next === '"' || next === '\\') out += next
+      else out += `\\${next}`
+      i += 2
+      continue
+    }
+    if (ch === '"') {
+      const rest = raw.slice(i + 1).trim()
+      if (rest === '' || rest.startsWith('#')) return out
+      return undefined
+    }
+    out += ch
+    i += 1
+  }
+  return undefined
+}
+
+function parseSingleQuotedDotenv(raw: string): string | undefined {
+  const end = raw.indexOf("'", 1)
+  if (end < 0) return undefined
+  const rest = raw.slice(end + 1).trim()
+  if (rest === '' || rest.startsWith('#')) return raw.slice(1, end)
+  return undefined
+}
+
 /** Splits pasted dotenv text into entries; returns undefined when it is not dotenv-shaped. */
 export function parseDotenv(text: string): { name: string; value: string }[] | undefined {
   if (!/[=\n]/.test(text)) return undefined
@@ -28,10 +62,15 @@ export function parseDotenv(text: string): { name: string; value: string }[] | u
   for (const line of text.split(/\r?\n/)) {
     const match = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/.exec(line)
     if (!match) continue
-    let value = match[2]!
-    const quoted = /^(["'])(.*)\1$/.exec(value)
-    if (quoted) value = quoted[1] === '"' ? quoted[2]!.replace(/\\n/g, '\n') : quoted[2]!
-    else value = value.replace(/\s+#.*$/, '')
+    const raw = match[2]!
+    let value: string
+    const parsedQuoted = raw.startsWith('"')
+      ? parseDoubleQuotedDotenv(raw)
+      : raw.startsWith("'")
+        ? parseSingleQuotedDotenv(raw)
+        : undefined
+    if (parsedQuoted !== undefined) value = parsedQuoted
+    else value = raw.replace(/\s+#.*$/, '')
     entries.push({ name: match[1]!, value })
   }
   return entries.length > 0 ? entries : undefined

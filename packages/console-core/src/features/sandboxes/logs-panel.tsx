@@ -114,21 +114,28 @@ export function LogsPanel({
 
   const stream = useSandboxLogStream(sandboxId, { limit, follow })
   /**
-   * `streaming` covers `gone` too: the stream's lines are the newest the
+   * `usingStream` covers `gone` too: the stream's lines are the newest the
    * console has, and a dead sandbox's record should not blank to a REST read
-   * that would only answer 404.
+   * that would only answer 404. `isLive` is true only while frames are actively
+   * arriving so a dead sandbox never displays "streaming live".
    */
-  const streaming = follow && (stream.status === 'live' || stream.status === 'gone')
+  const isLive = follow && stream.status === 'live'
+  const usingStream = follow && (stream.status === 'live' || stream.status === 'gone')
 
   // The REST query stays mounted as the paused view and the fallback; it polls
   // only while following *and* the stream is not carrying the feed.
-  const query = useSandboxLogs(sandboxId, { limit }, { follow: follow && !streaming, intervalMs: POLL_MS })
+  const query = useSandboxLogs(sandboxId, { limit }, { follow: follow && !usingStream, intervalMs: POLL_MS })
 
-  const all = streaming ? stream.logs : (query.data?.logs ?? [])
+  const all = usingStream ? stream.logs : (query.data?.logs ?? [])
   const lines = useMemo(
     () => (level === 'all' ? all : all.filter((entry) => entry.level === level)),
     [all, level],
   )
+  const gone = usingStream ? stream.status === 'gone' : isNotFound(query.error)
+  const total = usingStream ? stream.total : (query.data?.total ?? 0)
+  const truncated = usingStream ? stream.truncated : query.data?.truncated === true
+  const tailEntry = lines[lines.length - 1]
+  const tailSignature = tailEntry === undefined ? '' : `${tailEntry.timestamp}:${tailEntry.message}`
 
   const virtualizer = useVirtualizer({
     count: lines.length,
@@ -148,11 +155,7 @@ export function LogsPanel({
   useEffect(() => {
     if (!follow || lines.length === 0 || !pinnedRef.current) return
     virtualizer.scrollToIndex(lines.length - 1, { align: 'end' })
-  }, [follow, lines.length, virtualizer])
-
-  const gone = streaming ? stream.status === 'gone' : isNotFound(query.error)
-  const total = streaming ? stream.total : (query.data?.total ?? 0)
-  const truncated = streaming ? stream.truncated : query.data?.truncated === true
+  }, [follow, lines.length, total, tailSignature, virtualizer])
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -199,35 +202,39 @@ export function LogsPanel({
         <div className="ml-auto flex items-center gap-1">
           <Tooltip
             content={
-              streaming
+              isLive
                 ? 'One event-stream connection, pushed as the control plane reads new lines.'
-                : 'The stream could not carry the feed, so following asks again on an interval.'
+                : gone
+                  ? 'The machine is gone; showing the last log lines received.'
+                  : 'The stream could not carry the feed, so following asks again on an interval.'
             }
           >
             <p className="text-xs text-text-faint">
               {level === 'all'
                 ? `${lines.length} of ${total} lines`
                 : `${lines.length} ${level} of ${all.length} shown, ${total} held`}
-              {streaming
+              {isLive
                 ? ' · streaming live'
-                : follow
-                  ? ` · polling every ${formatDuration(POLL_MS)}${stream.status === 'dropped' ? ' (stream unavailable)' : ''}`
-                  : ' · paused'}
+                : gone
+                  ? ' · ended'
+                  : follow
+                    ? ` · polling every ${formatDuration(POLL_MS)}${stream.status === 'dropped' ? ' (stream unavailable)' : ''}`
+                    : ' · paused'}
             </p>
           </Tooltip>
           <CopyButton value={asText(lines)} label="log lines" className={toolbarControlClassName} />
-          <Tooltip content={streaming ? 'Live — the stream is the refresh' : 'Fetch now'}>
+          <Tooltip content={isLive ? 'Live — the stream is the refresh' : 'Fetch now'}>
             <Button
               variant="ghost"
               size="icon-xs"
               aria-label="Refresh logs"
               className={toolbarControlClassName}
-              disabled={query.isFetching || gone || streaming}
+              disabled={query.isFetching || gone || isLive}
               onClick={() => {
                 void query.refetch()
               }}
             >
-              <RefreshCw className={cn(query.isFetching && !streaming && 'animate-spin')} aria-hidden />
+              <RefreshCw className={cn(query.isFetching && !usingStream && 'animate-spin')} aria-hidden />
             </Button>
           </Tooltip>
         </div>
@@ -242,7 +249,7 @@ export function LogsPanel({
         </div>
       )}
 
-      {!streaming && query.isError ? (
+      {!usingStream && query.isError ? (
         <div className="p-3">
           <Alert variant={gone ? 'warn' : 'danger'} title={describeError(query.error).title}>
             {gone

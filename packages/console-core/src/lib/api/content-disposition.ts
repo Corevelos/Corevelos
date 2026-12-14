@@ -16,12 +16,75 @@
  * that names a path is not naming a file, and the caller's own fallback is a better
  * answer than a mangled version of an attempt at traversal.
  */
+/**
+ * Quote-aware parameter tokenizer for RFC 6266 `Content-Disposition` headers.
+ * Prevents `; filename*=...` embedded inside a quoted `filename="..."` string
+ * from being parsed as a top-level extended filename parameter.
+ */
+function parseDispositionParams(header: string): ReadonlyMap<string, { value: string; quoted: boolean }> {
+  const params = new Map<string, { value: string; quoted: boolean }>()
+  let i = 0
+  const n = header.length
+
+  // Skip disposition type (everything up to the first unquoted semicolon).
+  while (i < n && header[i] !== ';') i += 1
+
+  while (i < n) {
+    while (i < n && (header[i] === ';' || header[i] === ' ' || header[i] === '\t')) i += 1
+    if (i >= n) break
+
+    const nameStart = i
+    while (i < n && header[i] !== '=' && header[i] !== ';') i += 1
+    const name = header.slice(nameStart, i).trim().toLowerCase()
+    if (i >= n || header[i] !== '=') {
+      while (i < n && header[i] !== ';') i += 1
+      continue
+    }
+    i += 1 // skip '='
+    while (i < n && (header[i] === ' ' || header[i] === '\t')) i += 1
+
+    let value = ''
+    let quoted = false
+    if (i < n && header[i] === '"') {
+      quoted = true
+      i += 1 // skip opening quote
+      while (i < n) {
+        const ch = header[i]!
+        if (ch === '\\' && i + 1 < n) {
+          value += header[i + 1]!
+          i += 2
+          continue
+        }
+        if (ch === '"') {
+          i += 1
+          break
+        }
+        value += ch
+        i += 1
+      }
+      // Advance to next semicolon after closing quote.
+      while (i < n && header[i] !== ';') i += 1
+    } else {
+      const valueStart = i
+      while (i < n && header[i] !== ';') i += 1
+      value = header.slice(valueStart, i).trim()
+    }
+
+    if (name.length > 0 && !params.has(name)) {
+      params.set(name, { value, quoted })
+    }
+  }
+
+  return params
+}
+
 export function parseContentDispositionFilename(header: string | null): string | undefined {
   if (!header) return undefined
+  const params = parseDispositionParams(header)
 
-  const extended = /;\s*filename\*\s*=\s*([^;]+)/i.exec(header)
-  if (extended?.[1]) {
-    const value = extended[1].trim()
+  const extended = params.get('filename*')
+  if (extended && extended.value.length > 0) {
+    const value = extended.value.trim()
     // `charset'language'percent-encoded-value`; the language part is optional and
     // routinely empty, and only UTF-8 and ISO-8859-1 are registered charsets.
     const parts = /^([\w-]*)'([\w-]*)'(.*)$/.exec(value)
@@ -35,14 +98,8 @@ export function parseContentDispositionFilename(header: string | null): string |
     }
   }
 
-  const quoted = /;\s*filename\s*=\s*"((?:[^"\\]|\\.)*)"/i.exec(header)
-  if (quoted?.[1] !== undefined) {
-    const unescaped = quoted[1].replace(/\\(.)/g, '$1')
-    if (isPlainFilename(unescaped)) return unescaped
-  }
-
-  const bare = /;\s*filename\s*=\s*([^;"\s]+)/i.exec(header)
-  if (bare?.[1] && isPlainFilename(bare[1])) return bare[1]
+  const plain = params.get('filename')
+  if (plain && isPlainFilename(plain.value)) return plain.value
 
   return undefined
 }

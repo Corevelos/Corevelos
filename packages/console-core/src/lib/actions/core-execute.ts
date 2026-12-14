@@ -1,7 +1,9 @@
+import { DEFAULT_LIMITS, type EffectiveLimits } from '@corevelos/contract'
 import type { QueryClient } from '@tanstack/react-query'
 import type { z } from 'zod'
 
 import type { TransferProgress } from '../api/client'
+import { coreQueryKeys } from '../api/core-keys'
 import { ApiError, describeError, errorCodeLabel } from '../api/errors'
 import { activity } from '../activity'
 
@@ -60,8 +62,10 @@ export async function executeRegisteredIntent<R = unknown>(
   options: ExecuteOptions = {},
 ): Promise<R> {
   const definition = getRegisteredIntent(name)
+  const limits = queryClient.getQueryData<EffectiveLimits>(coreQueryKeys.limits) ?? DEFAULT_LIMITS
+  const schema = definition.resolveInput ? definition.resolveInput(limits) : definition.input
 
-  const parsed = definition.input.safeParse(input)
+  const parsed = schema.safeParse(input)
   if (!parsed.success) {
     throw new ApiError({
       status: 0,
@@ -118,8 +122,9 @@ export function isRegisteredIntentDestructive(name: string): boolean {
   return getRegisteredIntent(name).destructive === true
 }
 
-export function describeRegisteredIntent(name: string, input: unknown): string {
+export function describeRegisteredIntent(name: string, input: unknown, limits?: EffectiveLimits): string {
   const definition = getRegisteredIntent(name)
-  const parsed = definition.input.safeParse(input)
+  const schema = definition.resolveInput ? definition.resolveInput(limits ?? DEFAULT_LIMITS) : definition.input
+  const parsed = schema.safeParse(input)
   return parsed.success ? definition.label(parsed.data) : definition.name
 }

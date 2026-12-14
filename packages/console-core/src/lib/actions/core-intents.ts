@@ -26,7 +26,10 @@ import {
   VolumeIdParamsSchema,
   WebhookDeliveryIdParamsSchema,
   WebhookIdParamsSchema,
+  createRequestSchemas,
   defaultRequestSchemas,
+  type ContractLimits,
+  type EffectiveLimits,
 } from '@corevelos/contract'
 
 import type { TransferProgress } from '../api/client'
@@ -48,6 +51,12 @@ export interface IntentContext {
 export interface IntentDefinition<S extends z.ZodType, R> {
   readonly name: string
   readonly input: S
+  /**
+   * Optional dynamic schema builder for env-bounded intents whose limits are
+   * served at runtime by `GET /api/v1/limits` (e.g. 24h `maxSandboxTimeoutSeconds`).
+   * `input` stays bound to `DEFAULT_LIMITS` for static typing and fallback.
+   */
+  readonly resolveInput?: (limits: EffectiveLimits) => z.ZodType
   /** The pending action in one line — used by the confirm dialog and the feed. */
   readonly label: (input: z.output<S>) => string
   /** Set when the effect cannot be undone, so the UI must confirm before running. */
@@ -57,6 +66,17 @@ export interface IntentDefinition<S extends z.ZodType, R> {
   readonly invalidates: (input: z.output<S>) => readonly (readonly unknown[])[]
   /** A completed create already supplies the resource; list refresh must not delay navigation. */
   readonly backgroundRefresh?: boolean
+}
+
+const dynamicSchemaCache = new WeakMap<ContractLimits, ReturnType<typeof createRequestSchemas>>()
+
+function requestSchemasFor(limits: EffectiveLimits): ReturnType<typeof createRequestSchemas> {
+  let cached = dynamicSchemaCache.get(limits)
+  if (!cached) {
+    cached = createRequestSchemas(limits)
+    dynamicSchemaCache.set(limits, cached)
+  }
+  return cached
 }
 
 /** Preserves the schema and result types that a bare object literal would widen. */
@@ -128,9 +148,14 @@ const UploadFileInputSchema = SandboxIdParamsSchema.extend(BinaryFileQuerySchema
 
 const SandboxOnlySchema = SandboxIdParamsSchema
 
-/** Sandbox lists and the sandbox itself both go stale after any lifecycle change. */
+/** Sandbox lists, fleet summaries/groups, and the sandbox itself all go stale after any lifecycle change. */
 function sandboxCaches(sandboxId: string): readonly (readonly unknown[])[] {
-  return [queryKeys.sandboxes.listAll, queryKeys.sandboxes.detail(sandboxId)]
+  return [
+    queryKeys.sandboxes.listAll,
+    queryKeys.sandboxes.summary,
+    queryKeys.sandboxes.groupsAll,
+    queryKeys.sandboxes.detail(sandboxId),
+  ]
 }
 
 const short = (sandboxId: string): string => truncateId(sandboxId)
@@ -155,13 +180,19 @@ export const coreIntents = {
   'sandbox.create': defineIntent({
     name: 'sandbox.create',
     input: CreateSandboxBodySchema,
+    resolveInput: (limits) => requestSchemasFor(limits).CreateSandboxBodySchema,
     label: (input) => `Create a machine from ${input.template ?? 'the default template'}`,
     run: async (input, context) => {
       const created = await api.createSandbox(input, context.signal)
       markCurrentUserGraduated()
       return created
     },
-    invalidates: () => [queryKeys.sandboxes.listAll, queryKeys.onboarding.root],
+    invalidates: () => [
+      queryKeys.sandboxes.listAll,
+      queryKeys.sandboxes.summary,
+      queryKeys.sandboxes.groupsAll,
+      queryKeys.onboarding.root,
+    ],
     backgroundRefresh: true,
   }),
 
@@ -180,6 +211,7 @@ export const coreIntents = {
   'sandbox.resume': defineIntent({
     name: 'sandbox.resume',
     input: ResumeInputSchema,
+    resolveInput: (limits) => SandboxIdParamsSchema.extend(requestSchemasFor(limits).ResumeBodySchema.shape),
     label: (input) => `Resume ${short(input.sandboxId)}`,
     run: ({ sandboxId, ...body }, context) => api.resumeSandbox(sandboxId, body, context.signal),
     invalidates: (input) => sandboxCaches(input.sandboxId),
@@ -188,6 +220,7 @@ export const coreIntents = {
   'sandbox.extend': defineIntent({
     name: 'sandbox.extend',
     input: ExtendInputSchema,
+    resolveInput: (limits) => SandboxIdParamsSchema.extend(requestSchemasFor(limits).SetTimeoutBodySchema.shape),
     label: (input) =>
       input.timeoutSeconds === -1 ? `Set unlimited lifetime for ${short(input.sandboxId)}` :
       `Set the lifetime of ${short(input.sandboxId)} to ${input.timeoutSeconds} s from now`,
@@ -209,6 +242,7 @@ export const coreIntents = {
   'sandbox.refresh': defineIntent({
     name: 'sandbox.refresh',
     input: RefreshInputSchema,
+    resolveInput: (limits) => SandboxIdParamsSchema.extend(requestSchemasFor(limits).RefreshBodySchema.shape),
     label: (input) =>
       input.extendBySeconds === undefined
         ? `Reset the lifetime clock of ${short(input.sandboxId)}`
@@ -229,13 +263,20 @@ export const coreIntents = {
   'sandbox.fork': defineIntent({
     name: 'sandbox.fork',
     input: ForkInputSchema,
+    resolveInput: (limits) => SandboxIdParamsSchema.extend(requestSchemasFor(limits).ForkSandboxBodySchema.shape),
     label: (input) => `Fork ${short(input.sandboxId)}`,
     run: async ({ sandboxId, ...body }, context) => {
       const forked = await api.forkSandbox(sandboxId, body, context.signal)
       markCurrentUserGraduated()
       return forked
     },
-    invalidates: () => [queryKeys.sandboxes.listAll, queryKeys.snapshots.listAll, queryKeys.onboarding.root],
+    invalidates: () => [
+      queryKeys.sandboxes.listAll,
+      queryKeys.sandboxes.summary,
+      queryKeys.sandboxes.groupsAll,
+      queryKeys.snapshots.listAll,
+      queryKeys.onboarding.root,
+    ],
   }),
 
   /**
@@ -291,6 +332,11 @@ export const coreIntents = {
   'sandbox.runCommand': defineIntent({
     name: 'sandbox.runCommand',
     input: RunCommandInputSchema,
+    resolveInput: (limits) =>
+      SandboxIdParamsSchema.extend(requestSchemasFor(limits).RunCommandBodySchema.shape).omit({
+        background: true,
+        stdin: true,
+      }),
     label: (input) => `Run \`${input.command}\` in ${short(input.sandboxId)}`,
     run: ({ sandboxId, ...body }, context) => api.runCommand(sandboxId, body, context.signal),
     invalidates: (input) => [
@@ -302,6 +348,7 @@ export const coreIntents = {
   'sandbox.runCode': defineIntent({
     name: 'sandbox.runCode',
     input: RunCodeInputSchema,
+    resolveInput: (limits) => SandboxIdParamsSchema.extend(requestSchemasFor(limits).RunCodeBodySchema.shape),
     label: (input) => `Run ${input.language} in ${short(input.sandboxId)}`,
     run: ({ sandboxId, ...body }, context) => api.runCode(sandboxId, body, context.signal),
     invalidates: (input) => [
@@ -313,6 +360,7 @@ export const coreIntents = {
   'file.write': defineIntent({
     name: 'file.write',
     input: WriteFileInputSchema,
+    resolveInput: (limits) => SandboxIdParamsSchema.extend(requestSchemasFor(limits).WriteFileBodySchema.shape),
     label: (input) => `Save ${input.path} in ${short(input.sandboxId)}`,
     run: ({ sandboxId, ...body }, context) => api.writeFile(sandboxId, body, context.signal),
     /** The file itself, and the parent listing whose size and mtime just changed. */
@@ -492,6 +540,10 @@ export const coreIntents = {
   'command.start': defineIntent({
     name: 'command.start',
     input: StartCommandInputSchema,
+    resolveInput: (limits) =>
+      SandboxIdParamsSchema.extend(requestSchemasFor(limits).RunCommandBodySchema.shape).omit({
+        background: true,
+      }),
     label: (input) => `Start ${input.command}`,
     run: (input, context) => {
       const { sandboxId, ...body } = input
@@ -677,6 +729,7 @@ export const coreIntents = {
   'schedule.create': defineIntent({
     name: 'schedule.create',
     input: CreateScheduleBodySchema,
+    resolveInput: (limits) => requestSchemasFor(limits).CreateScheduleBodySchema,
     label: (input) => `Schedule a machine (${input.cron})`,
     run: (input, context) => api.createSchedule(input, context.signal),
     invalidates: () => [queryKeys.schedules.listAll],
@@ -689,6 +742,7 @@ export const coreIntents = {
   'schedule.update': defineIntent({
     name: 'schedule.update',
     input: z.intersection(ScheduleIdParamsSchema, UpdateScheduleBodySchema),
+    resolveInput: (limits) => z.intersection(ScheduleIdParamsSchema, requestSchemasFor(limits).UpdateScheduleBodySchema),
     label: (input) => `Update schedule ${input.scheduleId}`,
     run: (input, context) =>
       api.updateSchedule(

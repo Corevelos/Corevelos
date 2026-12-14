@@ -52,7 +52,7 @@ import { ChoiceCard, FormSection, SegmentedControl } from '../sandboxes/create-v
 import { useActiveProject, useCurrentWorkspaceId } from '../workspace/workspace-state'
 import { coreApi as api } from '../../lib/api/core-endpoints'
 import { useSandboxes, useTemplateBuildCapabilities, useTemplates } from '../../lib/api/core-hooks'
-import { describeError, isApiError, isNotFound } from '../../lib/api/errors'
+import { describeError, isApiError, isNotFound, isRetryable } from '../../lib/api/errors'
 import { dockerContextFiles, dockerInputManifest, type DockerInputFile } from '../../lib/docker-template-inputs'
 import { truncateId } from '../../lib/format'
 import { parseKeyValues, parseLines, parsePorts } from '../../lib/key-values'
@@ -83,6 +83,8 @@ const DockerRecoverySchema = z.object({
   sandboxId: z.string().optional(),
   manifest: PrepareDockerTemplateBodySchema.optional(),
   templateId: z.string().optional(),
+  cpu: z.number().int().positive().optional(),
+  memory: z.number().int().positive().optional(),
   timeoutSeconds: z.number().int().positive().optional(),
   stage: z.enum(['uploading', 'building', 'prepared', 'capturing', 'complete']),
   job: TemplateBuildJobSchema.optional(),
@@ -233,6 +235,10 @@ export function BuildImageView({
   const [captureSandboxId, setCaptureSandboxId] = useState('')
   const [capturePrepared, setCapturePrepared] = useState(false)
   const [captureKey, setCaptureKey] = useState(() => crypto.randomUUID())
+
+  useEffect(() => {
+    setCaptureKey(crypto.randomUUID())
+  }, [captureSandboxId, templateNameInput])
   const [launchingBuildVm, setLaunchingBuildVm] = useState(false)
   const [launchBuildVmError, setLaunchBuildVmError] = useState('')
   const [showManualSandboxId, setShowManualSandboxId] = useState(false)
@@ -318,8 +324,32 @@ export function BuildImageView({
   })
 
   useEffect(() => {
-    if (dockerPreparation.data?.state === 'ready' && dockerRecovery?.stage === 'building') {
-      saveDockerRecovery({ ...dockerRecovery, stage: 'prepared' })
+    if (dockerPreparation.data?.state === 'ready') {
+      if (dockerRecovery?.stage === 'building') {
+        saveDockerRecovery({ ...dockerRecovery, stage: 'prepared' })
+      }
+      setExecution((prev) =>
+        prev && prev.mode === 'docker' && prev.stage === 'preparing-docker'
+          ? {
+              ...prev,
+              stage: 'awaiting-capture',
+              summary: 'Docker image prepared. Verify and capture below.',
+              log: dockerPreparation.data?.log || prev.log,
+            }
+          : prev,
+      )
+    } else if (dockerPreparation.data?.state === 'failed') {
+      setExecution((prev) =>
+        prev && prev.mode === 'docker' && prev.stage === 'preparing-docker'
+          ? {
+              ...prev,
+              stage: 'failed',
+              summary: 'Docker image preparation failed.',
+              log: dockerPreparation.data?.log || prev.log,
+              error: dockerPreparation.data?.message ?? 'Docker preparation failed inside the build VM.',
+            }
+          : prev,
+      )
     }
   }, [dockerPreparation.data, dockerRecovery]) // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -350,10 +380,54 @@ export function BuildImageView({
     signal: AbortSignal
   }) => {
     let lastStatus: TemplateBuildStatus | undefined
+    let consecutiveErrors = 0
+    let consecutiveUnknown = 0
     while (true) {
       params.signal.throwIfAborted()
-      const status = await api.templateBuildStatus(params.job.templateId, params.job.buildId, params.signal)
+      let status: TemplateBuildStatus
+      try {
+        status = await api.templateBuildStatus(params.job.templateId, params.job.buildId, params.signal)
+        consecutiveErrors = 0
+      } catch (pollCause) {
+        params.signal.throwIfAborted()
+        consecutiveErrors += 1
+        if (!isRetryable(pollCause) || consecutiveErrors > 3) throw pollCause
+        await new Promise<void>((resolve, reject) => {
+          const timer = setTimeout(resolve, 3500)
+          params.signal.addEventListener(
+            'abort',
+            () => {
+              clearTimeout(timer)
+              reject(new DOMException('Aborted', 'AbortError'))
+            },
+            { once: true },
+          )
+        })
+        continue
+      }
       lastStatus = status
+      if (status.state === 'unknown') {
+        consecutiveUnknown += 1
+        if (consecutiveUnknown >= 5) {
+          setExecution((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  stage: 'failed',
+                  job: params.job,
+                  buildStatus: status,
+                  summary: 'Build status could not be confirmed.',
+                  error:
+                    status.message ??
+                    'The runtime reported an unrecognised build state. Check status on the Templates page before deleting the build VM.',
+                }
+              : prev,
+          )
+          return
+        }
+      } else {
+        consecutiveUnknown = 0
+      }
       setExecution((prev) =>
         prev
           ? {
@@ -472,15 +546,19 @@ export function BuildImageView({
       projectId?: string
       timeoutSeconds: number
       idempotencyKey: string
+      sizingOverride?: { cpu?: number; memory?: number }
       signal?: AbortSignal
       onQueued?: (attempt: number, retryAfterSeconds: number, scope: 'workspace' | 'node') => void
     },
   ) => {
-    const detail =
-      buildSizeProfile === 'performance'
-        ? await api.getTemplate(params.template, params.signal).catch(() => undefined)
-        : undefined
-    const sizing = resolveTemplateBuildSizing(detail, buildSizeProfile)
+    const sizing =
+      params.sizingOverride ??
+      resolveTemplateBuildSizing(
+        buildSizeProfile === 'performance'
+          ? await api.getTemplate(params.template, params.signal).catch(() => undefined)
+          : undefined,
+        buildSizeProfile,
+      )
     const maxAttempts = 24
     for (let attempt = 1; ; attempt++) {
       try {
@@ -657,10 +735,11 @@ export function BuildImageView({
           ? { paths: incoming.map((file) => file.name), excluded: [] }
           : dockerContextFiles(incoming, folder)
       const byPath = new Map(
-        incoming.map((file) => [
-          folder ? file.webkitRelativePath.slice(file.webkitRelativePath.indexOf('/') + 1) : file.name,
-          file,
-        ]),
+        incoming.map((file) => {
+          const original = folder ? (file.webkitRelativePath || file.name) : file.name
+          const key = folder && original.includes('/') ? original.slice(original.indexOf('/') + 1) : original
+          return [key, file]
+        }),
       )
       setDockerFiles(
         selection.paths.map((path) => ({
@@ -680,7 +759,7 @@ export function BuildImageView({
   }
 
   const runDockerPrepare = async () => {
-    if (busy || !dockerReviewed || !dockerBase || !canCapture || !workspace || !projectId || aliasValidationError) {
+    if (busy || !dockerReviewed || !dockerBase || !canCapture || !workspace || aliasValidationError) {
       return
     }
     setBusy(true)
@@ -716,13 +795,26 @@ export function BuildImageView({
         throw new Error('The file manifest exceeds this deployment’s JSON request limit. Select fewer files.')
       }
 
-      let record: DockerRecovery = dockerRecoveryRef.current ?? {
+      const existingRecord = dockerRecoveryRef.current
+      const resolvedSizing = existingRecord
+        ? {
+            ...(existingRecord.cpu === undefined ? {} : { cpu: existingRecord.cpu }),
+            ...(existingRecord.memory === undefined ? {} : { memory: existingRecord.memory }),
+          }
+        : resolveTemplateBuildSizing(
+            buildSizeProfile === 'performance'
+              ? await api.getTemplate(dockerBase.templateId, signal).catch(() => undefined)
+              : undefined,
+            buildSizeProfile,
+          )
+      let record: DockerRecovery = existingRecord ?? {
         buildId: crypto.randomUUID(),
         createKey: crypto.randomUUID(),
         captureKey: crypto.randomUUID(),
         name: templateNameInput.trim(),
         ...(aliasInput.trim() ? { alias: aliasInput.trim() } : {}),
         templateId: dockerBase.templateId,
+        ...resolvedSizing,
         timeoutSeconds: Math.min(TEMPLATE_BUILD_MAX_TIMEOUT_SECONDS, limits.maxSandboxTimeoutSeconds),
         stage: 'uploading',
       }
@@ -746,9 +838,10 @@ export function BuildImageView({
         })
         const sandbox = await createBuildVmWithQueue({
           template: record.templateId ?? dockerBase.templateId,
-          projectId,
+          ...(projectId ? { projectId } : {}),
           timeoutSeconds: Math.min(record.timeoutSeconds ?? TEMPLATE_BUILD_MAX_TIMEOUT_SECONDS, TEMPLATE_BUILD_MAX_TIMEOUT_SECONDS),
           idempotencyKey: record.createKey,
+          sizingOverride: resolvedSizing,
           signal,
           onQueued: (attempt, waitSec, scope) => {
             setExecution((prev) => ({
@@ -899,24 +992,33 @@ export function BuildImageView({
         }
       }
       let sourceId = record?.sandboxId
-      if (record && !sourceId) {
-        if (!record.templateId || !projectId) {
-          throw new Error('Select the original project to reconcile this pending build allocation.')
+      if (record && !sourceId && record.templateId) {
+        try {
+          const source = await api.createSandbox(
+            {
+              template: record.templateId,
+              ...(projectId ? { projectId } : {}),
+              ...(record.cpu === undefined ? {} : { cpu: record.cpu }),
+              ...(record.memory === undefined ? {} : { memory: record.memory }),
+              timeoutSeconds: Math.min(record.timeoutSeconds ?? TEMPLATE_BUILD_MAX_TIMEOUT_SECONDS, TEMPLATE_BUILD_MAX_TIMEOUT_SECONDS),
+              autoPause: false,
+              exposure: 'restricted',
+              metadata: { 'corevelos.templateBuild': 'true' },
+            },
+            undefined,
+            record.createKey,
+          )
+          sourceId = source.sandboxId
+          saveDockerRecovery({ ...record, sandboxId: sourceId })
+        } catch (reconcileCause) {
+          // If creation was rejected before allocating a VM (e.g. quota, policy, validation),
+          // allow clearing the local recovery record rather than trapping the user forever.
+          if (isApiError(reconcileCause) && [400, 402, 403, 404, 409, 422, 429].includes(reconcileCause.status)) {
+            sourceId = undefined
+          } else {
+            throw reconcileCause
+          }
         }
-        const source = await api.createSandbox(
-          {
-            template: record.templateId,
-            projectId,
-            timeoutSeconds: Math.min(record.timeoutSeconds ?? TEMPLATE_BUILD_MAX_TIMEOUT_SECONDS, TEMPLATE_BUILD_MAX_TIMEOUT_SECONDS),
-            autoPause: false,
-            exposure: 'restricted',
-            metadata: { 'corevelos.templateBuild': 'true' },
-          },
-          undefined,
-          record.createKey,
-        )
-        sourceId = source.sandboxId
-        saveDockerRecovery({ ...record, sandboxId: sourceId })
       }
       if (sourceId) {
         try {
@@ -1051,6 +1153,21 @@ export function BuildImageView({
       }
     }
     setOciFieldErrors(fieldErrors)
+    const advancedOciFields = [
+      'maxCpu',
+      'maxMemory',
+      'env',
+      'command',
+      'args',
+      'exposedPorts',
+      'probePort',
+      'probePath',
+      'registryUsername',
+      'registryPassword',
+    ]
+    if (advancedOciFields.some((field) => fieldErrors[field] !== undefined)) {
+      setOciAdvancedOpen(true)
+    }
     if (Object.keys(fieldErrors).length > 0 || !parsed.success) return
 
     setBusy(true)
@@ -1090,7 +1207,14 @@ export function BuildImageView({
     const id = execution?.sandboxId
     if (!id || busy) return
     setBusy(true)
+    setFormError('')
     try {
+      if (execution?.job) {
+        const status = await api.templateBuildStatus(execution.job.templateId, execution.job.buildId)
+        if (!['ready', 'failed'].includes(status.state)) {
+          throw new Error('Keep the temporary build VM running until template capture finishes.')
+        }
+      }
       try {
         await api.deleteSandbox(id)
       } catch (cause) {
@@ -1407,8 +1531,8 @@ export function BuildImageView({
                     required
                   >
                     {() => (
-                      <div className="grid gap-2 sm:grid-cols-2">
-                        {readyTemplates.slice(0, 6).map((tpl: TemplateSummary) => {
+                      <div className="grid max-h-64 gap-2 overflow-y-auto pr-0.5 sm:grid-cols-2">
+                        {readyTemplates.map((tpl: TemplateSummary) => {
                           const selected = recipeBaseId === tpl.templateId
                           return (
                             <button
@@ -1582,30 +1706,40 @@ export function BuildImageView({
                     </Alert>
                   ) : null}
 
-                  {dockerRecovery?.sandboxId ? (
+                  {dockerRecovery ? (
                     <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border-default bg-surface-base px-3.5 py-2.5 text-xs">
                       <div className="min-w-0">
                         <p className="font-medium text-text-primary">
-                          Active Docker build VM:{' '}
-                          <code className="font-mono select-all text-tone-brand">
-                            {dockerRecovery.sandboxId}
-                          </code>
+                          {dockerRecovery.sandboxId ? (
+                            <>
+                              Active Docker build VM:{' '}
+                              <code className="font-mono select-all text-tone-brand">
+                                {dockerRecovery.sandboxId}
+                              </code>
+                            </>
+                          ) : (
+                            'Pending Docker build session'
+                          )}
                         </p>
                         <p className="text-text-muted">
-                          Stage: <span className="font-medium text-text-secondary">{dockerRecovery.stage}</span> ·{' '}
-                          {(dockerRecovery.timeoutSeconds ?? 1200) / 60}m lifetime from creation
+                          Stage: <span className="font-medium text-text-secondary">{dockerRecovery.stage}</span>
+                          {dockerRecovery.sandboxId
+                            ? ` · ${(dockerRecovery.timeoutSeconds ?? 1200) / 60}m lifetime from creation`
+                            : ' · Continue with the same files or discard to start fresh'}
                         </p>
                       </div>
                       <div className="flex items-center gap-2">
-                        <ConsoleLink
-                          to="/machines/$sandboxId"
-                          params={{ sandboxId: dockerRecovery.sandboxId }}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex items-center gap-1 rounded-md border border-border-default px-2.5 py-1 text-xs font-medium text-text-primary transition-colors hover:bg-secondary-bg-hover"
-                        >
-                          Open VM <ExternalLink className="size-3" aria-hidden />
-                        </ConsoleLink>
+                        {dockerRecovery.sandboxId ? (
+                          <ConsoleLink
+                            to="/machines/$sandboxId"
+                            params={{ sandboxId: dockerRecovery.sandboxId }}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1 rounded-md border border-border-default px-2.5 py-1 text-xs font-medium text-text-primary transition-colors hover:bg-secondary-bg-hover"
+                          >
+                            Open VM <ExternalLink className="size-3" aria-hidden />
+                          </ConsoleLink>
+                        ) : null}
                         <Button
                           type="button"
                           variant="ghost"
@@ -1613,7 +1747,8 @@ export function BuildImageView({
                           disabled={busy || dockerRecovery.stage === 'capturing'}
                           onClick={() => void removeDockerBuildVm()}
                         >
-                          <Trash2 className="size-3.5" aria-hidden /> Delete VM
+                          <Trash2 className="size-3.5" aria-hidden />{' '}
+                          {dockerRecovery.sandboxId ? 'Delete VM' : 'Discard pending build'}
                         </Button>
                       </div>
                     </div>
@@ -1689,7 +1824,10 @@ export function BuildImageView({
                                   ? '.tar,.gz,.tgz,.bz2,.xz,.zst'
                                   : undefined
                               }
-                              onChange={(event) => selectDockerFiles(event.target.files, false)}
+                              onChange={(event) => {
+                                selectDockerFiles(event.target.files, false)
+                                event.target.value = ''
+                              }}
                             />
                             <Button
                               type="button"
@@ -1712,7 +1850,10 @@ export function BuildImageView({
                                   className="sr-only"
                                   disabled={busy}
                                   multiple
-                                  onChange={(event) => selectDockerFiles(event.target.files, true)}
+                                  onChange={(event) => {
+                                    selectDockerFiles(event.target.files, true)
+                                    event.target.value = ''
+                                  }}
                                 />
                                 <Button
                                   type="button"

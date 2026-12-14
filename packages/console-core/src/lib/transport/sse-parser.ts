@@ -38,10 +38,12 @@ export async function* parseSseFrames(
   const reader = body.getReader()
   const decoder = new TextDecoder()
   let buffer = ''
+  let pendingCr = false
   const readChunk = (): Promise<ReadableStreamReadResult<Uint8Array>> => {
     if (readTimeoutMs === undefined || readTimeoutMs <= 0) return reader.read()
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
+        void reader.cancel().catch(() => {})
         reject(new Error('Stream read timed out'))
       }, readTimeoutMs)
       reader.read().then(
@@ -50,20 +52,28 @@ export async function* parseSseFrames(
       )
     })
   }
+  const appendText = (chunk: string, final: boolean) => {
+    let text = pendingCr ? `\r${chunk}` : chunk
+    pendingCr = false
+    if (!final && text.endsWith('\r')) {
+      pendingCr = true
+      text = text.slice(0, -1)
+    }
+    buffer += text.replace(/\r\n|\r/g, '\n')
+  }
   try {
     while (true) {
       const { done, value } = await readChunk()
       if (done) {
-        // Flush a trailing frame the server closed without terminating. A
-        // well-behaved server always sends the blank line; a dropped one may
-        // not, and half a frame is still worth one attempt at parsing.
+        // Flush any buffered UTF-8 bytes and trailing CR before emitting a final frame.
+        appendText(decoder.decode(), true)
         if (buffer.length > 0) {
-          const frame = parseBlock(buffer.replace(/\r\n/g, '\n'))
+          const frame = parseBlock(buffer)
           if (frame !== undefined) yield frame
         }
         return
       }
-      buffer = (buffer + decoder.decode(value, { stream: true })).replace(/\r\n/g, '\n')
+      appendText(decoder.decode(value, { stream: true }), false)
       let boundary = buffer.indexOf('\n\n')
       while (boundary !== -1) {
         if (boundary > maxFrameChars) throw new Error('Stream frame exceeds its memory limit')

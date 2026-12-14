@@ -31,6 +31,8 @@ export function createEdgeLookup(
 ): EdgeLookup {
   const inFlight = new Map<string, Promise<EdgeRoute | null>>()
   const cache = new Map<string, { route: EdgeRoute; expiresAt: number }>()
+  const serviceInvalidationEpoch = new Map<string, number>()
+  let invalidationEpoch = 0
   const cacheTtlMs = options.cacheTtlMs ?? DEFAULT_ROUTE_CACHE_TTL_MS
   const maxCacheEntries = options.maxCacheEntries ?? DEFAULT_ROUTE_CACHE_MAX_ENTRIES
   const now = options.now ?? (() => performance.now())
@@ -77,14 +79,20 @@ export function createEdgeLookup(
     }
     const existing = inFlight.get(key)
     if (existing) return existing
+    const startedEpoch = invalidationEpoch
     const promise = send(input).then(route => {
       if (cacheable) {
         if (route) {
-          if (cache.size >= maxCacheEntries && !cache.has(key)) {
-            const oldest = cache.keys().next().value
-            if (oldest !== undefined) cache.delete(oldest)
+          // Do not populate cache if this service was invalidated while the lookup was in flight
+          // (prevents a pre-promotion lookup from poisoning the cache with a stale revision).
+          const invalidatedAt = serviceInvalidationEpoch.get(route.id) ?? 0
+          if (invalidatedAt <= startedEpoch) {
+            if (cache.size >= maxCacheEntries && !cache.has(key)) {
+              const oldest = cache.keys().next().value
+              if (oldest !== undefined) cache.delete(oldest)
+            }
+            cache.set(key, { route, expiresAt: now() + cacheTtlMs })
           }
-          cache.set(key, { route, expiresAt: now() + cacheTtlMs })
         } else {
           cache.delete(key)
         }
@@ -100,6 +108,12 @@ export function createEdgeLookup(
   }) as EdgeLookup
 
   lookupFn.invalidateService = (serviceId: string) => {
+    invalidationEpoch++
+    serviceInvalidationEpoch.set(serviceId, invalidationEpoch)
+    if (serviceInvalidationEpoch.size > maxCacheEntries) {
+      const oldest = serviceInvalidationEpoch.keys().next().value
+      if (oldest !== undefined) serviceInvalidationEpoch.delete(oldest)
+    }
     for (const [key, entry] of cache) {
       if (entry.route.id === serviceId) cache.delete(key)
     }

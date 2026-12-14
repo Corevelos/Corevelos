@@ -20,6 +20,7 @@ const KNOWN_CATALOG_NAMES: Record<string, string> = {
   grafana: 'Grafana',
   '9router': '9Router',
   n8n: 'n8n',
+  openclaw: 'OpenClaw',
 }
 
 /** Fallback friendly name for a catalog identifier before catalog metadata loads. */
@@ -108,27 +109,28 @@ export function formatReleaseHeading(
     }
   }
 
-  if (source.kind === 'image') {
-    const parsed = formatContainerImage(source.image)
-    const appId = options?.catalogAppId ?? options?.catalogApp?.id
-    if (options?.catalogApp) {
-      return {
-        title: `${options.catalogApp.name}${options.catalogApp.version ? ` v${options.catalogApp.version}` : ''}`,
-        subtitle: 'Managed app release',
-        imageDetails: parsed,
-      }
-    }
-    if (appId) {
-      return {
-        title: catalogNameFallback(appId),
-        subtitle: parsed.shortRef ? `Managed app · ${parsed.shortRef}` : 'Managed app',
-        imageDetails: parsed,
-      }
-    }
+  const parsedImage = source.kind === 'image' ? formatContainerImage(source.image) : undefined
+  const appId = options?.catalogAppId ?? options?.catalogApp?.id
+  if (options?.catalogApp) {
     return {
-      title: parsed.displayName,
-      subtitle: parsed.shortRef ? `${parsed.shortRef} · Container image` : 'Container image',
-      imageDetails: parsed,
+      title: `${options.catalogApp.name}${options.catalogApp.version ? ` v${options.catalogApp.version}` : ''}`,
+      subtitle: 'Managed app release',
+      imageDetails: parsedImage,
+    }
+  }
+  if (appId) {
+    return {
+      title: catalogNameFallback(appId),
+      subtitle: parsedImage?.shortRef ? `Managed app · ${parsedImage.shortRef}` : 'Managed app',
+      imageDetails: parsedImage,
+    }
+  }
+
+  if (parsedImage) {
+    return {
+      title: parsedImage.displayName,
+      subtitle: parsedImage.shortRef ? `${parsedImage.shortRef} · Container image` : 'Container image',
+      imageDetails: parsedImage,
     }
   }
 

@@ -208,6 +208,7 @@ export function CreateSandboxView({
     initialPreset?.size === 'template',
   )
   const [customDiskMib, setCustomDiskMib] = useState<number | undefined>(undefined)
+  const [diskDraftError, setDiskDraftError] = useState<string | undefined>(undefined)
   const [durationDraft, setDurationDraft] = useState(initialDuration.value)
   const [durationUnit, setDurationUnit] = useState<DurationUnit>(initialDuration.unit)
   const [runMode, setRunMode] = useState<MachineRunMode | undefined>(initialPreset?.runMode)
@@ -241,7 +242,17 @@ export function CreateSandboxView({
   const matchedTemplate = template
     ? templates.data?.find((item) => item.templateId === template || item.aliases.includes(template))
     : defaultTemplate
-  const activeTemplateId = matchedTemplate?.templateId ?? (template.trim() || null)
+  const rawCustomTemplateId = matchedTemplate ? null : template.trim() || null
+  const [debouncedCustomTemplateId, setDebouncedCustomTemplateId] = useState<string | null>(rawCustomTemplateId)
+  useEffect(() => {
+    if (rawCustomTemplateId === null) {
+      setDebouncedCustomTemplateId(null)
+      return
+    }
+    const timer = window.setTimeout(() => setDebouncedCustomTemplateId(rawCustomTemplateId), 300)
+    return () => window.clearTimeout(timer)
+  }, [rawCustomTemplateId])
+  const activeTemplateId = matchedTemplate?.templateId ?? debouncedCustomTemplateId
   const templateDetail = useTemplate(activeTemplateId, { enabled: activeTemplateId !== null })
   const sizing = useMemo(() => evaluateTemplateSizing(templateDetail.data), [templateDetail.data])
   const effectiveSizeChoice = resolveSizeChoiceForTemplate(sizeChoice, sizing, {
@@ -289,14 +300,19 @@ export function CreateSandboxView({
   useEffect(() => {
     if (appliedPreset.current === initialPreset) return
     appliedPreset.current = initialPreset
-    const nextDuration = initialDurationState(
-      initialPreset?.timeoutSeconds ?? DEFAULT_LIMITS.defaultSandboxTimeoutSeconds,
-    )
+    const presetSecondsRaw =
+      initialPreset?.timeoutSeconds !== undefined ? Number(initialPreset.timeoutSeconds) : defaultTimeoutSeconds
+    const presetSeconds =
+      Number.isFinite(presetSecondsRaw) && presetSecondsRaw > 0
+        ? Math.min(presetSecondsRaw, maxTimeoutSeconds)
+        : defaultTimeoutSeconds
+    const nextDuration = initialDurationState(presetSeconds)
     setName(initialPreset?.name ?? generateMachineName())
     setTemplate(initialPreset?.template ?? '')
     setSizeChoice(initialPreset?.size ?? DEFAULT_VM_SIZE_ID)
     setUserChoseTemplateDefault(initialPreset?.size === 'template')
     setCustomDiskMib(undefined)
+    setDiskDraftError(undefined)
     setDurationDraft(nextDuration.value)
     setDurationUnit(nextDuration.unit)
     setRunMode(initialPreset?.runMode)
@@ -312,7 +328,7 @@ export function CreateSandboxView({
     setAdvancedOpen(false)
     setErrors({})
     resetCreate()
-  }, [initialPreset, resetCreate])
+  }, [initialPreset, resetCreate, defaultTimeoutSeconds, maxTimeoutSeconds])
 
   useEffect(() => {
     if (sizing.known && effectiveSizeChoice !== sizeChoice) {
@@ -320,10 +336,13 @@ export function CreateSandboxView({
     }
   }, [sizing.known, effectiveSizeChoice, sizeChoice])
 
-  // When workspace limits arrive with a tighter hard runtime cap than the
-  // initial default or preset, clamp the draft duration so users start valid.
+  // Only clamp when workspace limits tighten (e.g. after `/limits` loads with a lower
+  // cap) — never hijack active typing when the user enters a custom duration.
+  const prevMaxTimeoutRef = useRef(maxTimeoutSeconds)
   useEffect(() => {
-    if (resolvedSeconds !== undefined && resolvedSeconds > maxTimeoutSeconds) {
+    const prevMax = prevMaxTimeoutRef.current
+    prevMaxTimeoutRef.current = maxTimeoutSeconds
+    if (maxTimeoutSeconds < prevMax && resolvedSeconds !== undefined && resolvedSeconds > maxTimeoutSeconds) {
       const clamped = initialDurationState(maxTimeoutSeconds)
       setDurationDraft(clamped.value)
       setDurationUnit(clamped.unit)
@@ -340,7 +359,7 @@ export function CreateSandboxView({
   }
 
   const volumeMountsPayload = useMemo(
-    () => mounts.map((mount) => ({ name: mount.name, path: mount.path, readOnly: mount.readOnly })),
+    () => mounts.map((mount) => ({ name: mount.name, path: mount.path.trim(), readOnly: mount.readOnly })),
     [mounts],
   )
 
@@ -391,7 +410,21 @@ export function CreateSandboxView({
     const fieldErrors: Record<string, string> = {}
     if (!name.trim()) fieldErrors.name = 'Give your machine a name.'
     if (name.trim().length > 128) fieldErrors.name = 'Use 128 characters or fewer.'
+    if (diskDraftError !== undefined) fieldErrors.rootfsSize = diskDraftError
     if (envs.error !== undefined) fieldErrors.envs = envs.error
+    if (livenessEnabled) {
+      const trimmedPort = probePort.trim()
+      const parsedPort = /^\d+$/.test(trimmedPort) ? Number(trimmedPort) : Number.NaN
+      if (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65_535) {
+        fieldErrors.probePort = 'Enter a whole port number between 1 and 65535.'
+      }
+      if (probeKind === 'http') {
+        const trimmedPath = probePath.trim()
+        if (trimmedPath !== '' && (!trimmedPath.startsWith('/') || /[\s\u0000-\u001f\u007f]/.test(trimmedPath))) {
+          fieldErrors.probePath = 'Path must start with / and contain no spaces (for example, /health).'
+        }
+      }
+    }
     if (unlimited && !allowUnlimited) {
       fieldErrors.timeoutSeconds = features.billing
         ? `Unlimited runtime requires paid credits. Choose up to ${formatCompactDuration(maxTimeoutSeconds)}.`
@@ -454,14 +487,25 @@ export function CreateSandboxView({
   const pending = create.isPending
 
   // Soft, live readiness so the summary can say "Ready" before anyone submits.
+  const trimmedProbePort = probePort.trim()
+  const parsedProbePort = /^\d+$/.test(trimmedProbePort) ? Number(trimmedProbePort) : Number.NaN
+  const probePortInvalid = !Number.isInteger(parsedProbePort) || parsedProbePort < 1 || parsedProbePort > 65_535
+  const trimmedProbePath = probePath.trim()
+  const probePathInvalid =
+    probeKind === 'http' &&
+    trimmedProbePath !== '' &&
+    (!trimmedProbePath.startsWith('/') || /[\s\u0000-\u001f\u007f]/.test(trimmedProbePath))
+  const mountsInvalid =
+    volumeMountsPayload.length > 0 && !VolumeMountListSchema.safeParse(volumeMountsPayload).success
   const liveIssues = [
-    !name.trim() ? 'name' : null,
+    !name.trim() || name.trim().length > 128 ? 'name' : null,
+    diskDraftError !== undefined || mountsInvalid ? 'storage' : null,
     (!unlimited && (resolvedSeconds === undefined || resolvedSeconds > maxTimeoutSeconds)) ||
     (unlimited && !allowUnlimited)
       ? 'duration'
       : null,
     envs.error !== undefined ? 'environment' : null,
-    livenessEnabled && !/^\d+$/.test(probePort.trim()) ? 'health check' : null,
+    livenessEnabled && (probePortInvalid || probePathInvalid) ? 'health check' : null,
     ...Object.keys(errors).map((field) => ERROR_TOPIC[field] ?? field),
   ].filter((issue, index, list): issue is string => issue !== null && list.indexOf(issue) === index)
 
@@ -625,7 +669,9 @@ export function CreateSandboxView({
                   onChange={(next) => {
                     setTemplate(next)
                     setUserChoseTemplateDefault(false)
-                    clearFieldError('template')
+                    setCustomDiskMib(undefined)
+                    setDiskDraftError(undefined)
+                    clearFieldError('template', 'cpu', 'memory', 'rootfsSize')
                   }}
                   error={errors.template}
                 />
@@ -682,6 +728,10 @@ export function CreateSandboxView({
                   onChange={(diskMib) => {
                     setCustomDiskMib(diskMib)
                     clearFieldError('rootfsSize')
+                  }}
+                  onDraftErrorChange={(draftError) => {
+                    setDiskDraftError(draftError)
+                    if (draftError === undefined) clearFieldError('rootfsSize')
                   }}
                 />
                 {sizeContext ? (
@@ -1060,7 +1110,10 @@ export function CreateSandboxView({
                       label="Restart policy"
                       value={restartPolicy}
                       options={RESTART_OPTIONS}
-                      onChange={(value) => setRestartOverride(value)}
+                      onChange={(value) => {
+                        setRestartOverride(value)
+                        if (value === 'Never') clearFieldError('probePort', 'probePath')
+                      }}
                     />
                     <p className="mt-2 text-xs leading-relaxed text-text-muted">{restartOption.detail}</p>
                   </SettingRow>

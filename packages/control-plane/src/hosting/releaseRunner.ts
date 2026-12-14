@@ -12,7 +12,7 @@ import { dockerImageRuntime } from '../services/dockerTemplateGuest.js'
 import type { HostingConfig } from './config.js'
 import type { HostingService } from './service.js'
 import { hostedCatalogVolume, hostedReleaseActor, hostedSandboxStart, releaseActor, type ReleaseWork } from './releases.js'
-import { guestTransportInterrupted, preparePublisher, resolveDeployAssetPath } from './install.js'
+import { guestTransportInterrupted, LocalReadinessTimeoutError, preparePublisher, resolveDeployAssetPath } from './install.js'
 import { buildHostedSource, SourceBuildError } from './sourceBuild.js'
 import { catalogApp, catalogMount, catalogVolumePath } from './catalog.js'
 import type { HostingImageReclaimer } from '../ports/hosting.js'
@@ -40,7 +40,7 @@ class RuntimeStartupError extends Error {}
 
 function releaseFailureMessage(error: unknown, fallback: string, expired: boolean): string {
   if (expired) return 'The deployment exceeded its runtime deadline before completing.'
-  if (error instanceof SourceBuildError || error instanceof RuntimeStartupError) return error.message
+  if (error instanceof SourceBuildError || error instanceof RuntimeStartupError || error instanceof LocalReadinessTimeoutError) return error.message
   if (error instanceof AppError) {
     if (error.code === 'internal_error') return fallback
     if (error.code === 'upstream_unauthorized') return 'Compute backend authentication failed.'
@@ -633,17 +633,27 @@ export class HostedReleaseRunner {
     const command = release.spec.source.kind === 'image'
       ? `docker --host unix:///run/corevelos-image/docker.sock inspect --format '{{if and .State.Running (or (not .State.Health) (eq .State.Health.Status "healthy"))}}{{.State.Pid}}{{end}}' corevelos-hosted`
       : `pid=$(cat ${runtimePath}/application.pid) && kill -0 "$pid" && printf '%s' "$pid"`
-    const until = performance.now() + release.spec.readinessTimeoutSeconds * 1000
+    const maxDeadline = release.expires_at
+      ? Math.min(performance.now() + release.spec.readinessTimeoutSeconds * 1000, performance.now() + Math.max(0, release.expires_at.getTime() - Date.now()))
+      : performance.now() + release.spec.readinessTimeoutSeconds * 1000
     let last = ''
-    while (performance.now() < until) {
-      const result = await this.sandboxes.runCommand(actor, sandboxId,
-        { command, timeoutMs: 3000, background: false, stdin: false }, this.stopSignal.signal)
-      const pid = result.stdout.trim()
-      if (result.exitCode === 0 && /^[1-9][0-9]*$/.test(pid)) {
-        if (pid === last) return
-        last = pid
-      } else {
-        last = ''
+    while (performance.now() < maxDeadline) {
+      if (!await this.hosting.releases.ownsDeployment(release)) {
+        throw conflict('The deployment was superseded or cancelled.')
+      }
+      try {
+        const result = await this.sandboxes.runCommand(actor, sandboxId,
+          { command, timeoutMs: 3000, background: false, stdin: false }, this.stopSignal.signal)
+        const pid = result.stdout.trim()
+        if (result.exitCode === 0 && /^[1-9][0-9]*$/.test(pid)) {
+          if (pid === last) return
+          last = pid
+        } else {
+          last = ''
+        }
+      } catch (error) {
+        this.stopSignal.signal.throwIfAborted()
+        if (!guestTransportInterrupted(error)) throw error
       }
       await delay(1000, undefined, { signal: this.stopSignal.signal })
     }

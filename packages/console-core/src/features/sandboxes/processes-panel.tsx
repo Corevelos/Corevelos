@@ -1,7 +1,7 @@
-import { ChevronDown, ChevronRight, CornerDownLeft, Play, Skull, SquareTerminal } from 'lucide-react'
-import { useState } from 'react'
+import { ChevronDown, ChevronRight, CornerDownLeft, Play, Skull, SquareTerminal, X } from 'lucide-react'
+import { useEffect, useMemo, useState } from 'react'
 
-import { defaultRequestSchemas, type ProcessInfoDto } from '@corevelos/contract'
+import { createRequestSchemas, type ProcessInfoDto } from '@corevelos/contract'
 
 import { ConfirmDialog } from '../../components/confirm-dialog'
 import { Alert } from '../../components/ui/alert'
@@ -23,7 +23,7 @@ import {
 import { Tooltip } from '../../components/ui/tooltip'
 import { useCoreAction as useAction } from '../../lib/actions/core-use-action'
 import { describeError } from '../../lib/api/errors'
-import { useProcesses, useProcessOutput } from '../../lib/api/core-hooks'
+import { useLimits, useProcesses, useProcessOutput } from '../../lib/api/core-hooks'
 import { parseKeyValues } from '../../lib/key-values'
 import { cn } from '../../lib/utils'
 
@@ -53,8 +53,6 @@ import { workspaceFieldClassName, workspaceToolbarClassName } from './workspace-
  * or to none, by the time it was opened.
  */
 
-const { RunCommandBodySchema } = defaultRequestSchemas
-
 function argvOf(process: ProcessInfoDto): string {
   return [process.cmd, ...process.args].join(' ')
 }
@@ -77,6 +75,11 @@ function StartForm({ sandboxId, onStarted }: { sandboxId: string; onStarted: (pi
   const [stdin, setStdin] = useState(false)
   const [optionsOpen, setOptionsOpen] = useState(false)
   const [errors, setErrors] = useState<Record<string, string>>({})
+  const { limits } = useLimits()
+  const RunCommandBodySchema = useMemo(
+    () => createRequestSchemas(limits).RunCommandBodySchema,
+    [limits],
+  )
 
   const start = useAction('command.start', {
     onSuccess: (result) => {
@@ -108,6 +111,9 @@ function StartForm({ sandboxId, onStarted }: { sandboxId: string; onStarted: (pi
       }
     }
 
+    if (fieldErrors.cwd || fieldErrors.envs || fieldErrors.timeoutMs) {
+      setOptionsOpen(true)
+    }
     setErrors(fieldErrors)
     if (Object.keys(fieldErrors).length > 0 || !parsed.success) return
 
@@ -219,7 +225,15 @@ function StartForm({ sandboxId, onStarted }: { sandboxId: string; onStarted: (pi
   )
 }
 
-function OutputView({ sandboxId, pid }: { sandboxId: string; pid: number }) {
+function OutputView({
+  sandboxId,
+  pid,
+  onClose,
+}: {
+  sandboxId: string
+  pid: number
+  onClose: () => void
+}) {
   const output = useProcessOutput(sandboxId, pid)
   const [stdinText, setStdinText] = useState('')
 
@@ -249,6 +263,16 @@ function OutputView({ sandboxId, pid }: { sandboxId: string; pid: number }) {
           </span>
         )}
         {running ? <span className="text-xs text-text-faint">refreshed every 2s</span> : null}
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-xs"
+          className="ml-auto"
+          aria-label={`Close output for pid ${pid}`}
+          onClick={onClose}
+        >
+          <X className="size-3.5" aria-hidden />
+        </Button>
       </div>
 
       {output.isError ? (
@@ -356,16 +380,19 @@ export function ProcessesPanel({
   const query = useProcesses(sandboxId, { enabled: !paused })
   const processes = query.data ?? []
 
+  useEffect(() => {
+    setSelected(null)
+    setKillTarget(null)
+  }, [sandboxId])
+
   const kill = useAction('process.kill', {
     successMessage: (result) =>
       result.killed ? `pid ${result.pid} killed.` : `pid ${result.pid} was already gone.`,
-    onSuccess: (result) => {
+    onSuccess: () => {
       setKillTarget(null)
-      if (result.pid === selected) setSelected(null)
     },
   })
 
-  const selectedRow = processes.find((process) => process.pid === selected)
   const wording = killTarget === null ? null : killWording(killTarget)
 
   if (paused) {
@@ -481,14 +508,19 @@ export function ProcessesPanel({
         )}
       </div>
 
-      {selected === null || selectedRow?.captured !== true ? null : (
-        <OutputView sandboxId={sandboxId} pid={selected} />
+      {selected === null ? null : (
+        <OutputView
+          key={`${sandboxId}:${selected}`}
+          sandboxId={sandboxId}
+          pid={selected}
+          onClose={() => setSelected(null)}
+        />
       )}
 
       <ConfirmDialog
         open={killTarget !== null}
         onOpenChange={(open) => {
-          if (!open) setKillTarget(null)
+          if (!open && !kill.isPending) setKillTarget(null)
         }}
         title={wording?.title ?? 'Kill this process?'}
         description={wording?.description ?? ''}

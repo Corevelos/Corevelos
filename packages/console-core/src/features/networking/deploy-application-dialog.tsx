@@ -468,6 +468,10 @@ function ConfigureDeployment({
   const envSaved = useRef(false)
   const request = useRef<{ fingerprint: string; id: string } | undefined>(undefined)
   const saved = service?.sourceConfig
+  const sameSavedGitHubSource = Boolean(
+    pick.kind === 'github' && saved && saved.repository.toLowerCase() === pick.repository.toLowerCase(),
+  )
+  const matchingSaved = sameSavedGitHubSource ? saved : undefined
   const kind = pick.kind
   const reference = pick.kind === 'github' ? pick.repository : pick.kind === 'image' ? pick.image : pick.templateId
 
@@ -495,21 +499,22 @@ function ConfigureDeployment({
     }
     return parsedMib
   })
+  const [diskDraftError, setDiskDraftError] = useState<string | undefined>()
   const [portMode, setPortMode] = useState<'auto' | 'manual'>(
-    saved?.targetPort === 'auto' || (!service && initialPreset?.port === undefined) ? 'auto' : 'manual',
+    matchingSaved?.targetPort === 'auto' || (!service && initialPreset?.port === undefined) ? 'auto' : 'manual',
   )
   const [manualPort, setManualPort] = useState<{ source: string; value: string }>()
   const [ref, setRef] = useState(pick.kind === 'github' ? pick.branch : 'main')
   const [pinCommit, setPinCommit] = useState(false)
-  const [directory, setDirectory] = useState(saved?.directory ?? '')
-  const [builder, setBuilder] = useState<'auto' | 'dockerfile' | 'railpack'>(saved?.builder ?? 'auto')
-  const [dockerfile, setDockerfile] = useState(saved?.dockerfile ?? '')
-  const [startCommand, setStartCommand] = useState(() => formatStartCommand(saved?.command ?? undefined))
+  const [directory, setDirectory] = useState(matchingSaved?.directory ?? '')
+  const [builder, setBuilder] = useState<'auto' | 'dockerfile' | 'railpack'>(matchingSaved?.builder ?? 'auto')
+  const [dockerfile, setDockerfile] = useState(matchingSaved?.dockerfile ?? '')
+  const [startCommand, setStartCommand] = useState(() => formatStartCommand(matchingSaved?.command ?? undefined))
   const [installCommand, setInstallCommand] = useState('')
   const [buildCommand, setBuildCommand] = useState('')
-  const [readiness, setReadiness] = useState(saved?.readinessPath ?? initialPreset?.readinessPath ?? '/')
-  const [autoDeploy, setAutoDeploy] = useState(saved?.autoDeploy ?? true)
-  const [prPreviews, setPrPreviews] = useState(saved?.prPreviews ?? initialPreset?.prPreviews ?? false)
+  const [readiness, setReadiness] = useState(matchingSaved?.readinessPath ?? initialPreset?.readinessPath ?? '/')
+  const [autoDeploy, setAutoDeploy] = useState(matchingSaved?.autoDeploy ?? true)
+  const [prPreviews, setPrPreviews] = useState(matchingSaved?.prPreviews ?? initialPreset?.prPreviews ?? false)
   const [envDrafts, setEnvDrafts] = useState<EnvDraft[]>([])
   const [registryUser, setRegistryUser] = useState(() =>
     pick.kind === 'image' ? pick.registryCredentials?.username ?? '' : '',
@@ -592,8 +597,9 @@ function ConfigureDeployment({
   const detection = suggestion?.detection
   const suggestedPort = HostedAppPortSchema.safeParse(suggestion?.port).data
   const effectiveBuilder = builder === 'auto' ? detection?.builder ?? 'railpack' : builder
-  const portSource = githubSource ? JSON.stringify(githubSource) : kind
-  const savedPort = typeof saved?.targetPort === 'number' ? saved.targetPort : service?.port
+  const portSource = pick.kind === 'github' ? `github:${pick.repository.toLowerCase()}` : kind
+  const savedPort = typeof matchingSaved?.targetPort === 'number' ? matchingSaved.targetPort : service?.port
+  const portLocked = Boolean(service) && !canAutoPort
   const port =
     manualPort?.source === portSource
       ? manualPort.value
@@ -614,7 +620,7 @@ function ConfigureDeployment({
       environment: { op: 'set'; name: string; kind: 'variable' | 'secret'; value: string }[]
       credentials?: { registry: string; username: string; password: string }
     }) => {
-      const target = created.current ?? (await createHostedService(app!))
+      const target = created.current ?? (await createHostedService(app!, true))
       created.current = target
       markCurrentUserGraduated()
       if (environment.length > 0 && !envSaved.current) {
@@ -664,19 +670,35 @@ function ConfigureDeployment({
     return [...byName.values()]
   }, [environmentAvailable, service, envDrafts, kind, effectiveBuilder, installCommand, buildCommand])
 
+  const portValid =
+    mode === 'worker' ||
+    autoPort ||
+    portLocked ||
+    (port.trim() !== '' && HostedAppPortSchema.safeParse(Number(port.trim())).success)
+
   const issues = [
     !service && !name.trim() ? 'name' : null,
+    diskDraftError ? 'root disk' : null,
     !parsedCommand.ok ? 'start command' : null,
     kind === 'template' && !argv ? 'start command' : null,
     envProblems > 0 ? 'environment' : null,
-    mode !== 'worker' && !autoPort && !HostedAppPortSchema.safeParse(Number(port)).success ? 'port' : null,
+    !portValid ? 'port' : null,
     kind === 'github' && !ref.trim() ? 'branch' : null,
   ].filter((item, index, list): item is string => item !== null && list.indexOf(item) === index)
 
   function handleSubmit() {
     if (busy) return
+    if (diskDraftError) {
+      setError(diskDraftError)
+      return
+    }
     if (!parsedCommand.ok) {
       setError(parsedCommand.error)
+      setAdvancedOpen(true)
+      return
+    }
+    if (!portValid) {
+      setError('Enter a valid port between 1 and 65535.')
       setAdvancedOpen(true)
       return
     }
@@ -690,13 +712,15 @@ function ConfigureDeployment({
           projectId,
           name: name.trim(),
           mode,
-          ...(mode === 'worker' ? {} : { port: autoPort ? suggestedPort ?? 3000 : Number(port) }),
+          ...(mode === 'worker' ? {} : { port: autoPort ? suggestedPort ?? 3000 : Number(port.trim()) }),
           ...(selectedSize ? { cpu: selectedSize.cpuMilli, memory: selectedSize.memoryMib } : {}),
           ...(resolvedRootfsSize ? { rootfsSize: resolvedRootfsSize } : {}),
         })
     if (app && !app.success) {
-      setError(app.error.issues[0]?.message ?? 'Check the application settings.')
-      requestAnimationFrame(() => document.getElementById(ids.name)?.focus())
+      const issue = app.error.issues[0]
+      setError(issue?.message ?? 'Check the application settings.')
+      if (issue?.path.includes('port')) setAdvancedOpen(true)
+      else requestAnimationFrame(() => document.getElementById(ids.name)?.focus())
       return
     }
     const spec = {
@@ -706,7 +730,7 @@ function ConfigureDeployment({
       ...(selectedSize ? { cpu: selectedSize.cpuMilli, memory: selectedSize.memoryMib } : {}),
       ...(resolvedRootfsSize ? { rootfsSize: resolvedRootfsSize } : {}),
       ...(mode === 'https' ? { readinessPath: readiness.trim() || '/' } : {}),
-      ...(canAutoPort ? { targetPort: autoPort ? 'auto' : Number(port) } : {}),
+      ...(canAutoPort ? { targetPort: autoPort ? 'auto' : Number(port.trim()) } : {}),
     }
     const automation = connected && !pinCommit && /^[a-f0-9]{40}$/.test(ref.trim()) === false
     const fingerprint = JSON.stringify({ spec, autoDeploy: automation ? autoDeploy : undefined, prPreviews: automation ? prPreviews : undefined })
@@ -715,7 +739,15 @@ function ConfigureDeployment({
     if (!parsed.success) {
       const issue = parsed.error.issues[0]
       setError(issue?.message ?? 'Check the deployment settings.')
-      if (issue?.path.includes('readinessPath') || issue?.path.includes('directory') || issue?.path.includes('dockerfile')) setAdvancedOpen(true)
+      if (
+        issue?.path.includes('readinessPath') ||
+        issue?.path.includes('directory') ||
+        issue?.path.includes('dockerfile') ||
+        issue?.path.includes('targetPort') ||
+        issue?.path.includes('command')
+      ) {
+        setAdvancedOpen(true)
+      }
       return
     }
     if (registry && Boolean(registryUser.trim()) !== Boolean(registryPassword)) {
@@ -1049,6 +1081,7 @@ function ConfigureDeployment({
                       : 'Thin-provisioned root disk. Ephemeral across redeploys; use a database or external store for durable app state.'
                   }
                   onChange={setCustomDiskMib}
+                  onDraftErrorChange={setDiskDraftError}
                 />
                 <p className="mt-3 text-xs leading-relaxed text-text-muted">
                   {selectedSize ? (
@@ -1198,7 +1231,7 @@ function ConfigureDeployment({
                                   value={installCommand}
                                   onChange={(event) => setInstallCommand(event.target.value)}
                                   placeholder={detection?.packageManager ? `${detection.packageManager} install` : 'Detected automatically'}
-                                  disabled={Boolean(service)}
+                                  disabled={Boolean(service) || envSaved.current}
                                   spellCheck={false}
                                   autoComplete="off"
                                   className="h-9 font-mono text-xs"
@@ -1212,7 +1245,7 @@ function ConfigureDeployment({
                                   value={buildCommand}
                                   onChange={(event) => setBuildCommand(event.target.value)}
                                   placeholder={detection?.buildCommand ?? 'Detected automatically'}
-                                  disabled={Boolean(service)}
+                                  disabled={Boolean(service) || envSaved.current}
                                   spellCheck={false}
                                   autoComplete="off"
                                   className="h-9 font-mono text-xs"
@@ -1279,6 +1312,7 @@ function ConfigureDeployment({
                             type="number"
                             min={1}
                             max={65535}
+                            disabled={portLocked}
                             value={port}
                             onChange={(event) => setManualPort({ source: portSource, value: event.target.value })}
                             className="h-9 font-mono text-xs"
@@ -1286,19 +1320,21 @@ function ConfigureDeployment({
                         </div>
                       ) : null}
                       <p className="mt-2 text-xs text-text-muted" aria-live="polite">
-                        {autoPort
-                          ? suggestedPort
-                            ? `Expected ${suggestedPort}; confirmed after the app starts.`
-                            : kind === 'image'
-                              ? 'Detected automatically after the container starts.'
-                              : 'Detected after the app starts.'
-                          : kind !== 'github'
-                            ? 'Enter the port your app binds to.'
-                            : checking
-                              ? 'Inspecting the repository…'
-                              : suggestedPort != null
-                                ? `Suggested ${suggestedPort} from ${suggestion?.kind === 'expose' ? 'Dockerfile EXPOSE' : suggestion?.kind === 'environment' ? 'the runtime default' : 'the start command'}.`
-                                : 'Enter the port your app listens on.'}
+                        {portLocked
+                          ? 'Port is fixed for this existing service.'
+                          : autoPort
+                            ? suggestedPort
+                              ? `Expected ${suggestedPort}; confirmed after the app starts.`
+                              : kind === 'image'
+                                ? 'Detected automatically after the container starts.'
+                                : 'Detected after the app starts.'
+                            : kind !== 'github'
+                              ? 'Enter the port your app binds to.'
+                              : checking
+                                ? 'Inspecting the repository…'
+                                : suggestedPort != null
+                                  ? `Suggested ${suggestedPort} from ${suggestion?.kind === 'expose' ? 'Dockerfile EXPOSE' : suggestion?.kind === 'environment' ? 'the runtime default' : 'the start command'}.`
+                                  : 'Enter the port your app listens on.'}
                       </p>
                     </SettingRow>
                   ) : null}

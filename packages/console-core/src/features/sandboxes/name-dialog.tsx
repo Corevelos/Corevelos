@@ -97,7 +97,7 @@ export function NameDialog({
   }
 
   return (
-    <Dialog open={request !== null} onOpenChange={onOpenChange}>
+    <Dialog open={request !== null} onOpenChange={busy ? undefined : onOpenChange}>
       <DialogContent className="sm:max-w-md">
         <form onSubmit={submit}>
           <DialogHeader>
