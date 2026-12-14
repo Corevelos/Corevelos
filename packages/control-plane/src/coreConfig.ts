@@ -153,6 +153,8 @@ export const CoreEnvSchema = z.object({
   /** Max projected disk-used ratio (0.5..0.95) before deferring free starts. */
   SANDBOX_START_FREE_DISK_MAX_USED: z.coerce.number().min(0.5).max(0.95).default(0.9),
   SANDBOX_MINING_POOL_BLOCK_ENABLED: booleanish(false),
+  /** Number of virgin pre-warmed MicroVMs to keep ready for the default template (0 disables). */
+  SANDBOX_WARM_POOL_SIZE: z.coerce.number().int().min(0).max(64).default(0),
   GUEST_BUFFER_BUDGET_MIB: z.coerce.number().int().min(128).max(8_192).default(1_024),
   GUEST_RESPONSE_BUDGET_MIB: z.coerce.number().int().min(128).max(8_192).default(512),
   MAX_SANDBOXES_PER_USER: z.coerce.number().int().positive().default(10_000),

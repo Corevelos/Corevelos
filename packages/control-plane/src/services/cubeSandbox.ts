@@ -176,6 +176,11 @@ import {
   toPolicyView,
   toUpstreamNetworkRequest,
 } from './networkPolicy.js'
+import {
+  SandboxWarmPool,
+  WARM_POOL_EPOCH_METADATA_KEY,
+  WARM_POOL_METADATA_KEY,
+} from './sandboxWarmPool.js'
 
 /**
  * Every requested pair must be present and equal. An absent filter matches all.
@@ -361,6 +366,8 @@ interface SandboxRecord {
   isVelos?: boolean
   /** Internal Managed PostgreSQL runtime VM — governed by DatabasePolicy rather than sandbox hard TTL. */
   isManagedDatabase?: boolean
+  /** True when this sandbox was claimed from the virgin pre-warmed pool (attribution is durable in `sandbox_exposure`). */
+  claimedFromWarmPool?: boolean
   /** Policy-enforced hard wall-clock lifetime (seconds) from creation, when bounded. */
   hardMaxLifetimeSeconds?: number
   /** Absent until a policy is applied through this process. See `getNetwork`. */
@@ -546,6 +553,7 @@ export interface CubeSandboxServiceOptions {
   templateStore?: TemplateStore
   templateReadiness?: (detail: CubeTemplateDetail) => Promise<boolean>
   startAdmission?: SandboxStartAdmission
+  warmPool?: SandboxWarmPool
   miningPoolBlockEnabled?: boolean
   internalTemplate?: string
   defaultSandboxTimeoutSeconds?: number
@@ -694,6 +702,7 @@ export class CubeSandboxService {
    * Persisting this map is the documented next step for a clustered deployment.
    */
   private readonly rawDriver: SandboxDriver
+  private readonly warmPool?: SandboxWarmPool
   private readonly sandboxes = new Map<string, SandboxRecord>()
   private readonly activeCode = new Set<string>()
   private readonly storageStore: StorageResourceStore
@@ -776,6 +785,7 @@ export class CubeSandboxService {
 
   constructor(options: CubeSandboxServiceOptions) {
     this.startAdmission = options.startAdmission
+    if (options.warmPool !== undefined) this.warmPool = options.warmPool
     this.miningPoolBlockEnabled = options.miningPoolBlockEnabled ?? false
     this.rawDriver = options.driver
     // Wrapped once, here, so no guest method has to remember to report itself. The
@@ -1044,14 +1054,25 @@ export class CubeSandboxService {
     else this.subjectVelosPending.delete(subject)
   }
 
-  /** Cached template detail lookup (30s TTL) to eliminate N redundant GETs during parallel bursts. */
+  /** Cached template detail lookup (30s fresh, 5m stale-while-revalidate) to eliminate redundant blocking GETs. */
   private async getCachedTemplateDetail(templateId: string): Promise<CubeTemplateDetail | undefined> {
     const now = Date.now()
     const cached = this.templateSpecCache.get(templateId)
-    if (cached && cached.expiresAt > now) return cached.detail
+    if (cached) {
+      if (cached.expiresAt > now) return cached.detail
+      if (now - cached.expiresAt < 5 * 60_000) {
+        // Refresh asynchronously in the background so hot creates never stall on GET /templates/:id.
+        void this.refreshTemplateSpec(templateId)
+        return cached.detail
+      }
+    }
+    return this.refreshTemplateSpec(templateId)
+  }
+
+  private async refreshTemplateSpec(templateId: string): Promise<CubeTemplateDetail | undefined> {
     const detail = await this.cubeApi.getTemplate(templateId, 1_000).catch(() => undefined)
     if (detail) {
-      this.templateSpecCache.set(templateId, { detail, expiresAt: now + TEMPLATE_SPEC_CACHE_TTL_MS })
+      this.templateSpecCache.set(templateId, { detail, expiresAt: Date.now() + TEMPLATE_SPEC_CACHE_TTL_MS })
       if (this.templateSpecCache.size > 256) {
         const oldest = this.templateSpecCache.keys().next().value
         if (oldest !== undefined) this.templateSpecCache.delete(oldest)
@@ -1467,6 +1488,7 @@ export class CubeSandboxService {
       ...(isTemplateBuilder === true ? { isTemplateBuilder: true } : {}),
       ...(isVelos === true ? { isVelos: true } : {}),
       ...(isManagedDatabase === true ? { isManagedDatabase: true } : {}),
+      ...(record.claimedFromWarmPool === true ? { claimedFromWarmPool: true } : {}),
       ...(metadata === undefined ? {} : { metadata }),
     }
   }
@@ -1475,7 +1497,13 @@ export class CubeSandboxService {
    * No foreign native guest becomes customer-owned merely by naming its ID.
    */
   private recoverRecord(info: DriverSandboxInfo, stored: SandboxExposureRecord): SandboxRecord | undefined {
-    const owner = info.metadata[OWNER_METADATA_KEY], subject = info.metadata[SUBJECT_METADATA_KEY]
+    const isClaimedWarmPool =
+      info.metadata[WARM_POOL_METADATA_KEY] === 'true' &&
+      stored.configuration?.claimedFromWarmPool === true
+    const owner = isClaimedWarmPool ? stored.configuration!.ownerSub : info.metadata[OWNER_METADATA_KEY]
+    const subject = isClaimedWarmPool
+      ? (stored.configuration!.organizationId ?? stored.configuration!.ownerSub)
+      : info.metadata[SUBJECT_METADATA_KEY]
     if (!owner || !subject) return undefined
     const configuration = stored.configuration ?? {
       ownerSub: owner, organizationId: subject === owner ? null : subject,
@@ -1486,8 +1514,11 @@ export class CubeSandboxService {
       ...(info.metadata[BUILDER_METADATA_KEY] === 'true' ? { isBuilder: true } : {}),
       ...(typeof info.metadata['velos.conversation'] === 'string' && info.metadata['velos.conversation'].length > 0 ? { isVelos: true } : {}),
     }
-    if (configuration.ownerSub !== owner || (configuration.organizationId ?? owner) !== subject ||
-      (configuration.projectId ?? undefined) !== info.metadata[PROJECT_METADATA_KEY]) return undefined
+    if (
+      !isClaimedWarmPool &&
+      (configuration.ownerSub !== owner || (configuration.organizationId ?? owner) !== subject ||
+        (configuration.projectId ?? undefined) !== info.metadata[PROJECT_METADATA_KEY])
+    ) return undefined
     const recoveredMeta = configuration.metadata ?? extractUserMetadata(info.metadata)
     const recoveredBuilder = configuration.isBuilder === true || info.metadata[BUILDER_METADATA_KEY] === 'true'
     const recoveredTemplateBuilder =
@@ -1697,12 +1728,21 @@ export class CubeSandboxService {
    * report an unknown disposition even the one this process just set.
    */
   private toDto(info: DriverSandboxInfo, record?: SandboxRecord): SandboxDto {
+    let effectiveMeta = info.metadata
+    if (record?.claimedFromWarmPool === true) {
+      effectiveMeta = {}
+      for (const [k, v] of Object.entries(info.metadata)) {
+        if (k === WARM_POOL_METADATA_KEY || k === WARM_POOL_EPOCH_METADATA_KEY) continue
+        effectiveMeta[k] = v
+      }
+      if (record.metadata) Object.assign(effectiveMeta, record.metadata)
+    }
     const dto: SandboxDto = {
       sandboxId: info.sandboxId,
       template: info.templateId,
       state: info.state,
-      metadata: info.metadata,
-      startedAt: info.startedAt,
+      metadata: effectiveMeta,
+      startedAt: record?.claimedFromWarmPool === true ? record.createdAt : info.startedAt,
     }
     if (info.endAt) dto.endAt = info.endAt
     if (record?.timeoutSeconds !== undefined) dto.timeoutSeconds = record.timeoutSeconds
@@ -1969,6 +2009,10 @@ export class CubeSandboxService {
     // Before anything else, and before the quota slot below: a template belonging
     // to another tenant — or a snapshot of their disk — is reported absent rather
     // than booted. See `assertBootableTemplate`.
+    // Resolve template access and start-class policy concurrently to avoid serial DB RTTs.
+    const startClassPromise: Promise<SandboxStartClass> = startClass === 'paid'
+      ? Promise.resolve('paid')
+      : Promise.resolve(this.billing.startClassFor?.(subject)).then((c) => c ?? 'free')
     let piAgentTemplate = false
     let template: string
     if (internal && reference === this.internalTemplate) {
@@ -2076,14 +2120,10 @@ export class CubeSandboxService {
 
     // Mounts are resolved before claiming a quota slot so a mistyped volume name
     // fails fast without touching slot counters.
-    const mounts = await this.resolveVolumeMounts(user, body.volumeMounts)
-
-    // For bounded disposable template-build VMs, fail fast on funding/sizing/attempt
-    // entitlements BEFORE entering the concurrency queue, then acquire a slot in
-    // `TemplateBuildQueue` (matching hosted source builds' serialized build queue).
-    const effectiveStartClass: SandboxStartClass = startClass === 'paid'
-      ? 'paid'
-      : (await this.billing.startClassFor?.(subject)) ?? 'free'
+    const [mounts, effectiveStartClass] = await Promise.all([
+      this.resolveVolumeMounts(user, body.volumeMounts),
+      startClassPromise,
+    ])
     let releaseTemplateBuildSlot: (() => void) | undefined
     if (isTemplateBuilder) {
       await this.assertCreateEntitlements(subject, user, {
@@ -2195,37 +2235,82 @@ export class CubeSandboxService {
               ? effectiveHardMaxLifetime
               : Math.min(timeoutSeconds, effectiveHardMaxLifetime)
         }
-        info = await this.bootSandbox(effectiveStartClass, {
-          template,
-          ...(body.cpu === undefined ? {} : { cpu: body.cpu }),
-          ...(body.memory === undefined ? {} : { memory: body.memory }),
-          ...(upstreamRootfsSize === undefined ? {} : { rootfsSize: upstreamRootfsSize }),
-          timeoutMs: effectiveTimeoutSeconds * 1000,
-          // Stamp the owner and the billed subject upstream too, so an operator
-          // reading CubeAPI directly can attribute a MicroVM without this process's
-          // registry - and so a reconciler sweep after a restart can bill it. The
-          // project stamp is what lets that sweep re-attribute to the right project.
-          metadata: {
-            ...(body.metadata ?? {}),
-            ...this.billing.attributionMetadata(user, projectId ?? undefined),
-            ...(isBuilder ? { [BUILDER_METADATA_KEY]: 'true' } : {}),
-            ...(effectiveHardMaxLifetime !== null && effectiveHardMaxLifetime !== undefined
-              ? { [HARD_MAX_LIFETIME_METADATA_KEY]: String(effectiveHardMaxLifetime) }
-              : {}),
-          },
-          ...(body.envs === undefined ? {} : { envs: body.envs }),
-          ...(mounts.length === 0 ? {} : { volumeMounts: mounts }),
-          autoPause,
-          ...(body.backend === undefined ? {} : { backend: body.backend }),
-          ...(body.restartPolicy === undefined ? {} : { restartPolicy: body.restartPolicy }),
-          ...(body.restartBackoff === undefined ? {} : { restartBackoff: body.restartBackoff }),
-          ...(body.livenessProbe === undefined ? {} : { livenessProbe: body.livenessProbe }),
-          ...(body.autoPauseMemory === undefined ? {} : { autoPauseMemory: body.autoPauseMemory }),
-          ...(body.autoResume === undefined ? {} : { autoResume: body.autoResume }),
-          exposure,
-          ...(body.network === undefined || isEmptyPolicy(body.network) ? {} : { network: body.network }),
-          ...(cachedTemplateDetail === undefined ? {} : { cachedTemplateDetail }),
-        }, requestedMemoryMib, hosted, isTemplateBuilder ? TEMPLATE_BUILD_STORAGE_MIB : undefined)
+        const canUseWarmPool =
+          this.warmPool !== undefined &&
+          !internal &&
+          !isBuilder &&
+          !isTemplateBuilder &&
+          !isVelos &&
+          !isManagedDatabase &&
+          !isHostedRuntime &&
+          !piAgentTemplate &&
+          exposure === 'restricted' &&
+          effectiveTimeoutSeconds > 0 &&
+          body.cpu === undefined &&
+          body.memory === undefined &&
+          body.rootfsSize === undefined &&
+          body.backend === undefined &&
+          body.envs === undefined &&
+          mounts.length === 0 &&
+          (body.network === undefined || isEmptyPolicy(body.network)) &&
+          body.restartPolicy === undefined &&
+          body.restartBackoff === undefined &&
+          body.livenessProbe === undefined &&
+          body.autoPauseMemory === undefined &&
+          body.autoResume !== true
+
+        const claimedWarm = canUseWarmPool ? this.warmPool!.claim(template, autoPause) : undefined
+        const claimedFromWarmPool = claimedWarm !== undefined
+        if (claimedWarm !== undefined) {
+          const claimedIso = new Date().toISOString()
+          const claimedEndIso = new Date(Date.now() + effectiveTimeoutSeconds * 1000).toISOString()
+          info = {
+            ...claimedWarm,
+            startedAt: claimedIso,
+            endAt: claimedEndIso,
+          }
+          // Apply the caller's exact deadline upstream without blocking the 201 hot path.
+          void this.driver
+            .setTimeout(info.sandboxId, effectiveTimeoutSeconds * 1000)
+            .catch((err) =>
+              this.log.warn(
+                { sandboxId: info.sandboxId, timeoutSeconds: effectiveTimeoutSeconds, err },
+                'failed to sync upstream timeout on claimed warm-pool sandbox',
+              ),
+            )
+        } else {
+          info = await this.bootSandbox(effectiveStartClass, {
+            template,
+            ...(body.cpu === undefined ? {} : { cpu: body.cpu }),
+            ...(body.memory === undefined ? {} : { memory: body.memory }),
+            ...(upstreamRootfsSize === undefined ? {} : { rootfsSize: upstreamRootfsSize }),
+            timeoutMs: effectiveTimeoutSeconds * 1000,
+            // Stamp the owner and the billed subject upstream too, so an operator
+            // reading CubeAPI directly can attribute a MicroVM without this process's
+            // registry - and so a reconciler sweep after a restart can bill it. The
+            // project stamp is what lets that sweep re-attribute to the right project.
+            metadata: {
+              ...(body.metadata ?? {}),
+              ...this.billing.attributionMetadata(user, projectId ?? undefined),
+              ...(isBuilder ? { [BUILDER_METADATA_KEY]: 'true' } : {}),
+              ...(effectiveHardMaxLifetime !== null && effectiveHardMaxLifetime !== undefined
+                ? { [HARD_MAX_LIFETIME_METADATA_KEY]: String(effectiveHardMaxLifetime) }
+                : {}),
+            },
+            ...(body.envs === undefined ? {} : { envs: body.envs }),
+            ...(mounts.length === 0 ? {} : { volumeMounts: mounts }),
+            autoPause,
+            ...(body.backend === undefined ? {} : { backend: body.backend }),
+            ...(body.restartPolicy === undefined ? {} : { restartPolicy: body.restartPolicy }),
+            ...(body.restartBackoff === undefined ? {} : { restartBackoff: body.restartBackoff }),
+            ...(body.livenessProbe === undefined ? {} : { livenessProbe: body.livenessProbe }),
+            ...(body.autoPauseMemory === undefined ? {} : { autoPauseMemory: body.autoPauseMemory }),
+            ...(body.autoResume === undefined ? {} : { autoResume: body.autoResume }),
+            exposure,
+            ...(body.network === undefined || isEmptyPolicy(body.network) ? {} : { network: body.network }),
+            ...(cachedTemplateDetail === undefined ? {} : { cachedTemplateDetail }),
+          }, requestedMemoryMib, hosted, isTemplateBuilder ? TEMPLATE_BUILD_STORAGE_MIB : undefined)
+        }
         createdSandboxId = info.sandboxId
         if (piAgentTemplate) await this.ensurePiAgentTerminalReady(info.sandboxId)
         userMetadata = extractUserMetadata(body.metadata)
@@ -2263,22 +2348,49 @@ export class CubeSandboxService {
           ...(isTemplateBuilder ? { isTemplateBuilder: true } : {}),
           ...(isVelos ? { isVelos: true } : {}),
           ...(isManagedDatabase ? { isManagedDatabase: true } : {}),
+          ...(claimedFromWarmPool ? { claimedFromWarmPool: true } : {}),
           ...(body.network === undefined || isEmptyPolicy(body.network) ? {} : { network: { policy: toPolicyView(body.network), appliedAt: new Date().toISOString() } }),
           ...(body.autoResume === undefined ? {} : { autoResume: body.autoResume }),
         }
-        await this.tokenStore.upsert({
+        const usage = {
+          subjectId: subject,
           sandboxId: info.sandboxId,
-          exposure,
-          trafficToken: info.trafficAccessToken ?? null,
-          createdAt: Date.now(),
-          configuration: this.durableConfiguration(record),
-        })
+          allocation: this.billing.allocationOf(info),
+          attributes: {
+            template: record.template,
+            source: claimedFromWarmPool ? 'warm_pool' : 'create',
+            ...(isVelos ? { velos: 'true' } : {}),
+            ...(isManagedDatabase ? { managedDatabase: 'true' } : {}),
+            ...(isTemplateBuilder ? { templateBuild: 'true' } : {}),
+            ...(userMetadata === undefined ? {} : { metadata: JSON.stringify(userMetadata) }),
+            ...(userMetadata?.run_id ? { run_id: userMetadata.run_id } : {}),
+            ...(userMetadata?.tenant_id ? { tenant_id: userMetadata.tenant_id } : {}),
+          },
+          openedByKeyId: this.billing.credentialKeyOf(user),
+          projectId: projectId ?? undefined,
+        }
+        await Promise.all([
+          this.tokenStore.upsert({
+            sandboxId: info.sandboxId,
+            exposure,
+            trafficToken: info.trafficAccessToken ?? null,
+            createdAt: Date.now(),
+            configuration: this.durableConfiguration(record),
+          }),
+          this.billing.recorder.sandboxStarted(usage),
+          this.events.publish({
+            type: 'sandbox.created', subjectId: subject,
+            ...(projectId == null ? {} : { projectId }),
+            sandboxId: info.sandboxId, extra: { template: record.template },
+          }),
+        ])
         this.sandboxes.set(info.sandboxId, record)
       } catch (error) {
         if (createdSandboxId) {
           this.sandboxes.delete(createdSandboxId)
           try {
             await this.driver.kill(createdSandboxId)
+            await this.tokenStore.delete(createdSandboxId).catch(() => undefined)
             await this.billing.recorder.sandboxVoided({ sandboxId: createdSandboxId }).catch(() => undefined)
             await hosted?.discarded?.(createdSandboxId)
           } catch (cleanupError) {
@@ -2303,31 +2415,6 @@ export class CubeSandboxService {
     if (record.idleTimeoutSeconds !== undefined) {
       this.lastUpstreamIdleRefreshAt.set(info.sandboxId, Date.now())
     }
-    const usage = {
-      subjectId: subject,
-      sandboxId: info.sandboxId,
-      allocation: this.billing.allocationOf(info),
-      attributes: {
-        template: record.template,
-        source: 'create',
-        ...(isVelos ? { velos: 'true' } : {}),
-        ...(isManagedDatabase ? { managedDatabase: 'true' } : {}),
-        ...(isTemplateBuilder ? { templateBuild: 'true' } : {}),
-        ...(userMetadata === undefined ? {} : { metadata: JSON.stringify(userMetadata) }),
-        ...(userMetadata?.run_id ? { run_id: userMetadata.run_id } : {}),
-        ...(userMetadata?.tenant_id ? { tenant_id: userMetadata.tenant_id } : {}),
-      },
-      openedByKeyId: this.billing.credentialKeyOf(user),
-      projectId: projectId ?? undefined,
-    }
-    await Promise.all([
-      this.billing.recorder.sandboxStarted(usage),
-      this.events.publish({
-        type: 'sandbox.created', subjectId: subject,
-        ...(projectId == null ? {} : { projectId }),
-        sandboxId: info.sandboxId, extra: { template: record.template },
-      }),
-    ])
     this.audit.record(user, {
       action: 'sandbox.create', resourceType: 'sandbox', resourceId: info.sandboxId,
       details: { template: record.template, exposure },
@@ -6227,6 +6314,7 @@ export class CubeSandboxService {
    */
   async shutdown(): Promise<void> {
     this.templateBuildQueue.close()
+    await this.warmPool?.stop()
     const tracked = this.trackedSandboxIds()
     if (!this.killOnShutdown) {
       if (tracked.length > 0) {

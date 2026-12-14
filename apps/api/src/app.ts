@@ -67,6 +67,7 @@ import {
   RedisRateLimits,
   SERVICE_NAME,
   SandboxStartAdmission,
+  SandboxWarmPool,
   SchedulesService,
   VelosCipher,
   VelosIdleReaper,
@@ -513,11 +514,23 @@ export async function createOssApp(opts: CreateOssAppOptions = {}) {
     cliPath: config.CUBE_TEMPLATE_COMMIT_CLI,
     timeoutMs: config.CUBE_REQUEST_TIMEOUT_MS,
   })
+  const warmPool = config.SANDBOX_WARM_POOL_SIZE > 0
+    ? new SandboxWarmPool({
+        driver,
+        templateId: effectiveDefaultTemplate,
+        size: config.SANDBOX_WARM_POOL_SIZE,
+        defaultAutoPause: config.SANDBOX_AUTOPAUSE_DEFAULT,
+        getClaimedSandboxIds: async () => new Set((await tokenStore.all()).map((row) => row.sandboxId)),
+        logger: app.log,
+      })
+    : undefined
+  warmPool?.start()
   const sandboxes = instrumentSandboxService(
     new CubeSandboxService({
       driver,
       cubeApi,
       logger: app.log,
+      ...(warmPool === undefined ? {} : { warmPool }),
       miningPoolBlockEnabled: config.SANDBOX_MINING_POOL_BLOCK_ENABLED,
       cubeletMetricsPort: config.CUBELET_METRICS_PORT,
       cubeletMetricsTimeoutMs: config.CUBELET_METRICS_TIMEOUT_MS,

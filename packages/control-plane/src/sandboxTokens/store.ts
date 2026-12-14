@@ -46,6 +46,7 @@ const SandboxConfigurationSchema = z.object({
   isTemplateBuilder: z.boolean().optional(),
   isVelos: z.boolean().optional(),
   isManagedDatabase: z.boolean().optional(),
+  claimedFromWarmPool: z.boolean().optional(),
   metadata: z.record(z.string(), z.string()).optional(),
   network: z.object({ policy: SandboxNetworkPolicyViewSchema, appliedAt: z.string() }).optional(),
 })

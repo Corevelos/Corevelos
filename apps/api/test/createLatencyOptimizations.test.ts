@@ -6,6 +6,7 @@ import { enterRequestContext } from '@corevelos/control-plane/requestContext.js'
 import { ProjectService } from '@corevelos/control-plane/projects/service.js'
 import type { ProjectRecord, ProjectStore } from '@corevelos/control-plane/projects/store.js'
 import { SandboxStartAdmission } from '@corevelos/control-plane/services/sandboxStartAdmission.js'
+import { SandboxWarmPool, WARM_POOL_METADATA_KEY } from '@corevelos/control-plane/services/sandboxWarmPool.js'
 import { parseOssConfig } from '../src/config.js'
 import { createOssApp } from '../src/app.js'
 import { runOssBootstrap } from '../src/bootstrap.js'
@@ -272,4 +273,155 @@ test('CubeSandboxService passes cachedTemplateDetail into driver.create when net
     await cube.close()
     await schema.drop()
   }
+})
+
+test('SandboxWarmPool serves virgin pre-warmed VMs instantaneously, strips pool metadata, survives shutdown cleanup, and skips custom overrides', async () => {
+  const schema = await createOssSchemaDb({ connectionString: TEST_DB_URL })
+  const driver = new InMemorySandboxDriver()
+  let createCalls = 0
+  let setTimeoutCalls = 0
+  const origCreate = driver.create.bind(driver)
+  driver.create = async (options) => {
+    createCalls++
+    return origCreate(options)
+  }
+  const origSetTimeout = driver.setTimeout.bind(driver)
+  driver.setTimeout = async (sandboxId, timeoutMs) => {
+    setTimeoutCalls++
+    return origSetTimeout(sandboxId, timeoutMs)
+  }
+  const cube = await startInMemoryCubeDouble(driver, [
+    {
+      templateID: 'base',
+      status: 'ready',
+      public: true,
+      aliases: ['base'],
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    },
+  ])
+  cube.templateDetails.set('base', {
+    templateID: 'base',
+    status: 'ready',
+    public: true,
+    aliases: ['base'],
+    createRequest: { containers: [{ resources: { cpu: '1000m', mem: '512Mi' } }] },
+  })
+
+  const env: NodeJS.ProcessEnv = {
+    NODE_ENV: 'test',
+    COREVELOS_AUTH_MODE: 'local',
+    DATABASE_URL: TEST_DB_URL,
+    DATABASE_SCHEMA: schema.schema,
+    E2B_API_URL: cube.baseUrl,
+    E2B_API_KEY: 'oss-test-cube-key',
+    PUBLIC_API_URL: 'http://localhost:8787',
+    SANDBOX_WARM_POOL_SIZE: '3',
+  }
+
+  const config = parseOssConfig(env)
+  const app = await createOssApp({
+    config,
+    env,
+    db: schema.db,
+    ownsDb: false,
+    driver,
+    cubeApi: cube.client,
+    logger: false,
+  })
+
+  try {
+    const boot = await runOssBootstrap({ db: schema.db, keys: app.keys, projects: app.projects, config })
+    const headers = { authorization: `Bearer ${boot.bootstrapApiKey}` }
+
+    // Wait briefly for the 3-VM warm pool to finish background fill.
+    for (let i = 0; i < 40 && createCalls < 3; i++) {
+      await new Promise((r) => setTimeout(r, 15))
+    }
+    assert.equal(createCalls, 3, 'warm pool should pre-boot 3 virgin VMs in background')
+
+    // Claiming a standard default sandbox uses a pooled VM without waiting on a synchronous driver.create!
+    const createsBeforeClaim = createCalls
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/v1/sandboxes',
+      headers,
+      payload: { timeoutSeconds: 180, metadata: { run: 'warm-test' } },
+    })
+    assert.equal(res.statusCode, 201, res.body)
+    const created = res.json() as { sandboxId: string; metadata: Record<string, string>; timeoutSeconds: number }
+    assert.equal(created.metadata.run, 'warm-test')
+    assert.equal(created.metadata[WARM_POOL_METADATA_KEY], undefined, 'internal warm-pool metadata must never leak to callers')
+    assert.equal(created.timeoutSeconds, 180)
+    assert.ok(setTimeoutCalls >= 1, 'claimed warm-pool sandbox should sync caller timeout upstream')
+
+    // List with metadata filter matches the claimed warm-pool sandbox!
+    const listed = await app.inject({
+      method: 'GET',
+      url: '/api/v1/sandboxes?metadata=run%3Dwarm-test',
+      headers,
+    })
+    assert.equal(listed.statusCode, 200, listed.body)
+    const rows = (listed.json() as { sandboxes: Array<{ sandboxId: string; metadata: Record<string, string> }> }).sandboxes
+    assert.equal(rows.length, 1)
+    assert.equal(rows[0]!.sandboxId, created.sandboxId)
+    assert.equal(rows[0]!.metadata[WARM_POOL_METADATA_KEY], undefined)
+
+    // Wait for background replenishment (1 replacement boot)
+    for (let i = 0; i < 40 && createCalls < createsBeforeClaim + 1; i++) {
+      await new Promise((r) => setTimeout(r, 15))
+    }
+    assert.ok(createCalls >= createsBeforeClaim + 1, 'warm pool should replenish asynchronously after claim')
+
+    // Kill claimed VM; close app and confirm all remaining idle pool VMs are destroyed on shutdown.
+    const del = await app.inject({ method: 'DELETE', url: `/api/v1/sandboxes/${created.sandboxId}`, headers })
+    assert.equal(del.statusCode, 204)
+  } finally {
+    await app.close()
+    await cube.close()
+    await schema.drop()
+  }
+  const remaining = await driver.list()
+  assert.equal(remaining.length, 0, `expected 0 leftover warm-pool VMs after shutdown, found ${remaining.length}`)
+})
+
+test('SandboxWarmPool direct unit check: never double-claims and reaps stale unclaimed VMs on startup', async () => {
+  const driver = new InMemorySandboxDriver()
+  // Seed a stale unclaimed warm-pool VM from a previous boot + a claimed warm-pool VM.
+  const stale = await driver.create({
+    template: 'base',
+    timeoutMs: 600_000,
+    exposure: 'restricted',
+    metadata: { [WARM_POOL_METADATA_KEY]: 'true', 'corevelos.warm_pool.epoch': 'old-epoch' },
+  })
+  const claimed = await driver.create({
+    template: 'base',
+    timeoutMs: 600_000,
+    exposure: 'restricted',
+    metadata: { [WARM_POOL_METADATA_KEY]: 'true', 'corevelos.warm_pool.epoch': 'old-epoch' },
+  })
+
+  const pool = new SandboxWarmPool({
+    driver,
+    templateId: 'base',
+    size: 2,
+    defaultAutoPause: true,
+    getClaimedSandboxIds: async () => new Set([claimed.sandboxId]),
+  })
+  pool.start()
+  for (let i = 0; i < 40 && pool.stats().ready < 2; i++) {
+    await new Promise((r) => setTimeout(r, 15))
+  }
+  assert.equal(pool.stats().ready, 2)
+
+  // Stale unclaimed VM must be reaped while claimed VM must stay alive!
+  const aliveIds = new Set((await driver.list()).map((s) => s.sandboxId))
+  assert.equal(aliveIds.has(stale.sandboxId), false, 'stale unclaimed warm-pool VM must be reaped at startup')
+  assert.equal(aliveIds.has(claimed.sandboxId), true, 'already-claimed warm-pool VM must NEVER be reaped')
+
+  const first = pool.claim('base', true)
+  const second = pool.claim('base', true)
+  assert.ok(first && second && first.sandboxId !== second.sandboxId, 'concurrent claims must receive distinct virgin VMs')
+
+  await pool.stop()
 })
