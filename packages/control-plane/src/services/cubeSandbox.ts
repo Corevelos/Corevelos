@@ -1,5 +1,6 @@
 import { MemoryStorageResourceStore, type StorageResourceStore, type VolumeRecord, type SnapshotRecord } from '../storage/store.js'
 import { hostedBuildActor, hostedCatalogVolume, hostedReleaseActor, hostedSandboxStart, type HostedSandboxStart } from '../hosting/releases.js'
+import { managedDatabaseActor, velosRuntimeActor } from './internalActors.js'
 import { MemoryTemplateStore, type TemplateStore, type TemplateRecord } from '../templates/store.js'
 /**
  * Sandbox lifecycle and execution orchestration.
@@ -608,6 +609,8 @@ export interface CubeSandboxServiceOptions {
   apiKeyPepper?: string
   /** Optional public API URL base for minted preview URLs. */
   publicApiUrl?: string
+  /** Optional dedicated preview origin URL (overrides `publicApiUrl` for minted preview URLs). */
+  previewPublicUrl?: string
 }
 
 /** One decimal place; the fidelity a percentage or a MiB figure is worth here. */
@@ -652,6 +655,7 @@ export class CubeSandboxService {
   private readonly e2bDomain: string
   private readonly apiKeyPepper: string
   private readonly publicApiUrl: string
+  private readonly previewPublicUrl: string
   /**
    * Metering. Every call into it is fire-and-forget by contract: the recorder
    * never throws, so a ledger fault degrades billing accuracy and never a sandbox
@@ -830,6 +834,7 @@ export class CubeSandboxService {
     this.e2bDomain = options.e2bDomain ?? 'localhost:3000'
     this.apiKeyPepper = options.apiKeyPepper ?? 'dev-insecure-pepper-change-in-production'
     this.publicApiUrl = options.publicApiUrl ?? ''
+    this.previewPublicUrl = options.previewPublicUrl ?? ''
   }
 
   /**
@@ -1171,11 +1176,18 @@ export class CubeSandboxService {
     }
   }
 
-  /** Live active (non-paused, non-builder, non-template-builder, non-Velos) sandboxes attributed to a billing subject, in-flight included. */
+  /** Live active (non-paused, non-builder, non-template-builder, non-Velos, non-managed-DB) sandboxes attributed to a billing subject, in-flight included. */
   private subjectUsage(subject: string, _callerSub?: string): number {
     let open = 0
     for (const record of this.sandboxes.values()) {
-      if (!record.isBuilder && !record.isTemplateBuilder && !record.isVelos && record.state !== 'paused' && (record.organizationId ?? record.ownerSub) === subject) {
+      if (
+        !record.isBuilder &&
+        !record.isTemplateBuilder &&
+        !record.isVelos &&
+        !record.isManagedDatabase &&
+        record.state !== 'paused' &&
+        (record.organizationId ?? record.ownerSub) === subject
+      ) {
         open += 1
       }
     }
@@ -1548,9 +1560,32 @@ export class CubeSandboxService {
     await this.recoveryPromise
   }
 
-  private async assertOwnedSandbox(user: AuthenticatedUser, sandboxId: string): Promise<SandboxRecord> {
+  private async assertOwnedSandbox(
+    user: AuthenticatedUser,
+    sandboxId: string,
+    opts?: { allowExternalVelosRead?: boolean },
+  ): Promise<SandboxRecord> {
     const record = this.sandboxes.get(sandboxId) ?? await this.recoverOne(sandboxId)
-    if (!record || !(await this.projectResolver.canAccessResource(user, record))) {
+    if (!record) throw sandboxNotFound(sandboxId)
+    const isInternalDb = managedDatabaseActor in user
+    const isInternalVelos = velosRuntimeActor in user
+    if (record.isManagedDatabase) {
+      if (!isInternalDb) throw sandboxNotFound(sandboxId)
+      const recordSubject = record.organizationId ?? record.ownerSub
+      const actorSubject = this.billing.subjectOf(user)
+      if (recordSubject !== actorSubject) throw sandboxNotFound(sandboxId)
+      return record
+    }
+    if (record.isVelos) {
+      if (isInternalVelos) {
+        const recordSubject = record.organizationId ?? record.ownerSub
+        const actorSubject = this.billing.subjectOf(user)
+        if (recordSubject !== actorSubject) throw sandboxNotFound(sandboxId)
+        return record
+      }
+      if (!opts?.allowExternalVelosRead) throw sandboxNotFound(sandboxId)
+    }
+    if (!(await this.projectResolver.canAccessResource(user, record))) {
       throw sandboxNotFound(sandboxId)
     }
     return record
@@ -2111,7 +2146,7 @@ export class CubeSandboxService {
         }
         this.pendingCreates.set(user.sub, (this.pendingCreates.get(user.sub) ?? 0) + 1)
         if (isVelos) this.subjectVelosPending.set(subject, (this.subjectVelosPending.get(subject) ?? 0) + 1)
-        else if (!isBuilder && !isTemplateBuilder) this.subjectPending.set(subject, (this.subjectPending.get(subject) ?? 0) + 1)
+        else if (!isBuilder && !isTemplateBuilder && !isManagedDatabase) this.subjectPending.set(subject, (this.subjectPending.get(subject) ?? 0) + 1)
         if (projectId !== null) this.projectPending.set(projectId, (this.projectPending.get(projectId) ?? 0) + 1)
         if (claimedTenantKey !== null) this.tenantPending.set(claimedTenantKey, (this.tenantPending.get(claimedTenantKey) ?? 0) + 1)
       }, subject)
@@ -2250,7 +2285,7 @@ export class CubeSandboxService {
         if (pending > 0) this.pendingCreates.set(user.sub, pending)
         else this.pendingCreates.delete(user.sub)
         if (isVelos) this.releaseSubjectVelosPending(subject)
-        else if (!isBuilder && !isTemplateBuilder) this.releaseSubjectPending(subject)
+        else if (!isBuilder && !isTemplateBuilder && !isManagedDatabase) this.releaseSubjectPending(subject)
         this.releaseProjectPending(projectId)
         this.releaseTenantPending(claimedTenantKey)
       }
@@ -2267,6 +2302,8 @@ export class CubeSandboxService {
       attributes: {
         template: record.template,
         source: 'create',
+        ...(isVelos ? { velos: 'true' } : {}),
+        ...(isManagedDatabase ? { managedDatabase: 'true' } : {}),
         ...(isTemplateBuilder ? { templateBuild: 'true' } : {}),
         ...(userMetadata === undefined ? {} : { metadata: JSON.stringify(userMetadata) }),
         ...(userMetadata?.run_id ? { run_id: userMetadata.run_id } : {}),
@@ -2944,9 +2981,9 @@ export class CubeSandboxService {
     await this.recoverInventory(upstream)
     this.recoveryComplete = true
     const accessible = new Map(
-      (await this.projectResolver.filterAccessible(user, [...this.sandboxes.values()])).map(
-        (r) => [r.sandboxId, r] as const,
-      ),
+      (await this.projectResolver.filterAccessible(user, [...this.sandboxes.values()]))
+        .filter((r) => !r.isManagedDatabase && !r.isVelos)
+        .map((r) => [r.sandboxId, r] as const),
     )
     // Counts use the same live inventory as the rows, but a different scope:
     // a project member can see colleagues' rows without those becoming "mine".
@@ -2966,7 +3003,7 @@ export class CubeSandboxService {
       if (counted.has(info.sandboxId)) continue
       counted.add(info.sandboxId)
       const record = this.sandboxes.get(info.sandboxId)
-      if (record === undefined) continue
+      if (record === undefined || record.isManagedDatabase || record.isVelos) continue
       this.syncObservedState(record, info.state)
       if (user.keyProjectId !== undefined && record.projectId !== user.keyProjectId) continue
       if ((record.organizationId ?? undefined) !== user.organizationId) continue
@@ -3024,7 +3061,7 @@ export class CubeSandboxService {
       if (counted.has(info.sandboxId)) continue
       counted.add(info.sandboxId)
       const record = this.sandboxes.get(info.sandboxId)
-      if (record === undefined) continue
+      if (record === undefined || record.isManagedDatabase || record.isVelos) continue
       this.syncObservedState(record, info.state)
       if ((record.organizationId ?? record.ownerSub) !== subject) continue
       if (user.keyProjectId !== undefined && record.projectId !== user.keyProjectId) continue
@@ -3089,9 +3126,9 @@ export class CubeSandboxService {
     await this.recoverInventory(upstream)
     this.recoveryComplete = true
     const accessible = new Map(
-      (await this.projectResolver.filterAccessible(user, [...this.sandboxes.values()])).map(
-        (r) => [r.sandboxId, r] as const,
-      ),
+      (await this.projectResolver.filterAccessible(user, [...this.sandboxes.values()]))
+        .filter((r) => !r.isManagedDatabase && !r.isVelos)
+        .map((r) => [r.sandboxId, r] as const),
     )
     const subject = this.billing.subjectOf(user)
     const rates = await this.billing.getLiveQuotaAndRates?.(subject) ?? null
@@ -3214,16 +3251,16 @@ export class CubeSandboxService {
     await this.recoverInventory(upstream)
     this.recoveryComplete = true
     const accessible = new Map(
-      (await this.projectResolver.filterAccessible(user, [...this.sandboxes.values()])).map(
-        (r) => [r.sandboxId, r] as const,
-      ),
+      (await this.projectResolver.filterAccessible(user, [...this.sandboxes.values()]))
+        .filter((r) => !r.isManagedDatabase && !r.isVelos)
+        .map((r) => [r.sandboxId, r] as const),
     )
 
     const targets: SandboxRecord[] = []
     for (const info of upstream) {
       const record = accessible.get(info.sandboxId)
       if (record === undefined) continue
-      if (info.metadata.corevelosHostedRelease) continue
+      if (record.isManagedDatabase || record.isVelos || info.metadata.corevelosHostedRelease) continue
       if (body.projectId !== undefined && record.projectId !== body.projectId) continue
       if (body.state !== undefined && info.state !== body.state) continue
       const combinedMeta = { ...(record.metadata ?? {}), ...(info.metadata ?? {}) }
@@ -3294,7 +3331,7 @@ export class CubeSandboxService {
 
   /** Reuse the driver's native detail. Drivers with SDK-only info may enrich it separately. */
   async getSandbox(user: AuthenticatedUser, sandboxId: string): Promise<SandboxDetailDto> {
-    const record = await this.assertOwnedSandbox(user, sandboxId)
+    const record = await this.assertOwnedSandbox(user, sandboxId, { allowExternalVelosRead: true })
     const info = await this.driver.getInfo(sandboxId)
     this.syncObservedState(record, info.state)
     const dto: SandboxDetailDto = {
@@ -3445,6 +3482,7 @@ export class CubeSandboxService {
     const stored = await this.tokenStore.get(sandboxId)
     const record = this.sandboxes.get(sandboxId) ?? (stored ? await this.recoverOne(sandboxId) : undefined)
     if (!record && !stored) throw sandboxNotFound(sandboxId)
+    if (record?.isManagedDatabase || record?.isVelos) throw sandboxNotFound(sandboxId)
     return {
       exposure: stored?.exposure ?? record?.exposure ?? 'restricted',
       domain: this.e2bDomain,
@@ -3583,6 +3621,8 @@ export class CubeSandboxService {
             attributes: {
               template: resumedInfo?.templateId || record.template,
               source: 'auto_wake',
+              ...(record.isVelos ? { velos: 'true' } : {}),
+              ...(record.isManagedDatabase ? { managedDatabase: 'true' } : {}),
               ...(record.metadata?.run_id ? { run_id: record.metadata.run_id } : {}),
               ...(record.metadata?.tenant_id ? { tenant_id: record.metadata.tenant_id } : {}),
             },
@@ -3682,7 +3722,7 @@ export class CubeSandboxService {
       port: body.port,
       ttlSeconds: body.ttlSeconds,
     })
-    const configuredBase = this.publicApiUrl.trim()
+    const configuredBase = this.previewPublicUrl.trim() || this.publicApiUrl.trim()
     const base = (configuredBase && configuredBase.length > 0 ? configuredBase : requestOrigin).replace(/\/$/, '')
     const url = `${base}/api/v1/preview/${encodeURIComponent(sandboxId)}/${body.port}?cv_token=${encodeURIComponent(token)}`
     this.audit.record(user, {
@@ -3739,9 +3779,9 @@ export class CubeSandboxService {
     await this.recoverInventory(upstream)
     this.recoveryComplete = true
     const accessible = new Map(
-      (await this.projectResolver.filterAccessible(user, [...this.sandboxes.values()])).map(
-        (r) => [r.sandboxId, r] as const,
-      ),
+      (await this.projectResolver.filterAccessible(user, [...this.sandboxes.values()]))
+        .filter((r) => !r.isManagedDatabase && !r.isVelos)
+        .map((r) => [r.sandboxId, r] as const),
     )
     const counts = new Map<string, TenantLiveCounts>()
     for (const info of upstream) {
@@ -3872,6 +3912,7 @@ export class CubeSandboxService {
 
       // 2. Abandoned paused sandbox auto-delete/reclaim TTL
       if (
+        !record.isManagedDatabase &&
         record.state === 'paused' &&
         record.pausedTtlSeconds !== undefined &&
         record.pausedTtlSeconds > 0 &&
@@ -3946,7 +3987,7 @@ export class CubeSandboxService {
    */
   private async sweepSustainedCpuAbuse(nowMs: number, result: IdleSweepResult): Promise<void> {
     const running = [...this.sandboxes.values()].filter(
-      (record) => record.state === 'running' && !record.isBuilder,
+      (record) => record.state === 'running' && !record.isBuilder && !record.isManagedDatabase,
     )
     if (running.length === 0) return
 
@@ -4069,7 +4110,18 @@ export class CubeSandboxService {
     sandboxId: string,
   ): Promise<SandboxRecord> {
     const record = this.sandboxes.get(sandboxId) ?? await this.recoverOne(sandboxId)
-    if (record === undefined || !(await this.projectResolver.canAccessResource(user, record))) {
+    if (record === undefined) throw sandboxNotFound(sandboxId)
+    if (record.isManagedDatabase) {
+      if (!(managedDatabaseActor in user)) throw sandboxNotFound(sandboxId)
+      if ((record.organizationId ?? record.ownerSub) !== this.billing.subjectOf(user)) throw sandboxNotFound(sandboxId)
+      return record
+    }
+    if (record.isVelos) {
+      if (!(velosRuntimeActor in user)) throw sandboxNotFound(sandboxId)
+      if ((record.organizationId ?? record.ownerSub) !== this.billing.subjectOf(user)) throw sandboxNotFound(sandboxId)
+      return record
+    }
+    if (!(await this.projectResolver.canAccessResource(user, record))) {
       throw sandboxNotFound(sandboxId)
     }
     return record
@@ -4478,7 +4530,19 @@ export class CubeSandboxService {
    */
   async listProcesses(user: AuthenticatedUser, sandboxId: string): Promise<ListProcessesResponse> {
     await this.assertOwnedSandbox(user, sandboxId)
-    return { processes: await this.driver.listProcesses(sandboxId) }
+    const processes = await this.driver.listProcesses(sandboxId)
+    if (velosRuntimeActor in user || managedDatabaseActor in user) {
+      return { processes }
+    }
+    const sensitiveEnvRe = /(?:^OPENCODE_SERVER_PASSWORD$|^COREVELOS_(?:AI|MCP)_TOKEN$|SECRET|PASSWORD|TOKEN|API_KEY|PRIVATE_KEY)/i
+    return {
+      processes: processes.map((proc) => ({
+        ...proc,
+        envs: Object.fromEntries(
+          Object.entries(proc.envs).map(([k, v]) => [k, sensitiveEnvRe.test(k) ? '[REDACTED]' : v]),
+        ),
+      })),
+    }
   }
 
   /** Local process metadata only: no guest I/O or execution, so startup monitoring
@@ -4709,8 +4773,11 @@ export class CubeSandboxService {
     // selects another organization. Otherwise switching org context immediately
     // before this call moves storage spend to an unrelated account.
     const subject = sandbox.organizationId ?? sandbox.ownerSub
-    await (this.billing.assertCanCreateSnapshot ?? this.billing.assertCanAccrue).call(this.billing, subject)
-    await this.assertProjectBudget(subject, sandbox.projectId)
+    const isInternalManagedDbBranch = sandbox.isManagedDatabase === true && managedDatabaseActor in user
+    if (!isInternalManagedDbBranch) {
+      await (this.billing.assertCanCreateSnapshot ?? this.billing.assertCanAccrue).call(this.billing, subject)
+      await this.assertProjectBudget(subject, sandbox.projectId)
+    }
     const info = await this.cubeApi.createSnapshot(sandboxId, {
       ...(body.name === undefined ? {} : { name: body.name }),
       ...(body.mode === undefined ? {} : { mode: body.mode }),
@@ -4728,14 +4795,18 @@ export class CubeSandboxService {
     })
     // Snapshots are storage and upstream reports no size for them, so the size is
     // the operator's declared figure. Metered from now until it is reclaimed.
-    await this.billing.recorder.snapshotCreated({
-      subjectId: subject,
-      resourceId: info.snapshotID,
-      attributes: { sandboxId, source: 'snapshot' },
-      at: snapshotCreatedAt,
-      openedByKeyId: this.billing.credentialKeyOf(user),
-      projectId: sandbox.projectId ?? undefined,
-    })
+    // Internal short-lived Managed PostgreSQL CoW branch snapshots are excluded from
+    // customer snapshot billing to avoid double-billing hidden branch intermediates.
+    if (!isInternalManagedDbBranch) {
+      await this.billing.recorder.snapshotCreated({
+        subjectId: subject,
+        resourceId: info.snapshotID,
+        attributes: { sandboxId, source: 'snapshot' },
+        at: snapshotCreatedAt,
+        openedByKeyId: this.billing.credentialKeyOf(user),
+        projectId: sandbox.projectId ?? undefined,
+      })
+    }
     this.log.info({ sandboxId, snapshotId: info.snapshotID, ownerSub: user.sub }, 'snapshot created')
     await this.events.publish({
       type: 'snapshot.created',
@@ -5015,6 +5086,8 @@ export class CubeSandboxService {
         attributes: {
           template: info.templateId || record.template,
           source: 'resume-noop',
+          ...(record.isVelos ? { velos: 'true' } : {}),
+          ...(record.isManagedDatabase ? { managedDatabase: 'true' } : {}),
           ...(record.metadata?.run_id ? { run_id: record.metadata.run_id } : {}),
           ...(record.metadata?.tenant_id ? { tenant_id: record.metadata.tenant_id } : {}),
         },
@@ -5046,6 +5119,8 @@ export class CubeSandboxService {
       attributes: {
         template: resumed.templateID || record.template,
         source: 'resume',
+        ...(record.isVelos ? { velos: 'true' } : {}),
+        ...(record.isManagedDatabase ? { managedDatabase: 'true' } : {}),
         ...(record.metadata?.run_id ? { run_id: record.metadata.run_id } : {}),
         ...(record.metadata?.tenant_id ? { tenant_id: record.metadata.tenant_id } : {}),
       },

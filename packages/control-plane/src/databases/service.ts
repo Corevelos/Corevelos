@@ -57,6 +57,7 @@ import {
 import type { ProjectService } from '../projects/service.js'
 import type { CubeApiClient } from '../services/cubeApiClient.js'
 import type { CubeSandboxService } from '../services/cubeSandbox.js'
+import { asManagedDatabaseActor, managedDatabaseActor } from '../services/internalActors.js'
 import {
   noopLifecycleEvents,
   randomBase62,
@@ -172,12 +173,12 @@ export class ManagedDatabaseService {
   }
 
   private ownerActorFor(record: ManagedDatabaseRecord): AuthActor {
-    return {
+    return asManagedDatabaseActor({
       sub: record.ownerId,
       claims: { sub: record.ownerId },
       scopeId: record.subjectId,
       ...(record.subjectId !== record.ownerId ? { organizationId: record.subjectId } : {}),
-    }
+    })
   }
 
   private backupConfigFor(record: Pick<ManagedDatabaseRecord, 'backupS3Prefix'>): ManagedDatabaseBackupS3Config | undefined {
@@ -286,6 +287,21 @@ export class ManagedDatabaseService {
     if (!record || record.subjectId !== this.subjectOf(actor)) {
       throw notFound(`Managed database '${databaseId}' not found.`)
     }
+    if (!(managedDatabaseActor in actor)) {
+      if (actor.keyProjectId !== undefined && record.projectId !== actor.keyProjectId) {
+        throw notFound(`Managed database '${databaseId}' not found.`)
+      }
+      if (this.projects) {
+        const accessible = await this.projects.canAccessResource(actor, {
+          ownerSub: record.ownerId,
+          organizationId: record.subjectId !== record.ownerId ? record.subjectId : null,
+          projectId: record.projectId,
+        })
+        if (!accessible) {
+          throw notFound(`Managed database '${databaseId}' not found.`)
+        }
+      }
+    }
     return record
   }
 
@@ -296,7 +312,7 @@ export class ManagedDatabaseService {
     return {
       databaseId: record.id,
       sandboxId: record.sandboxId,
-      actor,
+      actor: asManagedDatabaseActor(actor),
       databaseName: record.databaseName,
       username: record.username,
       password: this.store.revealPassword(record),
@@ -417,7 +433,7 @@ export class ManagedDatabaseService {
         ? `${Math.ceil((options.storageMib + 1024) / 512) * 512}Mi`
         : undefined
     const created = await this.sandboxes.createSandbox(
-      actor,
+      asManagedDatabaseActor(actor),
       {
         template: options.templateId,
         timeoutSeconds: 86_400,
@@ -454,10 +470,37 @@ export class ManagedDatabaseService {
     filter: { projectId?: string; parentDatabaseId?: string; state?: ManagedDatabaseState } = {},
   ): Promise<ListDatabasesResponse> {
     const subjectId = this.subjectOf(actor)
-    const [records, policy] = await Promise.all([
-      this.store.list({ subjectId, ...filter }),
+    const effectiveFilter = { ...filter }
+    if (actor.keyProjectId !== undefined) {
+      if (effectiveFilter.projectId !== undefined && effectiveFilter.projectId !== actor.keyProjectId) {
+        const policy = (await this.policy.getDatabasePolicy?.(subjectId)) ?? null
+        return {
+          databases: [],
+          policy: toPolicySummary(policy),
+          backupConfigured: Boolean(this.config.backup),
+          proxyConfigured: this.config.proxyPort > 0 || Boolean(this.config.domain),
+        }
+      }
+      effectiveFilter.projectId = actor.keyProjectId
+    }
+    const [rawRecords, policy] = await Promise.all([
+      this.store.list({ subjectId, ...effectiveFilter }),
       this.policy.getDatabasePolicy?.(subjectId) ?? Promise.resolve(null),
     ])
+    const records =
+      this.projects && !(managedDatabaseActor in actor)
+        ? (
+            await this.projects.filterAccessible(
+              actor,
+              rawRecords.map((r) => ({
+                ownerSub: r.ownerId,
+                organizationId: r.subjectId !== r.ownerId ? r.subjectId : null,
+                projectId: r.projectId,
+                record: r,
+              })),
+            )
+          ).map((entry) => entry.record)
+        : rawRecords
     return {
       databases: records.map((r) => this.toSummary(r, false)),
       policy: toPolicySummary(policy),
@@ -494,7 +537,9 @@ export class ManagedDatabaseService {
       }
     }
 
-    const projectId = body.projectId ?? (await this.projects?.resolveForCreate(actor, undefined)) ?? null
+    const projectId = this.projects
+      ? await this.projects.resolveForCreate(actor, body.projectId)
+      : (body.projectId ?? null)
     const policyCheck = await this.enforcePolicyForCreate(subjectId, {
       isBranch: false,
       cpuMilli: body.cpuMilli,
@@ -547,7 +592,13 @@ export class ManagedDatabaseService {
         memoryMib: body.memoryMib,
         storageMib: body.storageMib,
       })
-      record = (await this.store.update(id, { sandboxId })) ?? record
+      const attached = await this.store.update(id, { sandboxId })
+      if (!attached) {
+        await this.sandboxes.killSandbox(asManagedDatabaseActor(actor), sandboxId).catch(() => {})
+        sandboxId = null
+        throw notFound(`Managed database '${id}' was deleted while provisioning.`)
+      }
+      record = attached
 
       const initResult = await this.executor.init(this.targetFor(actor, record), {
         databaseName: record.databaseName,
@@ -598,7 +649,7 @@ export class ManagedDatabaseService {
       })
       if (!liveRecord) {
         // Row was deleted concurrently while provisioning — kill the VM so it never leaks.
-        await this.sandboxes.killSandbox(actor, sandboxId).catch(() => {})
+        await this.sandboxes.killSandbox(asManagedDatabaseActor(actor), sandboxId).catch(() => {})
         throw notFound(`Managed database '${id}' was deleted while provisioning.`)
       }
       record = liveRecord
@@ -632,7 +683,7 @@ export class ManagedDatabaseService {
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Database provisioning failed'
       if (sandboxId) {
-        await this.sandboxes.killSandbox(actor, sandboxId).catch(() => {})
+        await this.sandboxes.killSandbox(asManagedDatabaseActor(actor), sandboxId).catch(() => {})
       }
       await this.store
         .update(id, { state: 'error', sandboxId: null, lastError: message.slice(0, 1000) })
@@ -784,7 +835,7 @@ export class ManagedDatabaseService {
         })
       }
 
-      await this.sandboxes.pause(actor, claimed.sandboxId!)
+      await this.sandboxes.pause(asManagedDatabaseActor(actor), claimed.sandboxId!)
       const paused = await this.store.update(databaseId, {
         state: 'paused',
         diskUsedMib: quiesce.diskUsedMib,
@@ -837,8 +888,12 @@ export class ManagedDatabaseService {
     if (record.state !== 'running' && record.state !== 'paused') {
       throw conflict(`Cannot archive database in state '${record.state}'.`)
     }
-    if (record.state === 'paused' && !record.lastBackupAt) {
-      throw conflict('Database must have at least one verified S3/R2 backup before cold archiving.')
+    if (
+      record.state === 'paused' &&
+      (!record.lastBackupAt ||
+        (record.pausedAt && Date.parse(record.lastBackupAt) < Date.parse(record.pausedAt)))
+    ) {
+      throw conflict('Database must have a verified S3/R2 backup taken at or after pause before cold archiving.')
     }
 
     const priorState: 'running' | 'paused' = record.state
@@ -888,7 +943,7 @@ export class ManagedDatabaseService {
       }
 
       if (claimed.sandboxId) {
-        await this.sandboxes.killSandbox(actor, claimed.sandboxId)
+        await this.sandboxes.killSandbox(asManagedDatabaseActor(actor), claimed.sandboxId)
       }
 
       const archived = await this.store.update(databaseId, {
@@ -954,6 +1009,32 @@ export class ManagedDatabaseService {
       return record
     }
 
+    // Multi-replica wake coordination: if another replica already claimed
+    // `resuming` or `restoring`, wait for it to reach `running` instead of failing 409.
+    if (record.state === 'resuming' || record.state === 'restoring') {
+      const deadline = Date.now() + this.config.wakeTimeoutMs
+      while (Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 250))
+        const current = await this.store.getById(databaseId)
+        if (!current) throw notFound(`Managed database '${databaseId}' not found.`)
+        if (current.state === 'running' && current.sandboxId) {
+          await this.store.touchActivity(databaseId)
+          return current
+        }
+        if (current.state !== 'resuming' && current.state !== 'restoring') {
+          break
+        }
+      }
+      const afterWait = await this.assertOwned(actor, databaseId)
+      if (afterWait.state === 'running' && afterWait.sandboxId) {
+        await this.store.touchActivity(databaseId)
+        return afterWait
+      }
+      if (afterWait.state === 'resuming' || afterWait.state === 'restoring') {
+        throw conflict(`Database '${afterWait.name}' is still waking on another node; retry shortly.`)
+      }
+    }
+
     const promise = this.wakeInternal(actor, record).finally(() => {
       if (this.wakeInFlight.get(databaseId) === promise) {
         this.wakeInFlight.delete(databaseId)
@@ -976,7 +1057,7 @@ export class ManagedDatabaseService {
       }
       try {
         const startClass = (await this.policy.startClassFor?.(record.subjectId)) ?? 'paid'
-        await this.sandboxes.resume(actor, record.sandboxId, { timeoutSeconds: 86_400 }, startClass)
+        await this.sandboxes.resume(asManagedDatabaseActor(actor), record.sandboxId, { timeoutSeconds: 86_400 }, startClass)
         const wakeMs = Math.max(1, Math.round(performance.now() - t0))
         const nowIso = new Date().toISOString()
         const resumed = await this.store.update(record.id, {
@@ -987,7 +1068,7 @@ export class ManagedDatabaseService {
           lastError: null,
         })
         if (!resumed) {
-          await this.sandboxes.killSandbox(actor, record.sandboxId).catch(() => {})
+          await this.sandboxes.killSandbox(asManagedDatabaseActor(actor), record.sandboxId).catch(() => {})
           throw notFound(`Managed database '${record.id}' was deleted while resuming.`)
         }
 
@@ -1036,7 +1117,13 @@ export class ManagedDatabaseService {
           memoryMib: record.memoryMib,
           storageMib: record.storageMib,
         })
-        const updatedWithVm = (await this.store.update(record.id, { sandboxId })) ?? { ...record, sandboxId }
+        const attached = await this.store.update(record.id, { sandboxId })
+        if (!attached) {
+          await this.sandboxes.killSandbox(asManagedDatabaseActor(actor), sandboxId).catch(() => {})
+          sandboxId = null
+          throw notFound(`Managed database '${record.id}' was deleted while rehydrating.`)
+        }
+        const updatedWithVm = attached
         const restored = await this.executor.restore(this.targetFor(actor, updatedWithVm), {
           sourceStanza: record.backupStanza,
           targetStanza: record.backupStanza,
@@ -1059,7 +1146,7 @@ export class ManagedDatabaseService {
         })
         if (!live) {
           // Database was deleted concurrently during archive rehydration — reap the fresh VM immediately.
-          await this.sandboxes.killSandbox(actor, sandboxId).catch(() => {})
+          await this.sandboxes.killSandbox(asManagedDatabaseActor(actor), sandboxId).catch(() => {})
           sandboxId = null
           throw notFound(`Managed database '${record.id}' was deleted while rehydrating.`)
         }
@@ -1081,7 +1168,7 @@ export class ManagedDatabaseService {
         return live
       } catch (error) {
         const message = error instanceof Error ? error.message : 'Rehydration from backup failed'
-        if (sandboxId) await this.sandboxes.killSandbox(actor, sandboxId).catch(() => {})
+        if (sandboxId) await this.sandboxes.killSandbox(asManagedDatabaseActor(actor), sandboxId).catch(() => {})
         await this.store
           .transitionState(record.id, ['restoring'], 'archived', {
             sandboxId: null,
@@ -1196,7 +1283,7 @@ export class ManagedDatabaseService {
 
       // Fast CubeCoW branch: take an fs-only snapshot and boot child VM, falling back to forkSandbox
       try {
-        const snap = await this.sandboxes.createSnapshot(actor, parent.sandboxId, {
+        const snap = await this.sandboxes.createSnapshot(asManagedDatabaseActor(actor), parent.sandboxId, {
           name: `pg-branch-${id}`,
           mode: 'fs-only',
           ttlSeconds: 3600,
@@ -1213,12 +1300,12 @@ export class ManagedDatabaseService {
       } catch {
         // Reclaim the temporary snapshot if booting from it failed before falling back to forkSandbox
         if (tempBranchSnapshotId) {
-          await this.sandboxes.deleteSnapshot(actor, tempBranchSnapshotId).catch(() => {})
+          await this.sandboxes.deleteSnapshot(asManagedDatabaseActor(actor), tempBranchSnapshotId).catch(() => {})
           tempBranchSnapshotId = null
         }
         const startClass = (await this.policy.startClassFor?.(parent.subjectId)) ?? 'paid'
         const forked = await this.sandboxes.forkSandbox(
-          actor,
+          asManagedDatabaseActor(actor),
           parent.sandboxId,
           {
             timeoutSeconds: 86_400,
@@ -1230,7 +1317,13 @@ export class ManagedDatabaseService {
         childSandboxId = forked.sandboxId
       }
 
-      child = (await this.store.update(id, { sandboxId: childSandboxId })) ?? child
+      const attachedChild = await this.store.update(id, { sandboxId: childSandboxId })
+      if (!attachedChild) {
+        await this.sandboxes.killSandbox(asManagedDatabaseActor(actor), childSandboxId).catch(() => {})
+        childSandboxId = null
+        throw notFound(`Managed database branch '${id}' was deleted while provisioning.`)
+      }
+      child = attachedChild
 
       // Isolate child pgBackRest stanza so branch NEVER writes into parent's R2 archive!
       const reinit = await this.executor.reinitBranch(this.targetFor(actor, child), {
@@ -1279,7 +1372,7 @@ export class ManagedDatabaseService {
         lastError: null,
       })
       if (!liveChild) {
-        await this.sandboxes.killSandbox(actor, childSandboxId).catch(() => {})
+        await this.sandboxes.killSandbox(asManagedDatabaseActor(actor), childSandboxId).catch(() => {})
         childSandboxId = null
         throw notFound(`Managed database branch '${id}' was deleted while provisioning.`)
       }
@@ -1314,9 +1407,9 @@ export class ManagedDatabaseService {
       return this.toDetail(child, true)
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Database branching failed'
-      if (childSandboxId) await this.sandboxes.killSandbox(actor, childSandboxId).catch(() => {})
+      if (childSandboxId) await this.sandboxes.killSandbox(asManagedDatabaseActor(actor), childSandboxId).catch(() => {})
       if (tempBranchSnapshotId) {
-        await this.sandboxes.deleteSnapshot(actor, tempBranchSnapshotId).catch(() => {})
+        await this.sandboxes.deleteSnapshot(asManagedDatabaseActor(actor), tempBranchSnapshotId).catch(() => {})
       }
       await this.store
         .update(id, { state: 'error', sandboxId: null, lastError: message.slice(0, 1000) })
@@ -1510,7 +1603,13 @@ export class ManagedDatabaseService {
         memoryMib: source.memoryMib,
         storageMib: source.storageMib,
       })
-      target = (await this.store.update(id, { sandboxId })) ?? target
+      const attachedTarget = await this.store.update(id, { sandboxId })
+      if (!attachedTarget) {
+        await this.sandboxes.killSandbox(asManagedDatabaseActor(actor), sandboxId).catch(() => {})
+        sandboxId = null
+        throw notFound(`Restored database '${id}' was deleted while restoring.`)
+      }
+      target = attachedTarget
 
       const restored = await this.executor.restore(this.targetFor(actor, target), {
         sourceStanza: source.backupStanza,
@@ -1558,7 +1657,7 @@ export class ManagedDatabaseService {
         lastError: null,
       })
       if (!liveTarget) {
-        await this.sandboxes.killSandbox(actor, sandboxId).catch(() => {})
+        await this.sandboxes.killSandbox(asManagedDatabaseActor(actor), sandboxId).catch(() => {})
         sandboxId = null
         throw notFound(`Restored database '${id}' was deleted while restoring.`)
       }
@@ -1814,7 +1913,7 @@ export class ManagedDatabaseService {
     await this.store.update(databaseId, { state: 'deleting' })
     if (record.sandboxId) {
       try {
-        await this.sandboxes.killSandbox(actor, record.sandboxId)
+        await this.sandboxes.killSandbox(asManagedDatabaseActor(actor), record.sandboxId)
       } catch (error) {
         this.log.warn({ databaseId, sandboxId: record.sandboxId, err: error }, 'ignoring VM kill failure during database delete')
       }

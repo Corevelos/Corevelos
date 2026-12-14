@@ -30,9 +30,13 @@ export function createMcpDispatch() {
         if (url.origin !== 'http://corevelos.internal' || !url.pathname.startsWith('/api/v1/'))
           throw new Error('MCP internal transport destination rejected.')
         req.signal.throwIfAborted()
-        const control = /^\/api\/v1\/sandboxes\/([^/]+)(?:\/(?:timeout|refresh|resume|pause|rollback))?\/?$/.exec(url.pathname)
-        if (user.velosConversationId && control && !['GET', 'HEAD'].includes(req.method)) {
-          try { await app.velos.assertWorkloadRuntimeControl(await authenticate(), decodeURIComponent(control[1]!)) }
+        const sandboxRoute = /^\/api\/v1\/sandboxes\/([^/]+)(\/.*)?$/.exec(url.pathname)
+        const isReadOnlySandboxMeta =
+          sandboxRoute !== null &&
+          (req.method === 'GET' || req.method === 'HEAD') &&
+          (!sandboxRoute[2] || sandboxRoute[2] === '/')
+        if (user.velosConversationId && sandboxRoute && !isReadOnlySandboxMeta) {
+          try { await app.velos.assertWorkloadRuntimeControl(await authenticate(), decodeURIComponent(sandboxRoute[1]!)) }
           catch (error) {
             // Preserve the normal API error category for SDK/MCP sanitization.
             if (!(error instanceof AppError)) throw error

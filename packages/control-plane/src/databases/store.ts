@@ -544,6 +544,7 @@ export class PgManagedDatabaseStore {
          AND last_backup_at IS NOT NULL
          AND cold_archive_after_pause_seconds > 0
          AND paused_at IS NOT NULL
+         AND last_backup_at >= paused_at
          AND (paused_at + make_interval(secs => cold_archive_after_pause_seconds)) <= $1::timestamptz
        ORDER BY paused_at ASC
        LIMIT $2`,

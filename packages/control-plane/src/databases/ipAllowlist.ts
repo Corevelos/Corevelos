@@ -84,10 +84,22 @@ export function ipMatchesCidr(clientIpRaw: string, cidrEntry: string): boolean {
   if (parts.length > 2) return false
   const [networkRaw, prefixRaw] = parts
   if (!networkRaw) return false
-  const network = normalizeIp(networkRaw)
+  const trimmedNetworkRaw = networkRaw.trim()
+  const isMappedIpv6Network =
+    trimmedNetworkRaw.length > 7 &&
+    trimmedNetworkRaw.slice(0, 7).toLowerCase() === '::ffff:' &&
+    net.isIPv4(trimmedNetworkRaw.slice(7))
+  const network = normalizeIp(trimmedNetworkRaw)
 
   if (net.isIPv4(clientIp) && net.isIPv4(network)) {
-    const prefix = parseStrictPrefix(prefixRaw, 32, 32)
+    let prefix: number | null
+    if (isMappedIpv6Network) {
+      const v6Prefix = parseStrictPrefix(prefixRaw, 128, 128)
+      if (v6Prefix === null || v6Prefix < 96) return false
+      prefix = v6Prefix - 96
+    } else {
+      prefix = parseStrictPrefix(prefixRaw, 32, 32)
+    }
     if (prefix === null) return false
     const a = ipv4ToBigInt(clientIp)
     const b = ipv4ToBigInt(network)

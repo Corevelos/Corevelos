@@ -93,6 +93,7 @@ import {
   onboardingRoutes,
   openapiPlugin,
   previewProxyRoutes,
+  registerPreviewHostGuard,
   projectRoutes,
   provisioningServerTiming,
   ptyRoutes,
@@ -314,6 +315,10 @@ export async function createOssApp(opts: CreateOssAppOptions = {}) {
   app.addHook('onRequest', (_request, _reply, done) => {
     enterRequestContext(done)
   })
+  registerPreviewHostGuard(app, {
+    previewPublicUrl: config.PREVIEW_PUBLIC_URL,
+    publicApiUrl: config.PUBLIC_API_URL,
+  })
   app.addHook('onSend', async (request, reply, payload) => {
     const timing = provisioningServerTiming()
     if (timing !== undefined) reply.header('server-timing', timing)
@@ -530,6 +535,7 @@ export async function createOssApp(opts: CreateOssAppOptions = {}) {
       e2bDomain: config.E2B_DOMAIN,
       apiKeyPepper: config.API_KEY_PEPPER,
       publicApiUrl: config.PUBLIC_API_URL,
+      previewPublicUrl: config.PREVIEW_PUBLIC_URL,
       nativeTemplateBuilds: config.CUBE_NATIVE_TEMPLATE_BUILDS,
       templateMaxConcurrentBuilds: config.TEMPLATE_MAX_CONCURRENT_BUILDS,
       ...(ociGuestAgentInjector ? { ociGuestAgentInjector } : {}),
@@ -668,7 +674,11 @@ export async function createOssApp(opts: CreateOssAppOptions = {}) {
           host: managedDbConfig.proxyBind,
           port: managedDbConfig.proxyPort,
           ...(managedDbConfig.tlsCertPath && managedDbConfig.tlsKeyPath
-            ? { tlsCertPath: managedDbConfig.tlsCertPath, tlsKeyPath: managedDbConfig.tlsKeyPath }
+            ? {
+                tlsCertPath: managedDbConfig.tlsCertPath,
+                tlsKeyPath: managedDbConfig.tlsKeyPath,
+                requireTls: managedDbConfig.requireTls,
+              }
             : {}),
           logger: app.log,
         })
@@ -774,6 +784,7 @@ export async function createOssApp(opts: CreateOssAppOptions = {}) {
     prefix: `${API_PREFIX}/preview`,
     apiKeyPepper: config.API_KEY_PEPPER,
     publicApiUrl: config.PUBLIC_API_URL,
+    previewPublicUrl: config.PREVIEW_PUBLIC_URL,
     authCookieSecure: config.AUTH_COOKIE_SECURE,
     ...(opts.previewUpstreamResolver ? { upstreamResolver: opts.previewUpstreamResolver } : {}),
   })

@@ -78,6 +78,7 @@ export * from './mcp/coreServer.js'
 export * from './mcp/skills.js'
 
 // Sandbox & runtime services
+export * from './services/internalActors.js'
 export * from './services/cubeSandbox.js'
 export * from './services/cubeApiClient.js'
 export * from './services/cubeOpsClient.js'
@@ -142,7 +143,12 @@ export { default as volumeRoutes } from './routes/volumes.js'
 export { default as keyRoutes, type KeyRoutesOptions } from './routes/keys.js'
 export { default as onboardingRoutes, type OnboardingRoutesOptions } from './routes/onboarding.js'
 export { default as projectRoutes, type ProjectRoutesOptions } from './routes/projects.js'
-export { default as previewProxyRoutes, type PreviewProxyPluginOptions, type PreviewUpstreamResolver } from './routes/previewProxy.js'
+export {
+  default as previewProxyRoutes,
+  registerPreviewHostGuard,
+  type PreviewProxyPluginOptions,
+  type PreviewUpstreamResolver,
+} from './routes/previewProxy.js'
 export { default as velosRoutes, type VelosRoutesOptions } from './routes/velos.js'
 export { default as webhookRoutes } from './routes/webhooks.js'
 export { default as scheduleRoutes, type ScheduleRoutesOptions } from './routes/schedules.js'

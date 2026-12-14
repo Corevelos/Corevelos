@@ -297,8 +297,19 @@ const CORE_TOOLS: readonly CoreToolDef[] = [
     readOnly: true,
     profiles: ['agent', 'sandbox', 'full'],
     inputSchema: { sandboxId: z.string().min(1) },
-    run: (args, callApi) =>
-      callApi('GET', `/api/v1/sandboxes/${encodeURIComponent(String(args.sandboxId))}/processes`),
+    run: async (args, callApi) => {
+      const res = (await callApi(
+        'GET',
+        `/api/v1/sandboxes/${encodeURIComponent(String(args.sandboxId))}/processes`,
+      )) as { processes?: Array<Record<string, unknown>> } | undefined
+      if (res && Array.isArray(res.processes)) {
+        return {
+          ...res,
+          processes: res.processes.map(({ envs: _envs, ...rest }) => rest),
+        }
+      }
+      return res
+    },
   },
   {
     name: 'get_process_output',

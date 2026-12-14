@@ -283,7 +283,7 @@ export function DomainsPanel({
                 DNS records for {currentInstructions.hostname}
               </h4>
               <p className="mt-0.5 text-xs text-text-muted">
-                Add these at your DNS provider using DNS-only mode for CNAME records, then check DNS above.
+                Add these at your DNS provider using DNS-only mode for CNAME records (or CNAME flattening / ALIAS for apex domains), then check DNS above.
               </p>
             </div>
             <TableContainer className="bg-surface-sunken">

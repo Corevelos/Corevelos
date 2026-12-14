@@ -10,7 +10,7 @@ import { velosReasoningConfig } from './model.js'
 import { VELOS_PERMISSION_CONFIG } from './permissions.js'
 import { VELOS_RUNTIME_DEFAULTS } from './runtime.js'
 
-const LOCAL_HOSTNAMES = new Set(['localhost', '127.0.0.1', '::1', 'host.docker.internal'])
+const LOCAL_HOSTNAMES = new Set(['localhost', '127.0.0.1', '::1', '[::1]', 'host.docker.internal'])
 
 /**
  * Velos Agent's system prompt: identity, workspace boundaries, and verification

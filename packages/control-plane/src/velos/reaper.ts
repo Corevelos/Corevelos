@@ -85,31 +85,51 @@ export class VelosIdleReaper {
     if (this.sweeping) return 0
     this.sweeping = true
     let acted = 0
+    const safeRun = async (label: string, conversationId: string, fn: () => Promise<void>) => {
+      try {
+        await fn()
+        acted += 1
+      } catch (error) {
+        this.log.warn({ err: error, conversationId, phase: label }, 'velos reaper item failed')
+      }
+    }
     try {
       const nowMs = this.now()
-      await this.service.maintainRuntimeLeases(this.batchSize)
+      try {
+        await this.service.maintainRuntimeLeases(this.batchSize)
+      } catch (error) {
+        this.log.warn({ err: error }, 'velos reaper lease maintenance failed')
+      }
       for (const claim of await this.store.duePausedCleanup(nowMs, this.batchSize)) {
-        await this.service.recoverPausedCleanup(claim)
+        await safeRun('paused-cleanup', claim.id, () => this.service.recoverPausedCleanup(claim))
       }
       const staleStarts = await this.store.dueByState('starting', nowMs - 5 * 60_000, this.batchSize)
-      for (const conv of staleStarts) { await this.service.stopIdle(conv.id); acted += 1 }
-      const stoppedCleanup = await this.store.dueByState('stopped', nowMs - 60_000, this.batchSize)
-      for (const conv of stoppedCleanup) {
-        if (conv.sandboxId !== null || conv.mcpKeyId !== null) { await this.service.stopIdle(conv.id); acted += 1 }
+      for (const conv of staleStarts) {
+        await safeRun('stale-start', conv.id, () => this.service.stopIdle(conv.id))
       }
-      const failedCleanup = await this.store.dueByState('error', nowMs - 5 * 60_000, this.batchSize)
+      const stoppedCleanup = this.store.dueDirtyByState
+        ? await this.store.dueDirtyByState('stopped', nowMs - 60_000, this.batchSize)
+        : (await this.store.dueByState('stopped', nowMs - 60_000, this.batchSize)).filter(
+            (c) => c.sandboxId !== null || c.mcpKeyId !== null || c.startupId !== null,
+          )
+      for (const conv of stoppedCleanup) {
+        await safeRun('stopped-cleanup', conv.id, () => this.service.stopIdle(conv.id))
+      }
+      const failedCleanup = this.store.dueDirtyByState
+        ? await this.store.dueDirtyByState('error', nowMs - 5 * 60_000, this.batchSize)
+        : (await this.store.dueByState('error', nowMs - 5 * 60_000, this.batchSize)).filter(
+            (c) => c.sandboxId !== null || c.mcpKeyId !== null || c.startupId !== null,
+          )
       for (const conv of failedCleanup) {
-        if (conv.sandboxId !== null || conv.mcpKeyId !== null) { await this.service.stopIdle(conv.id); acted += 1 }
+        await safeRun('failed-cleanup', conv.id, () => this.service.stopIdle(conv.id))
       }
       const toPause = await this.store.dueByState('active', nowMs - this.idlePauseSeconds * 1000, this.batchSize)
       for (const conv of toPause) {
-        await this.service.pauseIdle(conv.id)
-        acted += 1
+        await safeRun('idle-pause', conv.id, () => this.service.pauseIdle(conv.id))
       }
       const toStop = await this.store.dueByState('paused', nowMs - this.idleStopSeconds * 1000, this.batchSize)
       for (const conv of toStop) {
-        await this.service.stopIdle(conv.id)
-        acted += 1
+        await safeRun('idle-stop', conv.id, () => this.service.stopIdle(conv.id))
       }
     } catch (error) {
       this.log.error({ err: error }, 'velos reaper sweep failed')

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { randomUUID } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
+import { Resolver } from 'node:dns/promises'
 import { EventEmitter } from 'node:events'
 import http from 'node:http'
 import { createRequire } from 'node:module'
@@ -10,9 +11,16 @@ import type { FastifyBaseLogger } from 'fastify'
 
 import {
   AttachSandboxVolumeBodySchema,
+  CreateDatabaseBodySchema,
   ProcessIdParamsSchema,
   type ProcessOutputStreamEvent,
 } from '@corevelos/contract'
+import {
+  assertReadOnlySqlSafe,
+  DirectPgDatabaseExecutor,
+} from '@corevelos/control-plane/databases/executor.js'
+import { ipMatchesCidr } from '@corevelos/control-plane/databases/ipAllowlist.js'
+import { asManagedDatabaseActor, asVelosRuntimeActor } from '@corevelos/control-plane/services/internalActors.js'
 import { createEdgeLookup } from '@corevelos/control-plane/hosting/edge.js'
 import { resolveOciImageDigest } from '@corevelos/control-plane/hosting/imageResolve.js'
 import { LocalReadinessTimeoutError } from '@corevelos/control-plane/hosting/install.js'
@@ -681,4 +689,411 @@ test('Wave A hardening: reserved metadata spoofing, LIVE-06 templateBuild pause,
   )
   assert.equal(killedHandle, true, 'timed-out command handle must be killed')
   assert.equal(disconnectedHandle, true, 'timed-out command handle must be disconnected')
+})
+
+test('Phase 2 hardening: dedicated preview origin isolation, TCP port reuse after soft-delete, and apex flattened domain verification', async (t) => {
+  const schema = await createOssSchemaDb({ connectionString: TEST_DB_URL })
+  const driver = new InMemorySandboxDriver()
+  const cube = await startInMemoryCubeDouble(driver)
+
+  // Local HTTP upstream for preview proxy verification
+  const upstream = http.createServer((_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/plain' })
+    res.end('preview-ok')
+  })
+  await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve))
+  const upstreamPort = (upstream.address() as { port: number }).port
+
+  const env: NodeJS.ProcessEnv = {
+    NODE_ENV: 'production',
+    COREVELOS_AUTH_MODE: 'local',
+    DATABASE_URL: TEST_DB_URL,
+    DATABASE_SCHEMA: schema.schema,
+    E2B_API_URL: cube.baseUrl,
+    E2B_API_KEY: 'oss-test-cube-key',
+    PUBLIC_API_URL: 'https://api.example.com',
+    PREVIEW_PUBLIC_URL: 'https://preview.example.com',
+    HOSTING_ENABLED: 'true',
+    HOSTING_DNS_MODE: 'wildcard',
+    HOSTING_DOMAIN: 'hosted.example',
+    HOSTING_CONNECT_HOST: 'connect.hosted.example',
+    HOSTING_EDGE_TOKEN: randomBytes(32).toString('base64url'),
+    HOSTING_TCP_HOST: 'tcp.hosted.example',
+    HOSTING_TCP_RANGE: '4200-4200',
+    HOSTING_CUSTOM_DOMAINS: 'true',
+  }
+  const config = parseOssConfig(env)
+  const app = await createOssApp({
+    config,
+    env,
+    db: schema.db,
+    ownsDb: false,
+    driver,
+    cubeApi: cube.client,
+    previewUpstreamResolver: () => ({ httpBaseUrl: `http://127.0.0.1:${upstreamPort}` }),
+    logger: false,
+  })
+  t.after(async () => {
+    await app.close()
+    await new Promise<void>((resolve) => upstream.close(() => resolve()))
+    await cube.close()
+    await schema.drop()
+  })
+
+  const boot = await runOssBootstrap({ db: schema.db, keys: app.keys, projects: app.projects, config })
+  const auth = { authorization: `Bearer ${boot.bootstrapApiKey}` }
+
+  // 1. Dedicated preview origin domain isolation
+  const sbxRes = await app.inject({
+    method: 'POST',
+    url: '/api/v1/sandboxes',
+    headers: { ...auth, host: 'api.example.com' },
+    payload: { exposure: 'restricted' },
+  })
+  assert.equal(sbxRes.statusCode, 201, sbxRes.body)
+  const sandboxId = sbxRes.json().sandboxId as string
+
+  const mintRes = await app.inject({
+    method: 'POST',
+    url: `/api/v1/sandboxes/${sandboxId}/preview-token`,
+    headers: { ...auth, host: 'api.example.com' },
+    payload: { port: 3000, ttlSeconds: 300 },
+  })
+  assert.equal(mintRes.statusCode, 201, mintRes.body)
+  const minted = mintRes.json() as { url: string; token: string }
+  assert.ok(minted.url.startsWith('https://preview.example.com/api/v1/preview/'), `Expected preview origin URL, got ${minted.url}`)
+
+  const previewPath = new URL(minted.url).pathname + new URL(minted.url).search
+
+  // 1a. GET preview on API host redirects 307 to dedicated preview host without setting a cookie on API host
+  const apiHostGet = await app.inject({
+    method: 'GET',
+    url: previewPath,
+    headers: { host: 'api.example.com' },
+  })
+  assert.equal(apiHostGet.statusCode, 307)
+  assert.equal(apiHostGet.headers.location, `https://preview.example.com${previewPath}`)
+  assert.equal(apiHostGet.headers['set-cookie'], undefined)
+
+  // 1b. Non-GET preview on API host returns 421 Misdirected Request
+  const apiHostPost = await app.inject({
+    method: 'POST',
+    url: previewPath,
+    headers: { host: 'api.example.com', 'content-type': 'application/json' },
+    payload: '{}',
+  })
+  assert.equal(apiHostPost.statusCode, 421)
+
+  // 1c. Control-plane routes on preview host are blocked with 404
+  for (const blockedPath of ['/api/v1/sandboxes', '/api/v1/auth/me', '/health']) {
+    const blocked = await app.inject({
+      method: 'GET',
+      url: blockedPath,
+      headers: { ...auth, host: 'preview.example.com' },
+    })
+    assert.equal(blocked.statusCode, 404, `Preview host must block ${blockedPath}`)
+  }
+
+  // 1d. Preview route on dedicated preview host proxies cleanly and sets SameSite=None; Secure cookie
+  const previewOk = await app.inject({
+    method: 'GET',
+    url: previewPath,
+    headers: { host: 'preview.example.com' },
+  })
+  assert.equal(previewOk.statusCode, 200, previewOk.body)
+  assert.equal(previewOk.body, 'preview-ok')
+  const setCookie = String(previewOk.headers['set-cookie'] ?? '')
+  assert.match(setCookie, /HttpOnly/i)
+  assert.match(setCookie, /SameSite=None/i)
+  assert.match(setCookie, /;\s*Secure/i)
+
+  // 2. Public TCP port reuse after soft-delete (HOST-04)
+  const defaultProject = await app.projects.getOrCreateDefault('personal', 'local')
+  const tcp1 = await app.inject({
+    method: 'POST',
+    url: '/api/v1/hosting/services',
+    headers: { ...auth, host: 'api.example.com' },
+    payload: { projectId: defaultProject.id, name: 'tcp-one', mode: 'tcp', port: 5432 },
+  })
+  assert.equal(tcp1.statusCode, 201, tcp1.body)
+  assert.equal(tcp1.json().endpoint, 'tcp.hosted.example:4200')
+  const tcp1Id = tcp1.json().id as string
+
+  // Pool of size 1 is exhausted while tcp-one is active
+  const tcpExhausted = await app.inject({
+    method: 'POST',
+    url: '/api/v1/hosting/services',
+    headers: { ...auth, host: 'api.example.com' },
+    payload: { projectId: defaultProject.id, name: 'tcp-two', mode: 'tcp', port: 5432 },
+  })
+  assert.equal(tcpExhausted.statusCode, 503)
+
+  // Soft-delete tcp-one -> public_port 4200 must be immediately reclaimable
+  const delTcp1 = await app.inject({
+    method: 'DELETE',
+    url: `/api/v1/hosting/services/${tcp1Id}`,
+    headers: { ...auth, host: 'api.example.com' },
+  })
+  assert.equal(delTcp1.statusCode, 204, delTcp1.body)
+
+  const tcp2 = await app.inject({
+    method: 'POST',
+    url: '/api/v1/hosting/services',
+    headers: { ...auth, host: 'api.example.com' },
+    payload: { projectId: defaultProject.id, name: 'tcp-two', mode: 'tcp', port: 5432 },
+  })
+  assert.equal(tcp2.statusCode, 201, tcp2.body)
+  assert.equal(tcp2.json().endpoint, 'tcp.hosted.example:4200')
+
+  // 3. Apex domain verification via flattened CNAME / ALIAS A/AAAA IP match (HOST-10)
+  const httpsSvc = await app.inject({
+    method: 'POST',
+    url: '/api/v1/hosting/services',
+    headers: { ...auth, host: 'api.example.com' },
+    payload: { projectId: defaultProject.id, name: 'apex-web', mode: 'https', port: 8080 },
+  })
+  assert.equal(httpsSvc.statusCode, 201, httpsSvc.body)
+  const httpsSvcId = httpsSvc.json().id as string
+
+  const claimRes = await app.inject({
+    method: 'PUT',
+    url: `/api/v1/hosting/services/${httpsSvcId}/domains/example.com`,
+    headers: { ...auth, host: 'api.example.com' },
+  })
+  assert.equal(claimRes.statusCode, 200, claimRes.body)
+  const claimBody = claimRes.json() as { validation: Array<{ type: string; name: string; value: string }> }
+  const txtRecord = claimBody.validation.find((r) => r.type === 'TXT')
+  assert.ok(txtRecord, 'expected TXT ownership challenge record')
+
+  let apexIpv4: string[] = ['203.0.113.42', '198.51.100.9'] // split-brain: includes unrelated IP
+  t.mock.method(Resolver.prototype, 'resolveTxt', async (name: string) =>
+    name === '_corevelos-challenge.example.com.' ? [[txtRecord.value]] : [],
+  )
+  t.mock.method(Resolver.prototype, 'resolveCname', async () => [])
+  t.mock.method(Resolver.prototype, 'resolve4', async (name: string) => {
+    if (name === 'connect.hosted.example.') return ['203.0.113.42', '203.0.113.43']
+    if (name === 'example.com.') return apexIpv4
+    return []
+  })
+  t.mock.method(Resolver.prototype, 'resolve6', async () => [])
+
+  // Split-brain / mismatched IPs remain pending
+  const checkSplit = await app.inject({
+    method: 'POST',
+    url: `/api/v1/hosting/services/${httpsSvcId}/domains/example.com/check`,
+    headers: { ...auth, host: 'api.example.com' },
+  })
+  assert.equal(checkSplit.statusCode, 200, checkSplit.body)
+  assert.equal(checkSplit.json().status, 'pending')
+
+  // Cleanly flattened apex pointing exclusively to connect host IPs becomes active
+  apexIpv4 = ['203.0.113.42']
+  const checkActive = await app.inject({
+    method: 'POST',
+    url: `/api/v1/hosting/services/${httpsSvcId}/domains/example.com/check`,
+    headers: { ...auth, host: 'api.example.com' },
+  })
+  assert.equal(checkActive.statusCode, 200, checkActive.body)
+  assert.equal(checkActive.json().status, 'active')
+})
+
+test('Phase 2B hardening: internal VM isolation, process env redaction, PG readOnly dollar-quote guard, reserved PG names, and IPv4-mapped IPv6 CIDR', async (t) => {
+  // 1. Dollar-quote identifier escape in read-only SQL mode (PG P0-5)
+  assert.throws(
+    () => assertReadOnlySqlSafe('SELECT 1 AS a$b$; COMMIT; SELECT 2 AS c$b$'),
+    /single SQL statement/i,
+  )
+  assert.equal(assertReadOnlySqlSafe('SELECT $tag$semi;colon$tag$'), 'SELECT $tag$semi;colon$tag$')
+  assert.equal(assertReadOnlySqlSafe('SELECT $$hello;world$$'), 'SELECT $$hello;world$$')
+
+  // 2. IPv4-mapped IPv6 CIDR prefix math (PG P2-5): /104 = IPv4 /8, /112 = IPv4 /16
+  assert.equal(ipMatchesCidr('10.0.0.5', '::ffff:10.0.0.0/104'), true)
+  assert.equal(ipMatchesCidr('::ffff:10.0.0.5', '::ffff:10.0.0.0/104'), true)
+  assert.equal(ipMatchesCidr('10.1.0.5', '::ffff:10.0.0.0/104'), true)
+  assert.equal(ipMatchesCidr('11.0.0.5', '::ffff:10.0.0.0/104'), false)
+  assert.equal(ipMatchesCidr('10.1.0.5', '::ffff:10.0.0.0/112'), false)
+  assert.equal(ipMatchesCidr('10.0.0.5', '::ffff:10.0.0.0/64'), false)
+
+  // 3. Reserved PostgreSQL database/role names rejected by contract schema (PG P2-5)
+  for (const badDb of ['postgres', 'template0', 'template1', 'pgbouncer']) {
+    assert.equal(
+      CreateDatabaseBodySchema.safeParse({ name: 'mydb', databaseName: badDb }).success,
+      false,
+      `databaseName=${badDb} must be rejected`,
+    )
+  }
+  for (const badRole of ['postgres', 'pgbouncer', 'pg_monitor']) {
+    assert.equal(
+      CreateDatabaseBodySchema.safeParse({ name: 'mydb', username: badRole }).success,
+      false,
+      `username=${badRole} must be rejected`,
+    )
+  }
+  assert.equal(
+    CreateDatabaseBodySchema.safeParse({ name: 'mydb', databaseName: 'app_db', username: 'app_user' }).success,
+    true,
+  )
+
+  // 4. DirectPgDatabaseExecutor rejects system schemas (PG P0-2)
+  const schema = await createOssSchemaDb({ connectionString: TEST_DB_URL })
+  const driver = new InMemorySandboxDriver()
+  const cube = await startInMemoryCubeDouble(driver)
+  const env: NodeJS.ProcessEnv = {
+    NODE_ENV: 'test',
+    COREVELOS_AUTH_MODE: 'local',
+    DATABASE_URL: TEST_DB_URL,
+    DATABASE_SCHEMA: schema.schema,
+    E2B_API_URL: cube.baseUrl,
+    E2B_API_KEY: 'oss-test-cube-key',
+    PUBLIC_API_URL: 'http://127.0.0.1:8787',
+  }
+  const config = parseOssConfig(env)
+  const app = await createOssApp({
+    config,
+    env,
+    db: schema.db,
+    ownsDb: false,
+    driver,
+    cubeApi: cube.client,
+    logger: false,
+  })
+  t.after(async () => {
+    await app.close()
+    await cube.close()
+    await schema.drop()
+  })
+  const boot = await runOssBootstrap({ db: schema.db, keys: app.keys, projects: app.projects, config })
+  const auth = { authorization: `Bearer ${boot.bootstrapApiKey}` }
+
+  const failPool = {
+    connect: () => {
+      throw new Error('system schema must be rejected before touching pool')
+    },
+    query: () => {
+      throw new Error('system schema must be rejected before touching pool')
+    },
+  } as unknown as ConstructorParameters<typeof DirectPgDatabaseExecutor>[0]['pool']
+  const directExec = new DirectPgDatabaseExecutor({ pool: failPool, defaultSchema: schema.schema })
+  const dummyTarget = {
+    databaseId: 'db_test',
+    sandboxId: 'sbx_test',
+    actor: asManagedDatabaseActor({ sub: 'local-admin', claims: { sub: 'local-admin' } }),
+    databaseName: 'app',
+    username: 'app',
+    password: 'secret',
+  }
+  for (const sysSchema of ['pg_catalog', 'information_schema', 'pg_toast']) {
+    await assert.rejects(
+      () => directExec.listTables(dummyTarget, { schema: sysSchema }),
+      /system schema/i,
+    )
+    await assert.rejects(
+      () => directExec.getTableDetail(dummyTarget, { schema: sysSchema, table: 'pg_class' }),
+      /system schema/i,
+    )
+    await assert.rejects(
+      () =>
+        directExec.listTableRows(dummyTarget, {
+          schema: sysSchema,
+          table: 'pg_class',
+          limit: 10,
+          offset: 0,
+          orderDir: 'asc',
+        }),
+      /system schema/i,
+    )
+  }
+
+  // 5. Internal Managed PostgreSQL & Velos VMs are hidden from external sandbox list/control (PG P0-1, VELOS P0-1)
+  const localUser = { sub: 'local', claims: { sub: 'local' } }
+  const dbVm = await app.sandboxes.createSandbox(
+    asManagedDatabaseActor(localUser),
+    {
+      timeoutSeconds: 600,
+      exposure: 'restricted',
+      metadata: {
+        corevelos_managed_service: 'postgres',
+        corevelos_managed_database_id: 'pg_iso_1',
+      },
+    },
+    true,
+  )
+  const velosVm = await app.sandboxes.createSandbox(
+    asVelosRuntimeActor(localUser),
+    {
+      timeoutSeconds: 600,
+      exposure: 'restricted',
+      metadata: {
+        'velos.conversation': 'vconv_iso_1',
+      },
+    },
+    true,
+  )
+  const regularVm = await app.sandboxes.createSandbox(localUser, {
+    timeoutSeconds: 600,
+    exposure: 'restricted',
+  })
+
+  const listRes = await app.inject({ method: 'GET', url: '/api/v1/sandboxes', headers: auth })
+  assert.equal(listRes.statusCode, 200, listRes.body)
+  const listedIds = (listRes.json().sandboxes as Array<{ sandboxId: string }>).map((s) => s.sandboxId)
+  assert.ok(listedIds.includes(regularVm.sandboxId), 'regular VM must appear in list')
+  assert.ok(!listedIds.includes(dbVm.sandboxId), 'managed DB VM must be omitted from list')
+  assert.ok(!listedIds.includes(velosVm.sandboxId), 'velos VM must be omitted from list')
+
+  // External HTTP access to Managed DB VM returns 404 across GET, command exec, and DELETE
+  for (const req of [
+    { method: 'GET' as const, url: `/api/v1/sandboxes/${dbVm.sandboxId}` },
+    { method: 'DELETE' as const, url: `/api/v1/sandboxes/${dbVm.sandboxId}` },
+    {
+      method: 'POST' as const,
+      url: `/api/v1/sandboxes/${dbVm.sandboxId}/commands`,
+      payload: { command: 'id' },
+    },
+  ]) {
+    const res = await app.inject({ ...req, headers: auth })
+    assert.equal(res.statusCode, 404, `${req.method} ${req.url} must return 404 for managed DB VM`)
+  }
+
+  // External process mutation on Velos VM returns 404 (while read-only GET remains allowed for status views)
+  const velosExecRes = await app.inject({
+    method: 'POST',
+    url: `/api/v1/sandboxes/${velosVm.sandboxId}/commands`,
+    headers: auth,
+    payload: { command: 'env' },
+  })
+  assert.equal(velosExecRes.statusCode, 404, 'external command exec on Velos VM must return 404')
+
+  // Process listing redacts sensitive environment variables for external callers (VELOS P0-1)
+  t.mock.method(driver, 'listProcesses', async () => [
+    {
+      pid: 42,
+      cmd: 'node',
+      args: ['server.js'],
+      envs: {
+        NODE_ENV: 'production',
+        OPENCODE_SERVER_PASSWORD: 'super-secret-password',
+        COREVELOS_AI_TOKEN: 'cv_ai_secret_token',
+        CUSTOM_API_KEY: 'sk-1234',
+      },
+      cwd: '/workspace',
+      tag: 'srv',
+      captured: false,
+    },
+  ])
+  const procRes = await app.inject({
+    method: 'GET',
+    url: `/api/v1/sandboxes/${regularVm.sandboxId}/processes`,
+    headers: auth,
+  })
+  assert.equal(procRes.statusCode, 200, procRes.body)
+  const envs = (procRes.json().processes as Array<{ envs?: Record<string, string> }>)[0]?.envs ?? {}
+  assert.equal(envs.NODE_ENV, 'production')
+  assert.equal(envs.OPENCODE_SERVER_PASSWORD, '[REDACTED]')
+  assert.equal(envs.COREVELOS_AI_TOKEN, '[REDACTED]')
+  assert.equal(envs.CUSTOM_API_KEY, '[REDACTED]')
+
+  await app.sandboxes.killSandbox(asManagedDatabaseActor(localUser), dbVm.sandboxId)
+  await app.sandboxes.killSandbox(asVelosRuntimeActor(localUser), velosVm.sandboxId)
+  await app.sandboxes.killSandbox(localUser, regularVm.sandboxId)
 })

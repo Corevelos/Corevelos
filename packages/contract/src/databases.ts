@@ -188,12 +188,25 @@ export const CURATED_POSTGRES_EXTENSION_NAMES = new Set<string>(
 
 // ── Requests ──────────────────────────────────────────────────────────────────
 
+const RESERVED_PG_DATABASE_NAMES = new Set(['postgres', 'template0', 'template1', 'pgbouncer'])
+const RESERVED_PG_ROLE_NAMES = new Set(['postgres', 'pgbouncer'])
+
+export const ManagedDatabaseDbNameSchema = SqlIdentifierSchema.refine(
+  (name) => !RESERVED_PG_DATABASE_NAMES.has(name.toLowerCase()),
+  'Choose a database name other than reserved PostgreSQL system databases (postgres, template0, template1)',
+)
+
+export const ManagedDatabaseUsernameSchema = SqlIdentifierSchema.refine(
+  (name) => !RESERVED_PG_ROLE_NAMES.has(name.toLowerCase()) && !name.toLowerCase().startsWith('pg_'),
+  'Choose a username other than reserved PostgreSQL system roles (postgres, pg_*)',
+)
+
 export const CreateDatabaseBodySchema = z.object({
   name: DatabaseNameSchema,
   projectId: z.string().min(1).max(128).optional(),
   version: ManagedDatabaseVersionSchema.default('17'),
-  databaseName: SqlIdentifierSchema.default('app'),
-  username: SqlIdentifierSchema.default('corevelos_admin'),
+  databaseName: ManagedDatabaseDbNameSchema.default('app'),
+  username: ManagedDatabaseUsernameSchema.default('corevelos_admin'),
   cpuMilli: z.number().int().min(500).max(16_000).default(1_000),
   memoryMib: z.number().int().min(256).max(32_768).default(2_048),
   storageMib: z.number().int().min(512).max(262_144).default(4_096),

@@ -350,7 +350,7 @@ export class HostingService {
         await tx.query('SELECT pg_advisory_xact_lock(627184, 1)')
         const { rows: [next] } = await tx.query<{ port: number }>(`
           SELECT candidate AS port FROM generate_series($1::int,$2::int) candidate
-          LEFT JOIN hosted_services s ON s.public_port=candidate
+          LEFT JOIN hosted_services s ON s.public_port=candidate AND s.deleted_at IS NULL
           WHERE s.public_port IS NULL ORDER BY candidate LIMIT 1`, [range.start, range.end])
         if (!next) throw new AppError(503, 'cluster_at_capacity', 'No public TCP endpoints are currently available.')
         publicPort = next.port
@@ -738,6 +738,29 @@ export class HostingService {
     })
   }
 
+  private async verifyDnsRouting(hostname: string, targetHost: string): Promise<boolean> {
+    const resolver = new Resolver({ timeout: 1500, tries: 2 })
+    const normalizedTarget = targetHost.toLowerCase().replace(/\.$/, '')
+    const cnames = await resolver.resolveCname(hostname + '.').catch(() => [] as string[])
+    if (cnames.some(value => value.toLowerCase().replace(/\.$/, '') === normalizedTarget)) {
+      return true
+    }
+    // Support apex / root domains using CNAME flattening, ALIAS, ANAME, or direct edge A/AAAA
+    // records where DNS resolves directly to the target host's IPs instead of returning a CNAME RR.
+    const [targetV4, targetV6] = await Promise.all([
+      resolver.resolve4(normalizedTarget + '.').catch(() => [] as string[]),
+      resolver.resolve6(normalizedTarget + '.').catch(() => [] as string[]),
+    ])
+    const targetIps = new Set([...targetV4, ...targetV6].map(ip => ip.toLowerCase()))
+    if (targetIps.size === 0) return false
+    const [hostV4, hostV6] = await Promise.all([
+      resolver.resolve4(hostname + '.').catch(() => [] as string[]),
+      resolver.resolve6(hostname + '.').catch(() => [] as string[]),
+    ])
+    const hostIps = [...hostV4, ...hostV6].map(ip => ip.toLowerCase())
+    return hostIps.length > 0 && hostIps.every(ip => targetIps.has(ip))
+  }
+
   private async verifyDomain(id: string, hostname: string): Promise<DomainRow> {
     const query = 'SELECT * FROM hosted_domains WHERE service_id=$1 AND hostname=$2'
     const { rows: [requested] } = await this.db.query<DomainRow>(query, [id, hostname])
@@ -782,10 +805,10 @@ export class HostingService {
       if (!row) throw notFound('Custom domain not found.')
       if (row.status === 'removing' || row.verification_token !== claim.verification_token) throw conflict('This domain registration changed. Refresh and check again.')
       const state = await this.edgeDns.ensureCustomDomain(hostname, row.provider_id)
-      const cname = state.active
-        ? await new Resolver({ timeout: 1500, tries: 2 }).resolveCname(hostname + '.').catch(() => [])
-        : []
-      row.status = cname.some(value => value.toLowerCase().replace(/\.$/, '') === this.settings.HOSTING_CONNECT_HOST) ? 'active' : 'pending'
+      const routed = state.active
+        ? await this.verifyDnsRouting(hostname, this.settings.HOSTING_CONNECT_HOST)
+        : false
+      row.status = routed ? 'active' : 'pending'
       await tx.query(`
         UPDATE hosted_domains SET provider_id=$3,status=$4 WHERE service_id=$1 AND hostname=$2`, [id, hostname, state.id, row.status])
       if (row.status !== 'pending' || !certificate) return this.domainDto(row, state.validation)

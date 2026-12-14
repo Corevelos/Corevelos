@@ -33,6 +33,25 @@ export const CoreEnvSchema = z.object({
   CORS_ORIGIN: z.string().min(1).default('*'),
   CONSOLE_ORIGIN: z.string().default(''),
   PUBLIC_API_URL: z.string().default(''),
+  /**
+   * Optional dedicated origin for `/api/v1/preview/*` (e.g. `https://preview.example.com`).
+   * When set to a different host than `PUBLIC_API_URL`, minted preview URLs target this
+   * origin, API-host preview requests redirect/refuse, and the preview host blocks all
+   * non-preview control-plane routes for strict browser cookie/origin isolation.
+   */
+  PREVIEW_PUBLIC_URL: z
+    .string()
+    .trim()
+    .default('')
+    .refine((value) => {
+      if (!value) return true
+      try {
+        const u = new URL(value)
+        return ['http:', 'https:'].includes(u.protocol) && !u.username && !u.password && !u.search && !u.hash
+      } catch {
+        return false
+      }
+    }, 'PREVIEW_PUBLIC_URL must be a plain http:// or https:// origin URL'),
   AUTH_COOKIE_SECURE: booleanish(false),
   ENABLE_DOCS: booleanish(true),
   BODY_LIMIT_BYTES: z.coerce.number().int().positive().default(1_048_576),
@@ -180,6 +199,7 @@ export const CoreEnvSchema = z.object({
   MANAGED_PG_PROXY_PORT: z.coerce.number().int().min(0).max(65535).default(0),
   MANAGED_PG_TLS_CERT_PATH: z.string().trim().default(''),
   MANAGED_PG_TLS_KEY_PATH: z.string().trim().default(''),
+  MANAGED_PG_REQUIRE_TLS: booleanish(false),
   MANAGED_PG_ENCRYPTION_KEY: z.string().trim().default(''),
   /** Bearer secret authenticating remote `databases/edge.js` SNI proxies calling `/api/v1/databases/edge/*`. */
   MANAGED_PG_EDGE_TOKEN: z.string().trim().default(''),

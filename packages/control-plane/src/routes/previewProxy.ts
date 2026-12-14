@@ -18,7 +18,7 @@
  *    WebSocket/HMR frames bidirectionally while touching sandbox activity.
  */
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod'
-import type { FastifyReply, FastifyRequest } from 'fastify'
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { Readable } from 'node:stream'
 import type { ReadableStream as NodeWebReadableStream } from 'node:stream/web'
 import WebSocket from 'ws'
@@ -198,12 +198,71 @@ function buildSafeUpstreamUrl(guestPathAndQuery: string, httpBaseUrl: string): U
   return target
 }
 
+interface OriginTarget {
+  origin: string
+  host: string
+  isHttps: boolean
+}
+
+function parseOriginTarget(rawUrl?: string): OriginTarget | null {
+  const trimmed = (rawUrl ?? '').trim()
+  if (!trimmed) return null
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null
+    return {
+      origin: parsed.origin,
+      host: parsed.host.toLowerCase(),
+      isHttps: parsed.protocol === 'https:',
+    }
+  } catch {
+    return null
+  }
+}
+
+function normalizeRequestHost(request: FastifyRequest): string {
+  const raw = (request.host || (typeof request.headers.host === 'string' ? request.headers.host : '')).trim().toLowerCase()
+  if (!raw) return ''
+  const scheme = request.protocol === 'http' ? 'http' : 'https'
+  try {
+    return new URL(`${scheme}://${raw}`).host.toLowerCase()
+  } catch {
+    return raw
+  }
+}
+
+/**
+ * Enforces strict origin isolation when a dedicated `PREVIEW_PUBLIC_URL` host is configured:
+ * any request reaching the preview origin outside `/api/v1/preview/*` is rejected with 404
+ * so untrusted guest pages can never reach control-plane, auth, or admin APIs on the preview host.
+ */
+export function registerPreviewHostGuard(
+  app: FastifyInstance,
+  opts: { previewPublicUrl?: string; publicApiUrl?: string },
+): void {
+  const previewTarget = parseOriginTarget(opts.previewPublicUrl)
+  const apiTarget = parseOriginTarget(opts.publicApiUrl)
+  if (!previewTarget || (apiTarget && previewTarget.host === apiTarget.host)) return
+
+  app.addHook('onRequest', async (request, reply) => {
+    const incomingHost = normalizeRequestHost(request)
+    if (incomingHost !== previewTarget.host) return
+    const pathname = request.url.split('?', 1)[0] ?? ''
+    if (pathname === '/api/v1/preview' || pathname.startsWith('/api/v1/preview/')) return
+    return reply
+      .code(404)
+      .send(new AppError(404, 'not_found', 'Route not found on preview origin.').toEnvelope())
+  })
+}
+
 export interface PreviewProxyPluginOptions {
   upstreamResolver?: PreviewUpstreamResolver
   /** Signing secret for `cvp_...` tokens. */
   apiKeyPepper?: string
   /** Optional public API URL used to detect HTTPS behind reverse proxies. */
   publicApiUrl?: string
+  /** Optional dedicated preview origin URL (`PREVIEW_PUBLIC_URL`). */
+  previewPublicUrl?: string
   /** Explicit HTTPS cookie flag (overrides protocol inference when true). */
   authCookieSecure?: boolean
 }
@@ -212,7 +271,30 @@ const previewProxyRoutes: FastifyPluginAsyncZod<PreviewProxyPluginOptions> = asy
   const resolveUpstream = opts.upstreamResolver ?? defaultPreviewUpstreamResolver
   const apiKeyPepper = opts.apiKeyPepper ?? 'dev-insecure-pepper-change-in-production'
   const publicApiUrl = opts.publicApiUrl ?? ''
+  const previewPublicUrl = opts.previewPublicUrl ?? ''
   const authCookieSecure = opts.authCookieSecure ?? false
+  const previewTarget = parseOriginTarget(previewPublicUrl)
+  const apiTarget = parseOriginTarget(publicApiUrl)
+  const enforceDedicatedPreviewHost = Boolean(
+    previewTarget && (!apiTarget || previewTarget.host !== apiTarget.host),
+  )
+
+  if (enforceDedicatedPreviewHost && previewTarget) {
+    fastify.addHook('onRequest', async (request, reply) => {
+      const incomingHost = normalizeRequestHost(request)
+      if (!incomingHost || incomingHost === previewTarget.host) return
+      const isWebSocket =
+        typeof request.headers.upgrade === 'string' &&
+        request.headers.upgrade.toLowerCase() === 'websocket'
+      if (!isWebSocket && (request.method === 'GET' || request.method === 'HEAD')) {
+        return reply
+          .header('cache-control', 'no-store')
+          .header('vary', 'host')
+          .redirect(`${previewTarget.origin}${request.url}`, 307)
+      }
+      throw new AppError(421, 'bad_request', 'Preview traffic must use the dedicated preview origin.')
+    })
+  }
 
   // Encapsulated strictly to `/api/v1/preview/*`: remove Fastify's built-in JSON/text
   // parsers so every content type (including raw JSON webhooks, empty JSON POSTs,
@@ -249,9 +331,10 @@ const previewProxyRoutes: FastifyPluginAsyncZod<PreviewProxyPluginOptions> = asy
       // still receive `SameSite=None; Secure`.
       if (fromQuery && reply) {
         const ttlSec = Math.max(1, verified.exp - Math.floor(Date.now() / 1000))
+        const effectivePublicUrl = previewPublicUrl || publicApiUrl
         const isHttps =
           authCookieSecure ||
-          (publicApiUrl ? publicApiUrl.startsWith('https://') : request.protocol === 'https')
+          (effectivePublicUrl ? effectivePublicUrl.startsWith('https://') : request.protocol === 'https')
         reply.setCookie(previewCookieName(sandboxId, port), token, {
           httpOnly: true,
           sameSite: isHttps ? 'none' : 'lax',
@@ -413,6 +496,13 @@ const previewProxyRoutes: FastifyPluginAsyncZod<PreviewProxyPluginOptions> = asy
 
     void (async () => {
       try {
+        if (enforceDedicatedPreviewHost && previewTarget) {
+          const incomingHost = normalizeRequestHost(request)
+          if (incomingHost && incomingHost !== previewTarget.host) {
+            safeWsClose(socket, 4421, 'Preview traffic must use the dedicated preview origin.')
+            return
+          }
+        }
         const { sandboxId, port, upstream } = await authorizeAndPrepare(request)
         if (clientClosed || socket.readyState !== WebSocket.OPEN) return
         activeSandboxId = sandboxId

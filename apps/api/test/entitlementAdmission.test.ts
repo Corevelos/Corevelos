@@ -3,6 +3,7 @@ import { test } from 'node:test'
 
 import { AppError, quotaExceeded } from '@corevelos/control-plane/errors.js'
 import { hostedReleaseActor } from '@corevelos/control-plane/hosting/releases.js'
+import { asManagedDatabaseActor } from '@corevelos/control-plane/services/internalActors.js'
 import {
   noopResourcePolicyHooks,
   type ResourcePolicyHooks,
@@ -472,10 +473,16 @@ test('hardMaxLifetimeSeconds policy blocks unlimited (-1) and over-cap lifetimes
     const dbDriverInfo = await driver.getInfo(dbVm.sandboxId)
     assert.equal(dbDriverInfo.metadata['corevelos.hard_max_lifetime_seconds'], undefined)
 
-    // 9b. Resuming a paused Managed PostgreSQL VM forwards isManagedDatabase: true and succeeds with 86_400s.
-    await app.sandboxes.pause(internalUser, dbVm.sandboxId)
+    // 9b. External callers cannot access or pause internal Managed PostgreSQL VMs (404),
+    //     while internal Managed PostgreSQL actors resume them with isManagedDatabase: true and 86_400s.
+    await assert.rejects(
+      () => app.sandboxes.pause(internalUser, dbVm.sandboxId),
+      (err: unknown) => err instanceof AppError && err.statusCode === 404,
+    )
+    const dbActor = asManagedDatabaseActor(internalUser)
+    await app.sandboxes.pause(dbActor, dbVm.sandboxId)
     const callsBeforeDbResume = createEntitlementCalls.length
-    const resumedDb = await app.sandboxes.resume(internalUser, dbVm.sandboxId, { timeoutSeconds: 86_400 })
+    const resumedDb = await app.sandboxes.resume(dbActor, dbVm.sandboxId, { timeoutSeconds: 86_400 })
     assert.equal(resumedDb.sandboxId, dbVm.sandboxId)
     assert.equal(createEntitlementCalls[callsBeforeDbResume]?.isManagedDatabase, true)
 

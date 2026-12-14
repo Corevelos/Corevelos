@@ -142,6 +142,7 @@ export function parsePgEndpointLabel(
 
 function parseEndpointFromStartup(
   params: Record<string, string>,
+  sniTarget?: { slug: string; pooled: boolean } | null,
 ): { slug: string; pooled: boolean; rewrittenUser?: string; rewrittenOptions?: string | null } | null {
   // 1. Standard libpq/Neon-style `options=endpoint=<slug>`, `options=--endpoint=<slug>`,
   //    `options=-c endpoint=<slug>`, or `options=-cendpoint=<slug>`.
@@ -161,17 +162,21 @@ function parseEndpointFromStartup(
     return { slug: raw, pooled: false, rewrittenOptions }
   }
 
-  // 2. Supabase/Supavisor-style `user=<role>.<slug>` or `user=<role>.<slug>-pooler`
+  // 2. Supabase/Supavisor-style `user=<role>.<slug>` or `user=<role>.<slug>-pooler`.
+  //    When TLS SNI already identified the endpoint, only treat a dotted username
+  //    as an endpoint hint if the suffix matches the SNI slug so legitimate dotted
+  //    PostgreSQL role names (e.g. `app.readonly`) never trigger false 3D000 conflicts.
   const user = params.user ?? ''
   const dotIdx = user.indexOf('.')
   if (dotIdx > 0 && dotIdx < user.length - 1) {
     const role = user.slice(0, dotIdx)
     const target = user.slice(dotIdx + 1).toLowerCase()
     if (/^[a-z0-9-]+$/.test(target)) {
-      if (target.endsWith('-pooler')) {
-        return { slug: target.slice(0, -7), pooled: true, rewrittenUser: role }
+      const pooled = target.endsWith('-pooler')
+      const slug = pooled ? target.slice(0, -7) : target
+      if (!sniTarget || slug === sniTarget.slug) {
+        return { slug, pooled, rewrittenUser: role }
       }
-      return { slug: target, pooled: false, rewrittenUser: role }
     }
   }
 
@@ -430,6 +435,9 @@ export class ManagedPgProxy {
         cb(null, this.tlsContext ?? secureContext)
       },
     })
+    // Permanent no-op error listener prevents uncaught 'error' exceptions in the
+    // microtask gap between `secure` resolving and handleClient attaching cleanup.
+    tlsSocket.on('error', () => {})
     await new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => {
         cleanup()
@@ -556,14 +564,18 @@ export class ManagedPgProxy {
       // Always inspect startup endpoint hints so `options=endpoint=<slug>` and
       // `user=<role>.<slug>` are stripped even when TLS SNI is present (otherwise
       // PostgreSQL 17 rejects `endpoint` as an unrecognized configuration parameter).
-      const paramTarget = parseEndpointFromStartup(startup.params)
-      if (sniTarget && paramTarget && sniTarget.slug !== paramTarget.slug) {
+      const paramTarget = parseEndpointFromStartup(startup.params, sniTarget)
+      if (
+        sniTarget &&
+        paramTarget &&
+        (sniTarget.slug !== paramTarget.slug || sniTarget.pooled !== paramTarget.pooled)
+      ) {
         closeAfterFlush(
           clientStream,
           rawSocket,
           buildPgErrorResponse(
             '3D000',
-            `Conflicting database endpoint between TLS SNI ('${sniTarget.slug}') and startup parameters ('${paramTarget.slug}').`,
+            `Conflicting database endpoint between TLS SNI ('${sniTarget.slug}${sniTarget.pooled ? '-pooler' : ''}') and startup parameters ('${paramTarget.slug}${paramTarget.pooled ? '-pooler' : ''}').`,
           ),
         )
         return
@@ -621,8 +633,8 @@ export class ManagedPgProxy {
         if (backendSocket && !backendSocket.destroyed) backendSocket.destroy()
       }
 
+      await this.service.recordProxyConnectionDelta(resolved.databaseId, 1)
       trackedDatabaseId = resolved.databaseId
-      await this.service.recordProxyConnectionDelta(trackedDatabaseId, 1)
       clientStream.once('close', cleanupBoth)
       clientStream.once('error', cleanupBoth)
       rawSocket.once('close', cleanupBoth)

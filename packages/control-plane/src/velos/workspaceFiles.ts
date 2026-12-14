@@ -18,6 +18,7 @@ import {
 import { AppError } from '../errors.js'
 import type { AuthActor as AuthenticatedUser } from '../ports/auth.js'
 import type { CubeSandboxService } from '../services/cubeSandbox.js'
+import { asVelosRuntimeActor } from '../services/internalActors.js'
 import { VelosConflictError, VelosNotFoundError, VelosUpstreamError, VelosValidationError } from './errors.js'
 import type { OpencodeClient, OpencodeTarget } from './opencodeClient.js'
 import type { VelosConversationRecord, VelosStore } from './store.js'
@@ -56,11 +57,12 @@ export class VelosWorkspaceFilesManager {
     }
     this.workspaceReads.set(id, running + 1)
     try {
-      const sandbox = await this.deps.sandboxes.getSandbox(user, conv.sandboxId)
+      const runtimeActor = asVelosRuntimeActor(user)
+      const sandbox = await this.deps.sandboxes.getSandbox(runtimeActor, conv.sandboxId)
       if (sandbox.state !== 'running') {
         throw new VelosConflictError('Workspace files are available while the sandbox is running.')
       }
-      const result = await this.deps.sandboxes.runCommand(user, conv.sandboxId, {
+      const result = await this.deps.sandboxes.runCommand(runtimeActor, conv.sandboxId, {
         command: workspaceCommand({ operation, path, offset }),
         timeoutMs: 5_000,
         background: false,

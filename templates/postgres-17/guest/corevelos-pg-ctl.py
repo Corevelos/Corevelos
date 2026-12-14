@@ -744,9 +744,21 @@ def cmd_reinit_branch(payload: dict[str, Any]) -> None:
     backup_cfg = payload.get("backup")
 
     stop_pg("immediate")
-    # Remove any stale PID/recovery markers and parent backup credentials before starting
+    # Remove any stale PID/recovery markers, parent backup credentials, and inherited
+    # archive/recovery overrides in postgresql.auto.conf before starting the branch.
     for stale in ("postmaster.pid", "standby.signal", "recovery.signal"):
         (PGDATA / stale).unlink(missing_ok=True)
+    PGBOUNCER_PID.unlink(missing_ok=True)
+    auto_conf = PGDATA / "postgresql.auto.conf"
+    if auto_conf.exists():
+        cleaned = "\n".join(
+            line
+            for line in auto_conf.read_text(encoding="utf-8").splitlines()
+            if not line.lstrip().startswith(
+                ("archive_mode", "archive_command", "restore_command", "recovery_target", "primary_conninfo")
+            )
+        )
+        write_owned_file(auto_conf, cleaned + ("\n" if cleaned else ""), mode=0o600)
     if PGBACKREST_CONF.exists():
         PGBACKREST_CONF.unlink()
 
@@ -764,12 +776,19 @@ def cmd_reinit_branch(payload: dict[str, Any]) -> None:
 
     conn = connect_pg("postgres")
     try:
-        conn.autocommit = True
+        conn.autocommit = False
         with conn.cursor() as cur:
+            # Prevent plaintext password from ever appearing in slow-query logs during I/O stalls
+            cur.execute("SET LOCAL log_min_duration_statement = -1")
             cur.execute(
                 sql.SQL("ALTER ROLE {} WITH PASSWORD %s").format(sql.Identifier(username)),
                 (password,),
             )
+            cur.execute(
+                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = %s AND pid <> pg_backend_pid()",
+                (username,),
+            )
+        conn.commit()
     finally:
         conn.close()
 
@@ -893,13 +912,16 @@ def cmd_restore(payload: dict[str, Any]) -> None:
         )
 
     stop_pg("fast")
+    PGBOUNCER_PID.unlink(missing_ok=True)
     if not same_stanza:
         auto_conf = PGDATA / "postgresql.auto.conf"
         if auto_conf.exists():
             cleaned = "\n".join(
                 line
                 for line in auto_conf.read_text(encoding="utf-8").splitlines()
-                if not line.lstrip().startswith(("restore_command", "recovery_target"))
+                if not line.lstrip().startswith(
+                    ("archive_mode", "archive_command", "restore_command", "recovery_target", "primary_conninfo")
+                )
             )
             write_owned_file(auto_conf, cleaned + ("\n" if cleaned else ""), mode=0o600)
 
@@ -917,12 +939,19 @@ def cmd_restore(payload: dict[str, Any]) -> None:
 
     conn = connect_pg("postgres")
     try:
-        conn.autocommit = True
+        conn.autocommit = False
         with conn.cursor() as cur:
+            # Prevent plaintext password from ever appearing in slow-query logs during I/O stalls
+            cur.execute("SET LOCAL log_min_duration_statement = -1")
             cur.execute(
                 sql.SQL("ALTER ROLE {} WITH PASSWORD %s").format(sql.Identifier(username)),
                 (password,),
             )
+            cur.execute(
+                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = %s AND pid <> pg_backend_pid()",
+                (username,),
+            )
+        conn.commit()
     finally:
         conn.close()
 
@@ -956,12 +985,19 @@ def cmd_rotate_password(payload: dict[str, Any]) -> None:
 
     conn = connect_pg("postgres")
     try:
-        conn.autocommit = True
+        conn.autocommit = False
         with conn.cursor() as cur:
+            # Prevent plaintext password from ever appearing in slow-query logs during I/O stalls
+            cur.execute("SET LOCAL log_min_duration_statement = -1")
             cur.execute(
                 sql.SQL("ALTER ROLE {} WITH PASSWORD %s").format(sql.Identifier(username)),
                 (password,),
             )
+            cur.execute(
+                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = %s AND pid <> pg_backend_pid()",
+                (username,),
+            )
+        conn.commit()
     finally:
         conn.close()
 
@@ -1065,20 +1101,35 @@ def cmd_extensions(payload: dict[str, Any]) -> None:
     ok({"extensions": items})
 
 
+def assert_user_schema_allowed(schema_name: str) -> None:
+    lower = schema_name.lower()
+    if lower == "pg_catalog" or lower == "information_schema" or lower.startswith("pg_"):
+        fail(f"System schema {schema_name!r} is not accessible through Database Studio.", "bad_request")
+
+
+def connect_studio_pg(dbname: str, payload: dict[str, Any]):
+    username = payload.get("username")
+    password = payload.get("password")
+    if username and password is not None:
+        return connect_pg(dbname, user=validate_ident(str(username), "username"), password=str(password))
+    return connect_pg(dbname)
+
+
 def cmd_studio_tables(payload: dict[str, Any]) -> None:
     dbname = validate_ident(payload.get("databaseName", "app"), "databaseName")
     schema_filter = payload.get("schema")
     if schema_filter:
         validate_ident(schema_filter, "schema")
+        assert_user_schema_allowed(schema_filter)
 
-    conn = connect_pg(dbname)
+    conn = connect_studio_pg(dbname, payload)
     try:
         with conn.cursor() as cur:
             cur.execute(
                 """
                 SELECT nspname
                 FROM pg_namespace
-                WHERE nspname NOT LIKE 'pg_%' AND nspname <> 'information_schema'
+                WHERE left(nspname, 3) <> 'pg_' AND nspname <> 'information_schema'
                 ORDER BY CASE WHEN nspname = 'public' THEN 0 ELSE 1 END, nspname
                 """
             )
@@ -1107,7 +1158,7 @@ def cmd_studio_tables(payload: dict[str, Any]) -> None:
                 FROM pg_class c
                 JOIN pg_namespace n ON n.oid = c.relnamespace
                 WHERE c.relkind IN ('r', 'p', 'v', 'm')
-                  AND n.nspname NOT LIKE 'pg_%'
+                  AND left(n.nspname, 3) <> 'pg_'
                   AND n.nspname <> 'information_schema'
                   AND (%s IS NULL OR n.nspname = %s)
                 ORDER BY n.nspname, c.relname
@@ -1176,9 +1227,10 @@ def fetch_table_columns(cur, schema_name: str, table_name: str) -> tuple[list[di
 def cmd_studio_table_detail(payload: dict[str, Any]) -> None:
     dbname = validate_ident(payload.get("databaseName", "app"), "databaseName")
     schema_name = validate_ident(payload.get("schema", "public"), "schema")
+    assert_user_schema_allowed(schema_name)
     table_name = validate_ident(payload["table"], "table")
 
-    conn = connect_pg(dbname)
+    conn = connect_studio_pg(dbname, payload)
     try:
         with conn.cursor() as cur:
             cur.execute(
@@ -1246,6 +1298,7 @@ def cmd_studio_table_detail(payload: dict[str, Any]) -> None:
 def cmd_studio_rows(payload: dict[str, Any]) -> None:
     dbname = validate_ident(payload.get("databaseName", "app"), "databaseName")
     schema_name = validate_ident(payload.get("schema", "public"), "schema")
+    assert_user_schema_allowed(schema_name)
     table_name = validate_ident(payload["table"], "table")
     limit = max(1, min(200, int(payload.get("limit", 50))))
     offset = max(0, int(payload.get("offset", 0)))
@@ -1254,9 +1307,10 @@ def cmd_studio_rows(payload: dict[str, Any]) -> None:
 
     from psycopg2 import sql  # type: ignore[import-not-found]
 
-    conn = connect_pg(dbname)
+    conn = connect_studio_pg(dbname, payload)
     try:
         with conn.cursor() as cur:
+            cur.execute("SET LOCAL statement_timeout = 15000")
             cols, pks = fetch_table_columns(cur, schema_name, table_name)
             if not cols:
                 fail(f"Table {schema_name}.{table_name} not found", "not_found")
@@ -1402,6 +1456,18 @@ def split_postgres_statements(query_sql: str) -> list[str]:
                 fail("Unterminated quoted identifier in SQL query.", "sql_error")
             continue
 
+        # Unquoted SQL identifier: consume as one token so embedded `$` (e.g. `a$b$`)
+        # is never misparsed as the start of a dollar-quoted string.
+        if ch.isalpha() or ch == "_" or ord(ch) >= 0x80:
+            start = i
+            i += 1
+            while i < n and (
+                query_sql[i].isalnum() or query_sql[i] in ("_", "$") or ord(query_sql[i]) >= 0x80
+            ):
+                i += 1
+            buf.append(query_sql[start:i])
+            continue
+
         if ch == "$":
             m = _DOLLAR_TAG_RE.match(query_sql[i:])
             if m:
@@ -1486,17 +1552,26 @@ def cmd_studio_mutate(action: str, payload: dict[str, Any]) -> None:
                 )
                 cur.execute(q, vals)
             elif action == "update":
+                assert_user_schema_allowed(schema_name)
                 pk: dict[str, Any] = payload.get("primaryKey") or {}
                 values = payload.get("values") or {}
                 if not values:
                     fail("values must include at least one column to update.", "bad_request")
                 if not pk:
                     fail("primaryKey must identify the row to update.", "bad_request")
+                _, real_pks = fetch_table_columns(cur, schema_name, table_name)
+                if not real_pks:
+                    fail(f"Table {schema_name}.{table_name} has no primary key.", "bad_request")
                 for k, v in pk.items():
                     if v is None:
                         fail(f"Primary key column {k!r} cannot be null.", "bad_request")
                 set_cols = [validate_ident(k, "column") for k in values.keys()]
                 pk_cols = [validate_ident(k, "primaryKey") for k in pk.keys()]
+                if set(pk_cols) != set(real_pks) or len(pk_cols) != len(real_pks):
+                    fail(
+                        f"primaryKey must match exact primary key columns ({', '.join(real_pks)}).",
+                        "bad_request",
+                    )
                 q = sql.SQL("UPDATE {}.{} SET {} WHERE {} RETURNING *").format(
                     sql.Identifier(schema_name),
                     sql.Identifier(table_name),
@@ -1509,13 +1584,22 @@ def cmd_studio_mutate(action: str, payload: dict[str, Any]) -> None:
                 )
                 cur.execute(q, [values[c] for c in set_cols] + [pk[c] for c in pk_cols])
             else:
+                assert_user_schema_allowed(schema_name)
                 pk = payload.get("primaryKey") or {}
                 if not pk:
                     fail("primaryKey must identify the row to delete.", "bad_request")
+                _, real_pks = fetch_table_columns(cur, schema_name, table_name)
+                if not real_pks:
+                    fail(f"Table {schema_name}.{table_name} has no primary key.", "bad_request")
                 for k, v in pk.items():
                     if v is None:
                         fail(f"Primary key column {k!r} cannot be null.", "bad_request")
                 pk_cols = [validate_ident(k, "primaryKey") for k in pk.keys()]
+                if set(pk_cols) != set(real_pks) or len(pk_cols) != len(real_pks):
+                    fail(
+                        f"primaryKey must match exact primary key columns ({', '.join(real_pks)}).",
+                        "bad_request",
+                    )
                 q = sql.SQL("DELETE FROM {}.{} WHERE {} RETURNING *").format(
                     sql.Identifier(schema_name),
                     sql.Identifier(table_name),

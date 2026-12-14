@@ -108,24 +108,39 @@ function frame(event: string, payload: unknown): string {
 }
 
 /** The streams.ts hijack, reused: auth is checked before this is called. */
-function openSse(request: FastifyRequest, reply: FastifyReply): {
+function openSse(
+  request: FastifyRequest,
+  reply: FastifyReply,
+  onClose?: () => void,
+): {
   write(event: string, payload: unknown): void
   comment(text: string): void
   end(): void
 } {
   const raw = reply.raw
+  // Preserve CORS and rotated Set-Cookie headers attached by Fastify hooks before hijack.
+  const mergedHeaders: Record<string, string | number | string[]> = {}
+  for (const [k, v] of Object.entries(reply.getHeaders())) {
+    if (v !== undefined) mergedHeaders[k] = Array.isArray(v) ? [...v] : (v as string | number)
+  }
+  Object.assign(mergedHeaders, SSE_HEADERS)
   reply.hijack()
-  raw.writeHead(200, SSE_HEADERS)
+  raw.writeHead(200, mergedHeaders)
   let closed = false
-  request.raw.on('close', () => {
+  const close = () => {
+    if (closed) return
     closed = true
-  })
+    onClose?.()
+  }
+  request.raw.once('close', close)
+  raw.once('close', close)
+  raw.on('error', close)
   return {
     write(event, payload) {
       if (closed) return
       raw.write(frame(event, payload))
       if (raw.writableLength > MAX_BACKLOG_BYTES) {
-        closed = true
+        close()
         raw.end()
       }
     },
@@ -134,7 +149,7 @@ function openSse(request: FastifyRequest, reply: FastifyReply): {
     },
     end() {
       if (!closed) {
-        closed = true
+        close()
         raw.end()
       }
     },
@@ -372,13 +387,16 @@ const velosRoutes: FastifyPluginAsyncZod<VelosRoutesOptions> = async (fastify, o
       const { conversationId } = request.params
       // Ownership while errors can still be status codes (before the hijack).
       await fastify.velos.getConversation(user, conversationId).catch(mapVelosError)
+      if (request.raw.destroyed || reply.raw.destroyed) return
 
-      const sse = openSse(request, reply)
       const controller = new AbortController()
-      request.raw.on('close', () => controller.abort())
-      const keepalive = setInterval(() => sse.comment('keepalive'), KEEPALIVE_MS)
+      let keepalive: ReturnType<typeof setInterval> | undefined
+      const sse = openSse(request, reply, () => {
+        if (keepalive) clearInterval(keepalive)
+        controller.abort()
+      })
+      keepalive = setInterval(() => sse.comment('keepalive'), KEEPALIVE_MS)
       keepalive.unref()
-      request.raw.on('close', () => clearInterval(keepalive))
 
       try {
         for await (const event of fastify.velos.streamEvents(user, conversationId, controller.signal)) {

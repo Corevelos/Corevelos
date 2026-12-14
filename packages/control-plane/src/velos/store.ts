@@ -116,6 +116,10 @@ export interface VelosStore {
   deleteConversation(subjectId: string, id: string): Promise<VelosConversationRecord | null>
   /** Reaper driver: rows in `state` whose last_activity_at < threshold, capped. */
   dueByState(state: VelosState, olderThan: number, limit: number): Promise<VelosConversationRecord[]>
+  /** Reaper driver: dirty stopped/error rows still holding a sandbox, MCP key, or cleanup claim. */
+  dueDirtyByState?(state: VelosState, olderThan: number, limit: number): Promise<VelosConversationRecord[]>
+  /** Returns true if any conversation currently owns `sandboxId`. */
+  hasSandboxId?(sandboxId: string): Promise<boolean>
   /** Claim due renewals with SKIP LOCKED; crash claims expire after a minute. */
   claimRuntimeRenewals(at: number, limit: number): Promise<VelosConversationRecord[]>
   finishRuntimeRenewal(claim: VelosConversationRecord, nextAt: number): Promise<boolean>
@@ -455,6 +459,28 @@ export class PgVelosStore implements VelosStore {
       [state, olderThan, limit],
     )
     return result.rows.map(toRecord)
+  }
+
+  /** Only returns stopped/error rows that still hold a sandbox, MCP key, or cleanup claim. */
+  async dueDirtyByState(state: VelosState, olderThan: number, limit: number): Promise<VelosConversationRecord[]> {
+    const result = await this.db.query(
+      `SELECT * FROM velos_conversations
+        WHERE state = $1
+          AND (sandbox_id IS NOT NULL OR mcp_key_id IS NOT NULL OR startup_id IS NOT NULL)
+          AND updated_at < $2
+        ORDER BY updated_at ASC, id ASC
+        LIMIT $3`,
+      [state, olderThan, limit],
+    )
+    return result.rows.map(toRecord)
+  }
+
+  async hasSandboxId(sandboxId: string): Promise<boolean> {
+    const result = await this.db.query(
+      'SELECT 1 FROM velos_conversations WHERE sandbox_id = $1 LIMIT 1',
+      [sandboxId],
+    )
+    return (result.rowCount ?? 0) > 0
   }
 
   async upsertMessages(rows: VelosMessageRecord[]): Promise<void> {

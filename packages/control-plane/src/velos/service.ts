@@ -43,6 +43,7 @@ import type {
 } from '../ports/velos.js'
 import type { ProjectResolver } from '../projects/service.js'
 import type { CubeSandboxService } from '../services/cubeSandbox.js'
+import { asVelosRuntimeActor } from '../services/internalActors.js'
 import { egressProbeCommand, egressProbeFailure } from '../services/guestConnectivity.js'
 import { randomBase62 } from '../webhooks/events.js'
 import { activityFingerprint, classifyActivity } from './activity.js'
@@ -269,7 +270,7 @@ export class VelosService {
   async assertWorkloadRuntimeControl(user: AuthenticatedUser, sandboxId: string): Promise<void> {
     if (!user.velosConversationId) return
     const conv = await this.store.getConversation(user.velosConversationId)
-    if (conv?.sandboxId === sandboxId) {
+    if (conv?.sandboxId === sandboxId || (await this.store.hasSandboxId?.(sandboxId))) {
       throw new AppError(
         403,
         'forbidden',
@@ -284,7 +285,9 @@ export class VelosService {
     conversationId: string,
   ): Promise<AuthenticatedUser> {
     const keyId = runtimeId === null ? undefined : await this.keys?.identityId?.(runtimeId)
-    return keyId === undefined ? user : { ...user, apiKeyId: keyId, velosConversationId: conversationId }
+    return asVelosRuntimeActor(
+      keyId === undefined ? user : { ...user, apiKeyId: keyId, velosConversationId: conversationId },
+    )
   }
 
   // ── BYOC credentials CRUD ─────────────────────────────────────────────────
@@ -342,12 +345,12 @@ export class VelosService {
   }
 
   private syntheticUser(conv: VelosConversationRecord): AuthenticatedUser {
-    return {
+    return asVelosRuntimeActor({
       sub: conv.ownerSub,
       ...(conv.organizationId === null ? {} : { organizationId: conv.organizationId }),
       ...(conv.projectId === null ? {} : { keyProjectId: conv.projectId }),
       claims: {},
-    }
+    })
   }
 
   // ── Model selection & conversation CRUD ───────────────────────────────────
@@ -657,6 +660,11 @@ export class VelosService {
     body: { text: string; model?: VelosModelRef },
   ): Promise<{ conversationId: string; messageId: string; state: VelosState }> {
     const conv = await this.assertOwned(user, await this.store.getConversation(id))
+    // Re-verify current project membership before sending/resuming so a user
+    // removed from a project cannot resume an old conversation and regain access.
+    if (conv.projectId !== null) {
+      await this.projects.resolveForCreate(user, conv.projectId)
+    }
     const ref =
       body.model ??
       (conv.providerId && conv.modelId ? { providerId: conv.providerId, modelId: conv.modelId } : undefined)
@@ -751,7 +759,7 @@ export class VelosService {
     let reason: string | null = 'the sandbox connectivity check timed out'
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
-        const result = await this.sandboxes.runCommand(user, target.sandboxId, {
+        const result = await this.sandboxes.runCommand(asVelosRuntimeActor(user), target.sandboxId, {
           command,
           timeoutMs: 12_000,
           background: false,
@@ -781,7 +789,11 @@ export class VelosService {
     ref: VelosModelRef,
     selected: VelosResolvedRuntimeModel,
     credentialId: string | null,
+    depth = 0,
   ): Promise<{ conv: VelosConversationRecord; target: OpencodeTarget }> {
+    if (depth > 2) {
+      throw new VelosConflictError('conversation state changed concurrently — retry shortly')
+    }
     if (conv.startupId !== null && conv.state !== 'starting') {
       throw new VelosConflictError('The previous runtime is still being saved. Retry shortly.')
     }
@@ -791,7 +803,7 @@ export class VelosService {
 
     if (conv.state === 'active') {
       try {
-        const detail = await this.sandboxes.getSandbox(user, conv.sandboxId!)
+        const detail = await this.sandboxes.getSandbox(asVelosRuntimeActor(user), conv.sandboxId!)
         if (detail.state === 'paused') {
           return this.resumeSandbox(user, conv, ref, selected, credentialId, true)
         }
@@ -866,7 +878,7 @@ export class VelosService {
 
   private async retireSandbox(user: AuthenticatedUser, sandboxId: string): Promise<void> {
     try {
-      await this.sandboxes.killSandbox(user, sandboxId)
+      await this.sandboxes.killSandbox(asVelosRuntimeActor(user), sandboxId)
     } catch (error) {
       if (!isSandboxGone(error)) throw error
     }
@@ -879,7 +891,7 @@ export class VelosService {
     if (conv.sandboxId === null || conv.serverPassword === null) {
       throw new VelosConflictError('conversation has no live sandbox')
     }
-    const preview = await this.sandboxes.getPreviewUrls(user, conv.sandboxId)
+    const preview = await this.sandboxes.getPreviewUrls(asVelosRuntimeActor(user), conv.sandboxId)
     return {
       sandboxId: conv.sandboxId,
       domain: preview.domain,
@@ -953,10 +965,11 @@ export class VelosService {
         )
       })
 
+    const runtimeActor = asVelosRuntimeActor(user)
     for (let attempt = 1; attempt <= AGENT_START_ATTEMPTS; attempt += 1) {
       await this.assertStartup(conversationId, startupId)
       try {
-        const started = await this.sandboxes.startCommand(user, sandboxId, {
+        const started = await this.sandboxes.startCommand(runtimeActor, sandboxId, {
           command,
           cwd: '/workspace',
           timeoutMs,
@@ -973,7 +986,7 @@ export class VelosService {
         while (Date.now() < deadline) {
           await this.assertStartup(conversationId, startupId)
           try {
-            const processes = (await this.sandboxes.listProcesses(user, sandboxId)).processes
+            const processes = (await this.sandboxes.listProcesses(runtimeActor, sandboxId)).processes
             const existing = findLaunched(processes)
             if (existing) {
               this.log.warn(
@@ -985,7 +998,7 @@ export class VelosService {
 
             await backgroundDelay(AGENT_START_RETRY_DELAY_MS)
             await this.assertStartup(conversationId, startupId)
-            const confirmation = (await this.sandboxes.listProcesses(user, sandboxId)).processes
+            const confirmation = (await this.sandboxes.listProcesses(runtimeActor, sandboxId)).processes
             const recovered = findLaunched(confirmation)
             if (recovered) {
               this.log.warn(
@@ -1043,8 +1056,9 @@ export class VelosService {
     )
     if (claimed === null) {
       const latest = await this.store.getConversation(conv.id)
-      if (latest?.state === 'active' && latest.sandboxId !== null && latest.opencodeSessionId !== null) {
-        return { conv: latest, target: await this.acquireTarget(user, latest) }
+      if (latest === null) throw new VelosNotFoundError()
+      if (latest.state === 'active' && latest.sandboxId !== null && latest.opencodeSessionId !== null) {
+        return this.ensureLive(user, latest, ref, selected, credentialId, 1)
       }
       throw new VelosConflictError('conversation is starting — retry shortly')
     }
@@ -1153,7 +1167,7 @@ export class VelosService {
         serverPassword,
       )
 
-      const preview = await this.sandboxes.getPreviewUrls(user, sandboxId)
+      const preview = await this.sandboxes.getPreviewUrls(asVelosRuntimeActor(user), sandboxId)
       const target: OpencodeTarget = {
         sandboxId,
         domain: preview.domain,
@@ -1162,12 +1176,13 @@ export class VelosService {
       }
       await this.pollHealth(target, async () => {
         await this.assertStartup(conv.id, startupId)
-        const detail = await this.sandboxes.getSandbox(user, sandboxId!)
+        const runtimeActor = asVelosRuntimeActor(user)
+        const detail = await this.sandboxes.getSandbox(runtimeActor, sandboxId!)
         if (detail.state === 'paused') {
           throw new VelosUpstreamError('the agent sandbox was paused during startup; check its runtime status')
         }
         if (detail.state !== 'running') return
-        const output = process.captured ? await this.sandboxes.commandStatus(user, sandboxId!, process.pid) : null
+        const output = process.captured ? await this.sandboxes.commandStatus(runtimeActor, sandboxId!, process.pid) : null
         if (output !== null && !output.running) {
           if (output.exitCode === 127) {
             throw new VelosUpstreamError(
@@ -1260,6 +1275,7 @@ export class VelosService {
     selected: VelosResolvedRuntimeModel,
     credentialId: string | null,
     nativePaused = false,
+    depth = 0,
   ): Promise<{ conv: VelosConversationRecord; target: OpencodeTarget }> {
     const startupId = randomBase62(24)
     const claimed = await this.store.transitionState(
@@ -1274,13 +1290,16 @@ export class VelosService {
         runtimeRenewAt: null,
       },
       this.now(),
+      conv.startupId,
     )
     if (claimed === null) {
       const latest = await this.store.getConversation(conv.id)
-      return this.ensureLive(user, latest ?? conv, ref, selected, credentialId)
+      if (latest === null) throw new VelosNotFoundError()
+      return this.ensureLive(user, latest, ref, selected, credentialId, depth + 1)
     }
 
     let stage = 'agent server readiness'
+    let vmResumed = false
     try {
       if (conv.state === 'paused' || nativePaused) {
         await this.sandboxes.resume(
@@ -1288,9 +1307,10 @@ export class VelosService {
           claimed.sandboxId!,
           { timeoutSeconds: this.sandboxTimeoutSeconds } as ResumeBody,
         )
+        vmResumed = true
       } else {
         await this.sandboxes.setSandboxTimeout(
-          user,
+          asVelosRuntimeActor(user),
           claimed.sandboxId!,
           this.sandboxTimeoutSeconds,
           claimed.runtimeExpiresAt!,
@@ -1337,11 +1357,19 @@ export class VelosService {
     } catch (error) {
       if (!isSandboxGone(error) && !isSandboxHardDeadlineExpired(error)) {
         const failure = this.mapUpstream(error, `agent resume failed during ${stage}`)
+        // If the VM is already running (either originally active or already resumed),
+        // roll back to 'active' with a fresh runtimeRenewAt so supervision & idle
+        // reaping still govern the live VM instead of losing track of it.
+        const rollbackState = vmResumed || conv.state === 'active' ? 'active' : conv.state
         await this.store.transitionState(
           conv.id,
           'starting',
-          conv.state,
-          { startupId: null, lastError: this.errMsg(failure) },
+          rollbackState,
+          {
+            startupId: null,
+            lastError: this.errMsg(failure),
+            ...(rollbackState === 'active' ? { runtimeRenewAt: this.now() + 30_000 } : {}),
+          },
           this.now(),
           startupId,
         )
@@ -1385,10 +1413,11 @@ export class VelosService {
     let lastError: unknown
     while (this.now() < deadline) {
       try {
-        const detail = await this.sandboxes.getSandbox(user, sandboxId)
+        const runtimeActor = asVelosRuntimeActor(user)
+        const detail = await this.sandboxes.getSandbox(runtimeActor, sandboxId)
         if (detail.state === 'paused') {
           try {
-            await this.sandboxes.resume(user, sandboxId, {} as ResumeBody)
+            await this.sandboxes.resume(runtimeActor, sandboxId, {} as ResumeBody)
           } catch (resumeError) {
             if (isSandboxGone(resumeError)) throw resumeError
           }
@@ -1397,7 +1426,7 @@ export class VelosService {
           await sleep(300)
           continue
         }
-        await this.sandboxes.updateNetwork(user, sandboxId, policy)
+        await this.sandboxes.updateNetwork(runtimeActor, sandboxId, policy)
         return true
       } catch (error) {
         if (isSandboxGone(error)) throw new VelosUpstreamError('the agent sandbox was torn down during startup')
@@ -1453,8 +1482,19 @@ export class VelosService {
   ): Promise<VelosConversationRecord> {
     if (conv.sandboxId === null || conv.serverPassword === null) return conv
     const sandboxId = conv.sandboxId
-    const serverPassword = this.cipher.open(conv.serverPassword)
-    let result = conv
+    // Rotate serverPassword on every restart so pollHealth can never mistakenly
+    // authenticate against a lingering stale OpenCode process holding old secrets.
+    const serverPassword = randomBase62(43)
+    const rotated = await this.store.transitionState(
+      conv.id,
+      'starting',
+      'starting',
+      { serverPassword: this.cipher.seal(serverPassword) },
+      this.now(),
+      conv.startupId,
+    )
+    if (rotated === null) throw new VelosConflictError('agent startup was cancelled')
+    let result = rotated
     let mcpToken: string | undefined
     let aiToken = ''
 
@@ -1515,15 +1555,16 @@ export class VelosService {
     )
     if (conv.startupId !== null) await this.assertStartup(conv.id, conv.startupId)
 
-    await this.sandboxes.runCommand(user, sandboxId, {
+    const runtimeActor = asVelosRuntimeActor(user)
+    await this.sandboxes.runCommand(runtimeActor, sandboxId, {
       command:
-        "pkill -f 'opencode serv[e]' || true; for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30; do pgrep -f 'opencode serv[e]' >/dev/null || break; sleep 0.1; done",
+        "pkill -f 'opencode serv[e]' || true; for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30; do pgrep -f 'opencode serv[e]' >/dev/null || break; sleep 0.1; done; pkill -9 -f 'opencode serv[e]' || true",
       cwd: '/workspace',
       timeoutMs: 10_000,
       background: false,
       stdin: false,
     })
-    await this.sandboxes.startCommand(user, sandboxId, {
+    await this.sandboxes.startCommand(runtimeActor, sandboxId, {
       command: launch.command,
       cwd: '/workspace',
       timeoutMs: Math.max(1, conv.runtimeExpiresAt! - this.now()),
@@ -1898,7 +1939,14 @@ export class VelosService {
       await this.revokeMcpKey(conv)
       await this.sandboxes.pause(this.syntheticUser(conv), conv.sandboxId)
       await this.store.transitionState(id, 'paused', 'paused', { startupId: null }, this.now(), cleanupId)
-    } catch {
+    } catch (error) {
+      if (error instanceof AppError && (error.code === 'quota_exceeded' || error.statusCode === 402 || error.statusCode === 429)) {
+        // Paused-machine cap or wallet policy prevents pausing — stop & kill cleanly so compute never burns indefinitely.
+        await this.store.transitionState(id, 'paused', 'paused', { startupId: null }, this.now(), cleanupId)
+        const latest = await this.store.getConversation(id)
+        if (latest) await this.stopConversation(this.syntheticUser(latest), latest)
+        return
+      }
       await this.store.transitionState(
         id,
         'paused',
@@ -2030,7 +2078,7 @@ export class VelosService {
         }
         return
       }
-      if (error instanceof AppError && [400, 402, 403].includes(error.statusCode)) {
+      if (error instanceof AppError && ([400, 402, 403].includes(error.statusCode) || error.code === 'quota_exceeded')) {
         await this.pauseRuntime(
           claim,
           'This run was paused because access could not be renewed. Your workspace is saved.',
@@ -2063,6 +2111,12 @@ export class VelosService {
         resourceId: claim.id,
       })
     } catch (error) {
+      if (error instanceof AppError && (error.code === 'quota_exceeded' || error.statusCode === 402 || error.statusCode === 429)) {
+        await this.store.transitionState(claim.id, 'paused', 'paused', { startupId: null }, this.now(), cleanupId)
+        const latest = await this.store.getConversation(claim.id)
+        if (latest) await this.stopConversation(this.syntheticUser(latest), latest)
+        return
+      }
       await this.store.transitionState(
         claim.id,
         'paused',

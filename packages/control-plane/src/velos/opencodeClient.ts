@@ -105,15 +105,10 @@ export class OpencodeClient {
       body: body === undefined ? undefined : JSON.stringify(body),
       signal: AbortSignal.timeout(timeoutMs),
     })
-    if (!res.ok) {
-      const text = maxResponseBytes === undefined ? await res.text().catch(() => '') : ''
-      if (maxResponseBytes !== undefined) await res.body?.cancel().catch(() => {})
-      throw new OpencodeHttpError(res.status, `opencode ${method} ${path} → ${res.status}`, text)
-    }
-    if (res.status === 204) return undefined as T
-    if (maxResponseBytes !== undefined) {
+    const effectiveMaxBytes = maxResponseBytes ?? 16 * 1024 * 1024
+    const readBounded = async (limit: number): Promise<Buffer> => {
       const reader = res.body?.getReader()
-      if (!reader) throw new Error('opencode returned no status body')
+      if (!reader) return Buffer.alloc(0)
       const chunks: Uint8Array[] = []
       let length = 0
       try {
@@ -121,14 +116,39 @@ export class OpencodeClient {
           const chunk = await reader.read()
           if (chunk.done) break
           length += chunk.value.byteLength
-          if (length > maxResponseBytes) { await reader.cancel(); throw new Error('opencode status response exceeded its limit') }
+          if (length > limit) {
+            await reader.cancel().catch(() => {})
+            throw new Error('opencode response exceeded its size limit')
+          }
           chunks.push(chunk.value)
         }
-      } finally { reader.releaseLock() }
-      return JSON.parse(Buffer.concat(chunks).toString('utf8')) as T
+      } finally {
+        reader.releaseLock()
+      }
+      return Buffer.concat(chunks)
+    }
+    if (!res.ok) {
+      let text = ''
+      if (maxResponseBytes === undefined) {
+        try {
+          text = (await readBounded(64 * 1024)).toString('utf8')
+        } catch {
+          text = ''
+        }
+      } else {
+        await res.body?.cancel().catch(() => {})
+      }
+      throw new OpencodeHttpError(res.status, `opencode ${method} ${path} → ${res.status}`, text)
+    }
+    if (res.status === 204) return undefined as T
+    const buf = await readBounded(effectiveMaxBytes)
+    if (maxResponseBytes !== undefined) {
+      if (buf.length === 0) throw new Error('opencode returned no status body')
+      return JSON.parse(buf.toString('utf8')) as T
     }
     const contentType = res.headers.get('content-type') ?? ''
-    return (contentType.includes('application/json') ? await res.json() : await res.text()) as T
+    const text = buf.toString('utf8')
+    return (contentType.includes('application/json') ? JSON.parse(text) : text) as T
   }
 
   /** Require the documented health payload, not merely a reachable HTTP port. */
@@ -376,6 +396,7 @@ export class OpencodeClient {
     headers.set('accept', 'text/event-stream')
     const res = await fetch(`${this.baseUrl(target)}/event`, { method: 'GET', headers, signal })
     if (!res.ok || res.body === null) {
+      await res.body?.cancel().catch(() => {})
       throw new OpencodeHttpError(res.status, `opencode GET /event → ${res.status}`, '')
     }
     const reader = res.body.getReader()

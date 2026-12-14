@@ -112,6 +112,7 @@ export function parseOssConfig(source: NodeJS.ProcessEnv = process.env) {
     'WEBHOOK_ATTEMPT_TIMEOUT_MS',
     'SCHEDULES_POLL_MS',
     'MCP_PUBLIC_URL',
+    'PREVIEW_PUBLIC_URL',
     'CUBE_TEMPLATE_ID',
     'VELOS_TEMPLATE_ID',
     'VELOS_DEFAULT_MODEL_ID',

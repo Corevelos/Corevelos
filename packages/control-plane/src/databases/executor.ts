@@ -303,40 +303,194 @@ export class CubeGuestDatabaseExecutor implements DatabaseExecutor {
     return res.extensions
   }
 
-  listTables(
+  async listTables(
     target: DatabaseExecTarget,
     options: { schema?: string },
   ): Promise<{ schemas: string[]; tables: DatabaseTableSummary[] }> {
-    return this.invoke<{ schemas: string[]; tables: DatabaseTableSummary[] }>(
-      target,
-      'studio-tables',
-      { databaseName: target.databaseName, ...options },
-      20_000,
-    )
+    if (options.schema) assertUserSchemaAllowed(options.schema)
+    const schemaFilter = options.schema ? quoteSqlLiteral(options.schema) : null
+    // Run via customer-role readOnly SQL query (non-superuser) — avoids both
+    // superuser catalog execution and psycopg2's `%` formatting pitfall on LIKE 'pg_%'.
+    const [schemasRes, tablesRes] = await Promise.all([
+      this.runQuery(target, {
+        sql: `SELECT nspname FROM pg_namespace WHERE left(nspname, 3) <> 'pg_' AND nspname <> 'information_schema' ORDER BY CASE WHEN nspname = 'public' THEN 0 ELSE 1 END, nspname`,
+        readOnly: true,
+        maxRows: 500,
+        timeoutMs: 10_000,
+      }),
+      this.runQuery(target, {
+        sql: `SELECT n.nspname AS schema_name,
+                     c.relname AS table_name,
+                     CASE c.relkind
+                       WHEN 'r' THEN 'table'
+                       WHEN 'p' THEN 'table'
+                       WHEN 'v' THEN 'view'
+                       WHEN 'm' THEN 'materialized_view'
+                       ELSE 'table'
+                     END AS kind,
+                     GREATEST(COALESCE(c.reltuples::bigint, 0), 0)::bigint AS estimated_rows,
+                     COALESCE(pg_total_relation_size(c.oid), 0)::bigint AS total_bytes,
+                     COALESCE(
+                       (SELECT json_agg(a.attname::text ORDER BY array_position(i.indkey::int2[], a.attnum))
+                        FROM pg_index i
+                        JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = ANY(i.indkey::int2[])
+                        WHERE i.indrelid = c.oid AND i.indisprimary),
+                       '[]'::json
+                     ) AS pk_columns
+              FROM pg_class c
+              JOIN pg_namespace n ON n.oid = c.relnamespace
+              WHERE c.relkind IN ('r', 'p', 'v', 'm')
+                AND left(n.nspname, 3) <> 'pg_'
+                AND n.nspname <> 'information_schema'
+                ${schemaFilter ? `AND n.nspname = ${schemaFilter}` : ''}
+              ORDER BY n.nspname, c.relname`,
+        readOnly: true,
+        maxRows: 1_000,
+        timeoutMs: 15_000,
+      }),
+    ])
+    return {
+      schemas: schemasRes.rows.map((r) => String(r.nspname)),
+      tables: tablesRes.rows.map((r) => ({
+        schema: String(r.schema_name),
+        name: String(r.table_name),
+        kind: (r.kind === 'view' || r.kind === 'materialized_view' ? r.kind : 'table') as
+          | 'table'
+          | 'view'
+          | 'materialized_view',
+        estimatedRows: Number(r.estimated_rows ?? 0),
+        totalBytes: Number(r.total_bytes ?? 0),
+        primaryKeyColumns: Array.isArray(r.pk_columns) ? r.pk_columns.map(String) : [],
+      })),
+    }
   }
 
-  getTableDetail(
+  async getTableDetail(
     target: DatabaseExecTarget,
     options: { schema: string; table: string },
   ): Promise<DatabaseTableDetail> {
-    return this.invoke<DatabaseTableDetail>(
-      target,
-      'studio-table-detail',
-      { databaseName: target.databaseName, ...options },
-      20_000,
-    )
+    assertUserSchemaAllowed(options.schema)
+    const qSchema = quoteSqlLiteral(options.schema)
+    const qTable = quoteSqlLiteral(options.table)
+    const [metaRes, colsRes, idxRes] = await Promise.all([
+      this.runQuery(target, {
+        sql: `SELECT CASE c.relkind WHEN 'v' THEN 'view' WHEN 'm' THEN 'materialized_view' ELSE 'table' END AS kind,
+                     GREATEST(COALESCE(c.reltuples::bigint, 0), 0)::bigint AS estimated_rows,
+                     COALESCE(pg_total_relation_size(c.oid), 0)::bigint AS total_bytes
+              FROM pg_class c
+              JOIN pg_namespace n ON n.oid = c.relnamespace
+              WHERE n.nspname = ${qSchema} AND c.relname = ${qTable}`,
+        readOnly: true,
+        maxRows: 1,
+        timeoutMs: 10_000,
+      }),
+      this.runQuery(target, {
+        sql: `SELECT a.attname,
+                     pg_catalog.format_type(a.atttypid, a.atttypmod) AS data_type,
+                     NOT a.attnotnull AS nullable,
+                     pg_catalog.pg_get_expr(ad.adbin, ad.adrelid) AS default_value,
+                     COALESCE(EXISTS (
+                       SELECT 1 FROM pg_index i WHERE i.indrelid = c.oid AND i.indisprimary AND a.attnum = ANY(i.indkey)
+                     ), false) AS is_pk,
+                     a.attnum AS ordinal_position
+              FROM pg_attribute a
+              JOIN pg_class c ON c.oid = a.attrelid
+              JOIN pg_namespace n ON n.oid = c.relnamespace
+              LEFT JOIN pg_attrdef ad ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum
+              WHERE n.nspname = ${qSchema} AND c.relname = ${qTable} AND a.attnum > 0 AND NOT a.attisdropped
+              ORDER BY a.attnum`,
+        readOnly: true,
+        maxRows: 500,
+        timeoutMs: 10_000,
+      }),
+      this.runQuery(target, {
+        sql: `SELECT ic.relname AS name,
+                     pg_get_indexdef(i.indexrelid) AS definition,
+                     i.indisunique AS is_unique,
+                     i.indisprimary AS is_primary
+              FROM pg_index i
+              JOIN pg_class c ON c.oid = i.indrelid
+              JOIN pg_namespace n ON n.oid = c.relnamespace
+              JOIN pg_class ic ON ic.oid = i.indexrelid
+              WHERE n.nspname = ${qSchema} AND c.relname = ${qTable}
+              ORDER BY ic.relname`,
+        readOnly: true,
+        maxRows: 200,
+        timeoutMs: 10_000,
+      }),
+    ])
+    const meta = metaRes.rows[0]
+    if (!meta) throw notFound(`Table ${options.schema}.${options.table} not found`)
+    const columns = colsRes.rows.map((r) => ({
+      name: String(r.attname),
+      dataType: String(r.data_type),
+      nullable: Boolean(r.nullable),
+      defaultValue: r.default_value === null || r.default_value === undefined ? null : String(r.default_value),
+      isPrimaryKey: Boolean(r.is_pk),
+      ordinalPosition: Number(r.ordinal_position),
+    }))
+    const primaryKeyColumns = columns.filter((c) => c.isPrimaryKey).map((c) => c.name)
+    return {
+      schema: options.schema,
+      name: options.table,
+      kind: (meta.kind === 'view' || meta.kind === 'materialized_view' ? meta.kind : 'table') as
+        | 'table'
+        | 'view'
+        | 'materialized_view',
+      estimatedRows: Number(meta.estimated_rows ?? 0),
+      totalBytes: Number(meta.total_bytes ?? 0),
+      primaryKeyColumns,
+      columns,
+      indexes: idxRes.rows.map((r) => ({
+        name: String(r.name),
+        definition: String(r.definition),
+        isUnique: Boolean(r.is_unique),
+        isPrimary: Boolean(r.is_primary),
+      })),
+    }
   }
 
-  listTableRows(
+  async listTableRows(
     target: DatabaseExecTarget,
     options: { schema: string; table: string; limit: number; offset: number; orderBy?: string; orderDir: 'asc' | 'desc' },
   ): Promise<ListDatabaseTableRowsResponse> {
-    return this.invoke<ListDatabaseTableRowsResponse>(
-      target,
-      'studio-rows',
-      { databaseName: target.databaseName, ...options },
-      25_000,
-    )
+    assertUserSchemaAllowed(options.schema)
+    // SECURITY: Always execute Studio row reads as the non-superuser customer role
+    // so SECURITY INVOKER views/functions can never escalate to `postgres` superuser.
+    const detail = await this.getTableDetail(target, { schema: options.schema, table: options.table })
+    const colSet = new Set(detail.columns.map((c) => c.name))
+    const orderCol = options.orderBy ?? detail.primaryKeyColumns[0]
+    if (orderCol && !colSet.has(orderCol)) throw badRequest(`Unknown column: ${orderCol}`)
+    const safeLimit = Math.max(1, Math.min(200, Math.floor(options.limit)))
+    const safeOffset = Math.max(0, Math.floor(options.offset))
+    const qTable = `${quoteIdent(options.schema)}.${quoteIdent(options.table)}`
+    const orderClause = orderCol
+      ? ` ORDER BY ${quoteIdent(orderCol)} ${options.orderDir === 'desc' ? 'DESC' : 'ASC'}`
+      : ''
+    const [countRes, rowsRes] = await Promise.all([
+      this.runQuery(target, {
+        sql: `SELECT count(*)::bigint AS total FROM ${qTable}`,
+        readOnly: true,
+        maxRows: 1,
+        timeoutMs: 15_000,
+      }),
+      this.runQuery(target, {
+        sql: `SELECT * FROM ${qTable}${orderClause} LIMIT ${safeLimit} OFFSET ${safeOffset}`,
+        readOnly: true,
+        maxRows: safeLimit,
+        timeoutMs: 15_000,
+      }),
+    ])
+    return {
+      schema: options.schema,
+      table: options.table,
+      columns: detail.columns,
+      primaryKeyColumns: detail.primaryKeyColumns,
+      rows: rowsRes.rows,
+      totalRows: Number(countRes.rows[0]?.total ?? 0),
+      limit: safeLimit,
+      offset: safeOffset,
+    }
   }
 
   insertRow(
@@ -404,6 +558,17 @@ export class CubeGuestDatabaseExecutor implements DatabaseExecutor {
     const res = await this.invoke<{ lines: string[] }>(target, 'logs', { tail }, 15_000)
     return res.lines
   }
+}
+
+function assertUserSchemaAllowed(schema: string): void {
+  const lower = schema.toLowerCase()
+  if (lower === 'pg_catalog' || lower === 'information_schema' || lower.startsWith('pg_')) {
+    throw badRequest(`System schema '${schema}' is not accessible through Database Studio.`)
+  }
+}
+
+function quoteSqlLiteral(value: string): string {
+  return `'${value.replaceAll("'", "''")}'`
 }
 
 function quoteIdent(ident: string): string {
@@ -570,6 +735,17 @@ export function splitPostgresStatements(sql: string): string[] {
         }
       }
       if (!closed) throw badRequest('Unterminated quoted identifier in SQL query.')
+      continue
+    }
+
+    // Unquoted SQL identifier (`[A-Za-z_\x80-\xff][A-Za-z0-9_$\x80-\xff]*`):
+    // consume as one token so embedded `$` (e.g. `a$b$`) is never misparsed
+    // as the start of a dollar-quoted string.
+    if (/[A-Za-z_\x80-\xff]/.test(ch)) {
+      const start = i
+      i++
+      while (i < n && /[A-Za-z0-9_$\x80-\xff]/.test(sql[i]!)) i++
+      current += sql.slice(start, i)
       continue
     }
 
@@ -907,6 +1083,7 @@ export class DirectPgDatabaseExecutor implements DatabaseExecutor {
     _target: DatabaseExecTarget,
     options: { schema: string; table: string },
   ): Promise<DatabaseTableDetail> {
+    assertUserSchemaAllowed(options.schema)
     const meta = await this.pool.query<{
       kind: 'table' | 'view' | 'materialized_view'
       estimated_rows: string
@@ -959,6 +1136,7 @@ export class DirectPgDatabaseExecutor implements DatabaseExecutor {
     _target: DatabaseExecTarget,
     options: { schema: string; table: string; limit: number; offset: number; orderBy?: string; orderDir: 'asc' | 'desc' },
   ): Promise<ListDatabaseTableRowsResponse> {
+    assertUserSchemaAllowed(options.schema)
     const { columns, primaryKeyColumns } = await this.fetchColumns(options.schema, options.table)
     if (columns.length === 0) throw notFound(`Table ${options.schema}.${options.table} not found`)
     const colSet = new Set(columns.map((c) => c.name))
@@ -1007,10 +1185,19 @@ export class DirectPgDatabaseExecutor implements DatabaseExecutor {
     _target: DatabaseExecTarget,
     options: { schema: string; table: string; primaryKey: Record<string, unknown>; values: Record<string, unknown> },
   ): Promise<DatabaseTableMutationResponse> {
+    assertUserSchemaAllowed(options.schema)
     const setKeys = Object.keys(options.values)
     const pkKeys = Object.keys(options.primaryKey)
     if (setKeys.length === 0) throw badRequest('values must include at least one column to update.')
     if (pkKeys.length === 0) throw badRequest('primaryKey must identify the row to update.')
+    const { primaryKeyColumns } = await this.fetchColumns(options.schema, options.table)
+    if (primaryKeyColumns.length === 0) {
+      throw badRequest(`Table ${options.schema}.${options.table} has no primary key and cannot be updated via Studio row editor.`)
+    }
+    const expectedPk = new Set(primaryKeyColumns)
+    if (pkKeys.length !== expectedPk.size || !pkKeys.every((k) => expectedPk.has(k))) {
+      throw badRequest(`primaryKey must match the table's exact primary key columns (${primaryKeyColumns.join(', ')}).`)
+    }
     for (const k of pkKeys) {
       if (options.primaryKey[k] === null || options.primaryKey[k] === undefined) {
         throw badRequest(`Primary key column '${k}' cannot be null or undefined.`)
@@ -1034,8 +1221,17 @@ export class DirectPgDatabaseExecutor implements DatabaseExecutor {
     _target: DatabaseExecTarget,
     options: { schema: string; table: string; primaryKey: Record<string, unknown> },
   ): Promise<DatabaseTableMutationResponse> {
+    assertUserSchemaAllowed(options.schema)
     const pkKeys = Object.keys(options.primaryKey)
     if (pkKeys.length === 0) throw badRequest('primaryKey must identify the row to delete.')
+    const { primaryKeyColumns } = await this.fetchColumns(options.schema, options.table)
+    if (primaryKeyColumns.length === 0) {
+      throw badRequest(`Table ${options.schema}.${options.table} has no primary key and cannot be deleted via Studio row editor.`)
+    }
+    const expectedPk = new Set(primaryKeyColumns)
+    if (pkKeys.length !== expectedPk.size || !pkKeys.every((k) => expectedPk.has(k))) {
+      throw badRequest(`primaryKey must match the table's exact primary key columns (${primaryKeyColumns.join(', ')}).`)
+    }
     for (const k of pkKeys) {
       if (options.primaryKey[k] === null || options.primaryKey[k] === undefined) {
         throw badRequest(`Primary key column '${k}' cannot be null or undefined.`)
@@ -1070,7 +1266,13 @@ export class DirectPgDatabaseExecutor implements DatabaseExecutor {
         await client.query(`SET LOCAL search_path TO ${quoteIdent(this.defaultSchema)}, public`)
       }
       await client.query(`SET LOCAL statement_timeout = ${Math.max(500, Math.min(30_000, Math.floor(options.timeoutMs)))}`)
-      const rawRes = await client.query({ text: sqlToRun, rowMode: 'array' })
+      // Use Extended Query Protocol (`values: []`) for readOnly queries so PostgreSQL
+      // itself enforces single-statement execution at the wire protocol level.
+      const rawRes = await client.query(
+        options.readOnly
+          ? { text: sqlToRun, values: [], rowMode: 'array' }
+          : { text: sqlToRun, rowMode: 'array' },
+      )
       // Never commit a readOnly query (rollback guarantees zero side effects even from volatile funcs).
       await client.query(options.readOnly ? 'ROLLBACK' : 'COMMIT')
       const durationMs = Math.round((performance.now() - t0) * 100) / 100
