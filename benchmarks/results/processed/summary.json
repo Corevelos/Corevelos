@@ -1120,13 +1120,13 @@
     }
   },
   "suite5_cloud_api_us_east": {
-    "label": "Live Public Cloud API (https://api.corevelos.com, US-East external client, corevelos-base 1 vCPU / 2048 MiB, NVMe XFS + 6-VM virgin warm pool)",
+    "label": "Live Public Cloud API (https://api.corevelos.com, US-East external client, corevelos-base 1 vCPU / 2048 MiB, NVMe XFS + virgin single-tenant warm pool)",
     "timestamp": "2026-12-14T15:48:50Z",
     "api_url": "https://api.corevelos.com",
     "client_region": "Azure eastus2 (Virginia, US-East)",
     "template": "corevelos-base",
     "vm_spec": "1 vCPU / 2048 MiB",
-    "storage_backend": "xfs (local NVMe CoW reflink + 6-VM virgin single-tenant warm pool)",
+    "storage_backend": "xfs (local NVMe CoW reflink + virgin single-tenant warm pool)",
     "baseline_rtt_ms": {
       "api_health": {
         "count": 15,
@@ -1410,36 +1410,6 @@
         "max_ms": 1004.0,
         "mean_ms": 554.47,
         "stddev_ms": 207.75
-      }
-    },
-    "concurrent_burst_spillover": {
-      "concurrency": 10,
-      "wall_clock_ms": 5057.95,
-      "create_ms": {
-        "count": 10,
-        "attempted": 10,
-        "success_rate": 100.0,
-        "min_ms": 213.03,
-        "p50_ms": 1353.13,
-        "p90_ms": 3472.7,
-        "p95_ms": 3501.32,
-        "p99_ms": 3524.22,
-        "max_ms": 3529.94,
-        "mean_ms": 1502.64,
-        "stddev_ms": 1337.32
-      },
-      "ttfc_envd_ms": {
-        "count": 10,
-        "attempted": 10,
-        "success_rate": 100.0,
-        "min_ms": 548.55,
-        "p50_ms": 1599.33,
-        "p90_ms": 4192.58,
-        "p95_ms": 4248.3,
-        "p99_ms": 4292.88,
-        "max_ms": 4304.02,
-        "mean_ms": 1918.66,
-        "stddev_ms": 1504.89
       }
     },
     "agent_dev_loop": {

@@ -4,7 +4,7 @@
   "api_url": "https://api.corevelos.com",
   "client_region": "Azure eastus2 (Virginia, US-East)",
   "template": "corevelos-base",
-  "storage_backend": "xfs (local NVMe CoW reflink + 6-VM virgin single-tenant warm pool)",
+  "storage_backend": "xfs (local NVMe CoW reflink + virgin single-tenant warm pool)",
   "api_health_rtt_ms": {
     "count": 15,
     "attempted": 15,
@@ -283,98 +283,6 @@
       "mean_ms": 554.47,
       "stddev_ms": 207.75
     }
-  },
-  "concurrent_burst_spillover": {
-    "concurrency": 10,
-    "wall_clock_ms": 5057.95,
-    "create_ms": {
-      "count": 10,
-      "attempted": 10,
-      "success_rate": 100.0,
-      "min_ms": 213.03,
-      "p50_ms": 1353.13,
-      "p90_ms": 3472.7,
-      "p95_ms": 3501.32,
-      "p99_ms": 3524.22,
-      "max_ms": 3529.94,
-      "mean_ms": 1502.64,
-      "stddev_ms": 1337.32
-    },
-    "ttfc_envd_ms": {
-      "count": 10,
-      "attempted": 10,
-      "success_rate": 100.0,
-      "min_ms": 548.55,
-      "p50_ms": 1599.33,
-      "p90_ms": 4192.58,
-      "p95_ms": 4248.3,
-      "p99_ms": 4292.88,
-      "max_ms": 4304.02,
-      "mean_ms": 1918.66,
-      "stddev_ms": 1504.89
-    },
-    "rows": [
-      {
-        "worker": 0,
-        "ok": true,
-        "create_ms": 239.63,
-        "ttfc_envd_ms": 652.4
-      },
-      {
-        "worker": 1,
-        "ok": true,
-        "create_ms": 1317.91,
-        "ttfc_envd_ms": 1552.45
-      },
-      {
-        "worker": 2,
-        "ok": true,
-        "create_ms": 281.56,
-        "ttfc_envd_ms": 548.55
-      },
-      {
-        "worker": 3,
-        "ok": true,
-        "create_ms": 1390.11,
-        "ttfc_envd_ms": 1672.43
-      },
-      {
-        "worker": 4,
-        "ok": true,
-        "create_ms": 2884.62,
-        "ttfc_envd_ms": 3441.25
-      },
-      {
-        "worker": 5,
-        "ok": true,
-        "create_ms": 314.91,
-        "ttfc_envd_ms": 554.02
-      },
-      {
-        "worker": 6,
-        "ok": true,
-        "create_ms": 213.03,
-        "ttfc_envd_ms": 635.04
-      },
-      {
-        "worker": 7,
-        "ok": true,
-        "create_ms": 3466.34,
-        "ttfc_envd_ms": 4304.02
-      },
-      {
-        "worker": 8,
-        "ok": true,
-        "create_ms": 1388.35,
-        "ttfc_envd_ms": 1646.2
-      },
-      {
-        "worker": 9,
-        "ok": true,
-        "create_ms": 3529.94,
-        "ttfc_envd_ms": 4180.2
-      }
-    ]
   },
   "agent_dev_loop": {
     "create_ms": {

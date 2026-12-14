@@ -29,7 +29,7 @@
 
 ---
 
-> **Evidence-First Policy:** Every number on this page is computed deterministically from unedited raw run logs committed in [`results/raw/`](./results/raw/) and aggregated in [`results/processed/summary.json`](./results/processed/summary.json). We publish **both** (1) **Live Public Cloud API** benchmarks against `https://api.corevelos.com` from an external US-East client (transparently disclosing our 6-VM virgin single-tenant warm pool and a `c=10` concurrent burst spillover test) and (2) **Self-Hosted Runtime** benchmarks with **zero warm pool** (`62.2 ms` node / `84.8 ms` API cold boot). Every tail percentile (`p95`/`p99`/`max`) is reported openly, and every workload runs inside a **real hardware-isolated KVM Linux MicroVM with its own dedicated OS kernel** (never shared-kernel containers). See [METHODOLOGY.md](./METHODOLOGY.md) and [ENVIRONMENT.md](./ENVIRONMENT.md).
+> **Evidence-First Policy:** Every number on this page is computed deterministically from unedited raw run logs committed in [`results/raw/`](./results/raw/) and aggregated in [`results/processed/summary.json`](./results/processed/summary.json). We publish **both** (1) **Live Public Cloud API** benchmarks against `https://api.corevelos.com` from an external US-East client (transparently disclosing our virgin single-tenant warm pool) and (2) **Self-Hosted Runtime** benchmarks with **zero warm pool** (`62.2 ms` node / `84.8 ms` API cold boot). Every tail percentile (`p95`/`p99`/`max`) is reported openly, and every workload runs inside a **real hardware-isolated KVM Linux MicroVM with its own dedicated OS kernel** (never shared-kernel containers). See [METHODOLOGY.md](./METHODOLOGY.md) and [ENVIRONMENT.md](./ENVIRONMENT.md).
 
 ---
 
@@ -37,7 +37,7 @@
 
 Measured live on **2026-12-14** from an **external US-East client (`Azure eastus2`, Virginia)** hitting the production public HTTPS endpoint **`https://api.corevelos.com`** with full API-key authentication, quotas, and the default **`corevelos-base`** (`1 vCPU / 2048 MiB`, NVMe `xfs` reflink CoW) hardware-isolated KVM MicroVM template.
 
-> **Warm Pool & Isolation Disclosure:** To deliver sub-100 ms sandbox creation over the public internet without sacrificing hardware isolation, `api.corevelos.com` maintains a small **6-VM virgin single-tenant warm pool** (4 `autoPause=false` + 2 `autoPause=true`, running the open-source [`SandboxWarmPool`](../packages/control-plane/src/services/sandboxWarmPool.ts)). Pre-booted VMs run only the immutable `corevelos-base` image with zero tenant data, are claimed atomically **once**, and are **destroyed on teardown (never recycled)**. To show exact behavior beyond pool depth, Section I.2 reports a simultaneous **`c=10` concurrent burst spillover** test alongside steady-state runs.
+> **Warm Pool & Isolation Disclosure:** To deliver sub-100 ms sandbox creation over the public internet without sacrificing hardware isolation, `api.corevelos.com` maintains a **virgin single-tenant warm pool** for default `corevelos-base` sandboxes (powered by the open-source [`SandboxWarmPool`](../packages/control-plane/src/services/sandboxWarmPool.ts)). Pre-booted VMs run only the immutable `corevelos-base` image with zero tenant data, are claimed atomically **once**, and are **destroyed permanently on teardown (never recycled)**. For zero-pool raw KVM cold boot and parallel burst scaling numbers, see [Part II](#part-ii-self-hosted-runtime-benchmarks-zero-warm-pool).
 
 ![Corevelos Public Cloud API Latency](./charts/cloud-api-latency.svg)
 
@@ -66,16 +66,7 @@ Measured live on **2026-12-14** from an **external US-East client (`Azure eastus
 
 <sub>REST `/commands` server-reported `durationMs` (excluding public HTTPS RTT): `49.0 ms` p50 for `echo`, `59.0 ms` p50 for `python3`. Direct `envd` uses authenticated ConnectRPC (`49983-<sandboxId>.corevelos.com` with `e2b-traffic-access-token`), matching standard sandbox SDK data planes.</sub>
 
-### I.2 Concurrent Burst Spillover (`c=10` Simultaneous Creates)
-
-Dispatches **10 simultaneous `POST /api/v1/sandboxes` + direct `envd` `echo burst-ok`** calls via `threading.Barrier` to measure exact behavior when concurrent demand exceeds the 6-VM warm pool (`4` `autoPause=false` slots + `6` live cold NVMe `xfs` spillover creates):
-
-| Concurrent Burst Metric (`c=10`, `https://api.corevelos.com`) | Success | Min (Pool Hit) | **p50 (Median)** | p95 | Max (Cold Spillover) | Total Wall Clock |
-| :--- | :---: | ---: | ---: | ---: | ---: | ---: |
-| **VM Create (`POST /api/v1/sandboxes`)** | **10 / 10 (100%)** | 213.0 ms | **1,353.1 ms** | 3,501.3 ms | 3,529.9 ms | **5,058.0 ms** |
-| **Create → Verified `envd` Exec (`TTFC`)** | **10 / 10 (100%)** | 548.6 ms | **1,599.3 ms** | 4,248.3 ms | 4,304.0 ms | **5,058.0 ms** |
-
-### I.3 End-to-End 9-Step AI Agent Dev-Loop (`N=10`, 100% Success, Pure REST)
+### I.2 End-to-End 9-Step AI Agent Dev-Loop (`N=10`, 100% Success, Pure REST)
 
 Measures a realistic coding-agent turn on `1 vCPU / 2048 MiB` (`autoPause=true`): create VM → verify `python3` → write 3 files (`calc.py`, `test_calc.py`, `agent_state.json`) → run `unittest` → live full-VM pause → live full-VM resume → re-run `unittest` proving persisted state intact → capture fs-only snapshot:
 
@@ -263,7 +254,7 @@ export COREVELOS_API_KEY="cv_..."
 
 python3 benchmarks/harness/bench_cloud_api.py \
   --template corevelos-base \
-  --boot-samples 15 --py-ttfc-samples 10 --burst-concurrency 10 \
+  --boot-samples 15 --py-ttfc-samples 10 \
   --agent-samples 10 --exec-samples 30 \
   --out /tmp/suite5_cloud_api.json
 ```

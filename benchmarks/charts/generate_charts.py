@@ -387,7 +387,7 @@ def gen_cloud_api_chart(summary: dict, out_path: Path) -> None:
         w,
         h,
         "Corevelos Public Cloud API Latency (https://api.corevelos.com · US-East)",
-        "External client (Azure eastus2) -> corevelos-base (1 vCPU / 2048 MiB KVM, NVMe XFS + 6-VM virgin warm pool) · Lower is faster (ms)",
+        "External client (Azure eastus2) -> corevelos-base (1 vCPU / 2048 MiB KVM, NVMe XFS + virgin single-tenant warm pool) · Lower is faster (ms)",
     )
 
     svg.append(f'<rect x="{w-240}" y="22" width="12" height="12" rx="3" fill="url(#brandGrad)"/>')

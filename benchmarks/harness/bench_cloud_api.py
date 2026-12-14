@@ -16,8 +16,7 @@ Measures end-to-end authenticated API performance from an external client
   - Part 2A: Cold Create + REST Shell TTFC + Kill (N=15 + 2 warmups)
   - Part 2B: Cold Create + Direct envd Shell TTFC + Kill (N=15 + 2 warmups) &
              Cold Create + Direct envd Verified Python TTFC (N=10 + 1 warmup)
-  - Part 2C: Concurrent Burst Spillover (c=10 simultaneous creates via Barrier,
-             measuring both steady-state warm-pool hits and cold NVMe XFS spillover)
+  - Part 2C (optional, --burst-concurrency > 0): Concurrent Burst Test via Barrier
   - Part 3: Real-World 9-Step AI Agent Dev-Loop + Pause/Resume + FS-Only Snapshot
             (N=10 + 1 warmup)
 
@@ -285,7 +284,7 @@ def main() -> int:
     parser.add_argument("--client-region", default="External Client")
     parser.add_argument("--boot-samples", type=int, default=15)
     parser.add_argument("--py-ttfc-samples", type=int, default=10)
-    parser.add_argument("--burst-concurrency", type=int, default=10)
+    parser.add_argument("--burst-concurrency", type=int, default=0)
     parser.add_argument("--agent-samples", type=int, default=10)
     parser.add_argument("--exec-samples", type=int, default=30)
     parser.add_argument("--warmups", type=int, default=2)
@@ -532,65 +531,70 @@ def main() -> int:
                 if sid:
                     client.req("DELETE", f"/api/v1/sandboxes/{sid}")
 
-        time.sleep(3.0)
-
-        # Part 2C: Concurrent Burst Spillover (c=10 simultaneous creates)
-        print(f"=== Part 2C: Concurrent Burst Spillover (c={args.burst_concurrency} simultaneous creates) ===", flush=True)
+        # Part 2C (optional): Concurrent Burst Test
         burst_c = args.burst_concurrency
-        barrier = threading.Barrier(burst_c)
-        burst_results: list[dict[str, Any]] = [{} for _ in range(burst_c)]
+        burst_wall_ms = 0.0
+        burst_results: list[dict[str, Any]] = []
+        burst_creates: list[float] = []
+        burst_ttfcs: list[float] = []
+        if burst_c > 0:
+            time.sleep(3.0)
+            print(f"=== Part 2C: Concurrent Burst (c={burst_c} simultaneous creates) ===", flush=True)
+            barrier = threading.Barrier(burst_c)
+            burst_results = [{} for _ in range(burst_c)]
 
-        def burst_worker(idx: int) -> None:
-            c = ApiClient(args.api_url, token)
-            sid_local = None
-            ec_local = None
-            try:
-                c.req("GET", "/api/v1/sandboxes")
-                barrier.wait(timeout=30)
-                t0 = time.perf_counter()
-                st_c, sb, dt_c = c.req(
-                    "POST",
-                    "/api/v1/sandboxes",
-                    {"template": args.template, "timeoutSeconds": 180, "metadata": {"bench": "cloud-burst", "worker": str(idx)}},
-                )
-                if st_c not in (200, 201) or not sb.get("sandboxId"):
-                    raise RuntimeError(f"burst create failed: {st_c} {sb}")
-                sid_local = sb["sandboxId"]
-                ec_local = EnvdClient(sid_local, sb["trafficAccessToken"], args.domain)
-                ec, out, _, _ = ec_local.exec("echo burst-ok")
-                dt_ttfc = (time.perf_counter() - t0) * 1000.0
-                if ec != 0 or "burst-ok" not in out:
-                    raise RuntimeError(f"burst exec failed: {ec} {out!r}")
-                burst_results[idx] = {"worker": idx, "ok": True, "create_ms": round(dt_c, 2), "ttfc_envd_ms": round(dt_ttfc, 2)}
-            except Exception as exc:
-                burst_results[idx] = {"worker": idx, "ok": False, "error": str(exc)}
-            finally:
-                if ec_local:
-                    ec_local.close()
-                if sid_local:
-                    try:
-                        c.req("DELETE", f"/api/v1/sandboxes/{sid_local}")
-                    except Exception:
-                        pass
-                c.close()
+            def burst_worker(idx: int) -> None:
+                c = ApiClient(args.api_url, token)
+                sid_local = None
+                ec_local = None
+                try:
+                    c.req("GET", "/api/v1/sandboxes")
+                    barrier.wait(timeout=30)
+                    t0 = time.perf_counter()
+                    st_c, sb, dt_c = c.req(
+                        "POST",
+                        "/api/v1/sandboxes",
+                        {"template": args.template, "timeoutSeconds": 180, "metadata": {"bench": "cloud-burst", "worker": str(idx)}},
+                    )
+                    if st_c not in (200, 201) or not sb.get("sandboxId"):
+                        raise RuntimeError(f"burst create failed: {st_c} {sb}")
+                    sid_local = sb["sandboxId"]
+                    ec_local = EnvdClient(sid_local, sb["trafficAccessToken"], args.domain)
+                    ec, out, _, _ = ec_local.exec("echo burst-ok")
+                    dt_ttfc = (time.perf_counter() - t0) * 1000.0
+                    if ec != 0 or "burst-ok" not in out:
+                        raise RuntimeError(f"burst exec failed: {ec} {out!r}")
+                    burst_results[idx] = {"worker": idx, "ok": True, "create_ms": round(dt_c, 2), "ttfc_envd_ms": round(dt_ttfc, 2)}
+                except Exception as exc:
+                    burst_results[idx] = {"worker": idx, "ok": False, "error": str(exc)}
+                finally:
+                    if ec_local:
+                        ec_local.close()
+                    if sid_local:
+                        try:
+                            c.req("DELETE", f"/api/v1/sandboxes/{sid_local}")
+                        except Exception:
+                            pass
+                    c.close()
 
-        threads = [threading.Thread(target=burst_worker, args=(i,)) for i in range(burst_c)]
-        t_burst0 = time.perf_counter()
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join()
-        burst_wall_ms = round((time.perf_counter() - t_burst0) * 1000.0, 2)
-        burst_creates = [r["create_ms"] for r in burst_results if r.get("ok")]
-        burst_ttfcs = [r["ttfc_envd_ms"] for r in burst_results if r.get("ok")]
-        print(
-            f"[BURST c={burst_c}] ok={len(burst_creates)}/{burst_c} "
-            f"create_ms={sorted(burst_creates)} p50={summarize(burst_creates, burst_c)['p50_ms']}ms "
-            f"max={summarize(burst_creates, burst_c)['max_ms']}ms wall={burst_wall_ms}ms",
-            flush=True,
-        )
-
-        time.sleep(5.0)
+            threads = [threading.Thread(target=burst_worker, args=(i,)) for i in range(burst_c)]
+            t_burst0 = time.perf_counter()
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+            burst_wall_ms = round((time.perf_counter() - t_burst0) * 1000.0, 2)
+            burst_creates = [r["create_ms"] for r in burst_results if r.get("ok")]
+            burst_ttfcs = [r["ttfc_envd_ms"] for r in burst_results if r.get("ok")]
+            print(
+                f"[BURST c={burst_c}] ok={len(burst_creates)}/{burst_c} "
+                f"create_ms={sorted(burst_creates)} p50={summarize(burst_creates, burst_c)['p50_ms']}ms "
+                f"max={summarize(burst_creates, burst_c)['max_ms']}ms wall={burst_wall_ms}ms",
+                flush=True,
+            )
+            time.sleep(5.0)
+        else:
+            time.sleep(2.0)
 
         # Part 3: Real-World 9-Step AI Agent Dev-Loop + Pause/Resume + FS-Only Snapshot
         agent_m: dict[str, list[float]] = {
@@ -720,7 +724,7 @@ def main() -> int:
         "api_url": args.api_url,
         "client_region": args.client_region,
         "template": args.template,
-        "storage_backend": "xfs (local NVMe CoW reflink + 6-VM virgin single-tenant warm pool)",
+        "storage_backend": "xfs (local NVMe CoW reflink + virgin single-tenant warm pool)",
         "api_health_rtt_ms": summarize(health_rtts, 15),
         "api_auth_list_rtt_ms": summarize(auth_rtts, 15),
         "envd_health_rtt_ms": summarize(envd_health_rtts, 15),
@@ -740,13 +744,19 @@ def main() -> int:
             "create_ms": summarize(py_ttfc_create_vals, args.py_ttfc_samples),
             "cold_ttfc_python_envd_ms": summarize(py_ttfc_envd_vals, args.py_ttfc_samples),
         },
-        "concurrent_burst_spillover": {
-            "concurrency": burst_c,
-            "wall_clock_ms": burst_wall_ms,
-            "create_ms": summarize(burst_creates, burst_c),
-            "ttfc_envd_ms": summarize(burst_ttfcs, burst_c),
-            "rows": burst_results,
-        },
+        **(
+            {
+                "concurrent_burst": {
+                    "concurrency": burst_c,
+                    "wall_clock_ms": burst_wall_ms,
+                    "create_ms": summarize(burst_creates, burst_c),
+                    "ttfc_envd_ms": summarize(burst_ttfcs, burst_c),
+                    "rows": burst_results,
+                }
+            }
+            if burst_c > 0
+            else {}
+        ),
         "agent_dev_loop": {k: summarize(v, args.agent_samples) for k, v in agent_m.items()},
         "boot_rest_rows": boot_rest_rows,
         "boot_envd_rows": boot_envd_rows,

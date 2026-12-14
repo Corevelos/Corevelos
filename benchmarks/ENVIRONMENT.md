@@ -26,7 +26,7 @@ All benchmark results in [`results/raw/`](./results/raw/) were collected live on
 | **Direct Data-Plane Endpoint** | `https://49983-<sandboxId>.corevelos.com` (ConnectRPC with per-sandbox `e2b-traffic-access-token`) |
 | **External Benchmark Client** | Azure `eastus2` (Virginia, US-East) — separate external client over public internet |
 | **Default Template (`corevelos-base`)** | `1 vCPU / 2048 MiB RAM`, `2 GiB` writable NVMe `xfs` CoW layer, `sandbox-code:latest` |
-| **Virgin Warm Pool (`SANDBOX_WARM_POOL_SIZE`)** | `6` pre-booted immutable `corevelos-base` VMs (`4` `autoPause=false` + `2` `autoPause=true`); single-tenant, claimed once, never recycled |
+| **Virgin Warm Pool (`SandboxWarmPool`)** | Pre-booted immutable `corevelos-base` KVM MicroVMs; single-tenant, claimed once, never recycled across tenants (custom templates/options fall back to cold NVMe `xfs` boots) |
 | **Baseline Measured Client RTTs** | `GET /health` `77.1 ms` p50 · `GET /api/v1/sandboxes` `92.7 ms` p50 · `envd /health` `39.2 ms` p50 |
 
 ---
