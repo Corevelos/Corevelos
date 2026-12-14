@@ -14,7 +14,6 @@ All benchmark results in [`results/raw/`](./results/raw/) were collected live on
 | **Guest Agent (`envd`)** | `v0.5.11` / `v0.9.0-corevelos.7` | ConnectRPC over isolated TAP + `CubeProxy` |
 | **Network Isolation** | `CubeVS` (eBPF virtual switch) + `CubeEgress` (L7 gateway) | Per-VM network namespace & eBPF enforcement |
 | **Base Sandbox Image** | `sandbox-code:latest` (`sha256:467494c3...`) | Python 3.12, POSIX shell, `envd`, `1 GiB` writable CoW layer |
-| **Managed Postgres Image** | `ghcr.io/corevelos/templates/postgres-17:v1` (`sha256:1e55de67...`) | PostgreSQL 17 + PgBouncer + WAL backup agent |
 | **Harness Runtime** | Python `3.12.3` (stdlib only, zero external packages) | Keep-alive HTTP/HTTPS connections |
 
 ---
@@ -30,17 +29,14 @@ All benchmark results in [`results/raw/`](./results/raw/) were collected live on
 
 - **Control Plane ↔ Dedicated Compute Mesh:** Encrypted WireGuard (`wg0`) + VXLAN (`vx0`) overlay connecting GCP `us-east5` (Ohio) and Azure `eastus2` (Virginia):
   - Measured ICMP RTT: **`14.09 ms` avg** (`min 14.02 ms`, `max 14.22 ms`, `0%` packet loss).
-- **Cloud API Client Path (Suite 5):** Executed from Azure `eastus2` over the public internet to `https://api.corevelos.com` (behind Cloudflare Edge Proxy → Managed Fastify 5 Control Plane + PostgreSQL 17 → Runtime Control Plane):
-  - Measured keep-alive `GET /health` RTT (including live runtime probe): **`64.2 ms` p50**.
 
 ---
 
-## 3. Storage Backends Evaluated
+## 3. Storage Backend Evaluated
 
 | Backend | Suites | Architecture | Best Fit |
 | :--- | :--- | :--- | :--- |
 | **`xfs` (`CubeCoW`)** | Suites 1A, 1B, 2, 3, 4 | Local NVMe XFS `reflink=1` (`FICLONE` instant metadata copy-on-write) | Ultra-low-latency AI agent loops, parallel SWE-bench/RLVR evals, single-region & self-hosted deployments |
-| **`cubestor`** | Suite 5 (`corevelos-base`) | Local `cubestord` NVMe-over-TCP overlay (`16` threads, `4` I/O queues) backed by shared JuiceFS + object storage | Cross-node & cross-cloud portable snapshots, live cross-host pause/resume |
 
 ---
 
@@ -48,4 +44,4 @@ All benchmark results in [`results/raw/`](./results/raw/) were collected live on
 
 - **Suites 1A, 1B, 4 (Dedicated Compute Lifecycle & Isolation):** Node A was cordoned (`cubeopscli node isolate`) so the 2-vCPU control plane did not contend with KVM compute; all guest VMs ran on Node B (`mcpu=64000`, `createConcurrent=8` default).
 - **Suites 2 & 3 (Burst Concurrency & 150-VM Density):** Node B quota was set to its maximum validated guard (`mcpu=80000`, `mem=96000Mi`, `mvm=3000`, `createConcurrent=16`) per `Corevelos-runtime/tests/perf/cubebench.sh` guidelines, and restored to defaults immediately after completion.
-- **Suite 2 Multi-Cloud (`suite2_multinode_burst.json`) & Suite 5 (Cloud API):** Both Node A and Node B were active and schedulable (`SchedulingDisabled=false`) with default production quotas.
+- **Suite 2 Multi-Cloud (`suite2_multinode_burst.json`):** Both Node A and Node B were active and schedulable (`SchedulingDisabled=false`) with default production quotas.

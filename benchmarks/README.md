@@ -21,7 +21,7 @@
   <a href="#2-parallel-burst-concurrency-scaling"><strong>Burst Scaling</strong></a> ·
   <a href="#3-single-node-kvm-density--memory-overhead"><strong>Density</strong></a> ·
   <a href="#4-hardware-isolated-kvm-guest-vs-bare-host"><strong>Guest vs. Host</strong></a> ·
-  <a href="#5-multi-cloud-storage-cloud-api--managed-postgresql-17"><strong>Cloud PaaS &amp; PG17</strong></a> ·
+  <a href="#5-industry-landscape--architectural-context"><strong>Landscape</strong></a> ·
   <a href="#reproducing-these-benchmarks"><strong>Reproduce</strong></a>
 </p>
 
@@ -171,50 +171,7 @@ Raw data: [`results/raw/suite4_guest_vs_host.json`](./results/raw/suite4_guest_v
 
 ---
 
-## 5. Multi-Cloud Storage, Cloud API & Managed PostgreSQL 17
-
-Corevelos is a **unified open-core cloud platform** supporting two complementary storage tiers plus built-in Managed PostgreSQL 17 and App Hosting. We benchmarked the live public SaaS endpoint (`https://api.corevelos.com`, US-East client over public HTTPS behind Cloudflare edge + auth + metering) against our **multi-cloud GCP `us-east5` + Azure `eastus2` cluster** using the default cross-cloud `cubestor` backend:
-
-### 5.1 Corevelos Cloud API (`https://api.corevelos.com` — Public HTTPS, US-East Client)
-
-| Operation (`corevelos-base`, Public HTTPS Keep-Alive) | Samples | Min | **p50 (Median)** | **p95** | Notes |
-| :--- | ---: | ---: | ---: | ---: | :--- |
-| API `/health` RTT (incl. live runtime probe) | 10 | 53.9 ms | **64.2 ms** | 69.0 ms | Cloudflare edge + Cloud API + runtime health |
-| Warm Exec `echo ready` (**Server `durationMs`**) | 25 | 42.0 ms | **48.0 ms** | 58.2 ms | Actual execution + proxy hop inside control plane |
-| Warm Exec `echo ready` (End-to-End HTTPS) | 25 | 207.6 ms | **215.4 ms** | 237.0 ms | Client → Cloudflare → API → Runtime → Guest |
-| Warm Exec `python3` (**Server `durationMs`**) | 25 | 52.0 ms | **55.0 ms** | 173.4 ms | Server-side Python 3 execution inside KVM |
-| Warm Exec `python3` (End-to-End HTTPS) | 25 | 219.6 ms | **224.3 ms** | 347.0 ms | End-to-end public HTTPS |
-| File API Write / Read (`4 KiB`) | 10 / 10 | 201.6 / 191.4 ms | **205.1 / 194.3 ms** | 287.3 / 201.2 ms | Authenticated REST file transfer |
-| File API Write / Read (`256 KiB`) | 10 / 10 | 226.5 / 194.9 ms | **234.7 / 204.1 ms** | 275.3 / 255.3 ms | Authenticated REST file transfer (`+29 ms` for 64× payload) |
-
-### 5.2 Transparent Storage-Tier Trade-Off: Local NVMe `xfs` (`CubeCoW`) vs. Cross-Cloud `cubestor`
-
-| Lifecycle Operation (`p50`) | Local NVMe CoW (`xfs`, Suite 1A) | Multi-Cloud `cubestor` (`api.corevelos.com`, Suite 5) | Architectural Explanation |
-| :--- | ---: | ---: | :--- |
-| Cold VM Boot | **84.8 ms** (`62.2 ms` node) | 2,712.4 ms (`N=8`) | `xfs` uses instant kernel `FICLONE` on local NVMe; cross-cloud `cubestor` synchronizes shared JuiceFS metadata over a `14 ms` GCP↔Azure WireGuard link + Cloudflare/API hops. |
-| Live Pause | **77.6 ms** (`35.4 ms` node) | 1,399.8 ms (`N=8`) | `cubestor` publishes snapshots to shared object storage for cross-node/cross-cloud resume portability. |
-| Live Resume | **237.9 ms** | 2,715.4 ms (`N=8`) | `xfs` resumes directly from local NVMe page cache; `cubestor` supports cross-host migration. |
-| Live Snapshot | **232.8 ms** | 1,219.3 ms (`N=8`) | Choose `xfs` for ultra-low-latency ephemeral agents & RLVR evals; choose `cubestor` for cross-node portable workspaces. |
-
-> **Engineering Takeaway:** Co-locating the Cubestor metadata tier inside a single region/VPC (`<0.5 ms` LAN RTT instead of `14 ms` cross-cloud GCP↔Azure) eliminates the cross-cloud metadata amplification (documented in [Corevelos Runtime Cubestor benchmarks](https://github.com/Corevelos/Corevelos-runtime/blob/main/docs/zh/blog/posts/2026-12-04-cubesandbox-cubestor-perf-benchmark.md), where same-VPC Cubestor NVMe achieves `~189 ms` boot and `~175 ms` local resume).
-
-### 5.3 Managed PostgreSQL 17 PaaS (`POST /api/v1/databases`, Public HTTPS)
-
-Every Corevelos Managed PostgreSQL 17 database runs inside its own **dedicated hardware-isolated KVM MicroVM** with PgBouncer pooling, WAL management, copy-on-write branching, and auto-pause:
-
-| Managed PostgreSQL 17 Operation | Verified Samples | Min | **p50 (Median)** | Max | Verification |
-| :--- | :---: | ---: | ---: | ---: | :--- |
-| Full Database Provision (KVM PG17 + PgBouncer + TLS) | 2 | 18.26 s | **18.78 s** | 19.29 s | Live DDL + `INSERT` immediately after `201` |
-| Copy-on-Write Database Branch (`POST .../branches`) | 2 | 17.06 s | **18.93 s** | 20.79 s | Verified parent row (`corevelos-pg17`) readable in branch |
-| Managed SQL Query RTT (`POST .../studio/query`) | 10 | 364.4 ms | **385.1 ms** | 431.1 ms | Public HTTPS → API → PgBouncer → PG17 KVM |
-| Database Pause (WAL flush + freeze) | 2 | 11.44 s | **11.89 s** | 12.33 s | Graceful checkpoint + VM freeze |
-| Database Wake / Resume (`POST .../resume`) | 2 | 2.53 s | **3.17 s** | 3.81 s | Verified row durability immediately on wake |
-
-<sub>*Transparency note:* 3 PG17 cycles were scheduled in Suite 5; cycle 3 hit our 5-minute interactive CLI session token expiry during branching. Cycles 1 and 2 completed 100% end-to-end with verified CoW branch row parity and post-resume durability (raw log preserved verbatim in [`suite5_cloud_api.json`](./results/raw/suite5_cloud_api.json)).</sub>
-
----
-
-## 6. Industry Landscape & Architectural Context
+## 5. Industry Landscape & Architectural Context
 
 Different sandbox and PaaS platforms optimize for fundamentally different isolation boundaries. Rather than making unverified apples-to-oranges claims, the table below situates Corevelos's measured KVM numbers alongside publicly documented architectural characteristics across the ecosystem:
 
@@ -275,7 +232,7 @@ export COREVELOS_API_URL="https://api.corevelos.com"   # or http://localhost:878
 export COREVELOS_API_KEY="cv_..."
 
 python3 benchmarks/harness/bench_cloud_api.py \
-  --template corevelos-base --samples 10 --exec-samples 25 --pg-samples 3 \
+  --template <your-template-id> --samples 10 --exec-samples 25 --pg-samples 3 \
   --out /tmp/cloud_api.json
 ```
 
@@ -297,7 +254,7 @@ benchmarks/
 ├── harness/
 │   ├── bench_runtime.py               # Suites 1–3: Lifecycle, burst concurrency, KVM density
 │   ├── bench_guest_isolation.py       # Suite 4: Deterministic bare-host vs. KVM guest workload
-│   └── bench_cloud_api.py             # Suite 5: Control-plane REST API & Managed PostgreSQL 17
+│   └── bench_cloud_api.py             # Control-plane REST API & Managed PostgreSQL 17 harness
 ├── charts/
 │   ├── generate_charts.py             # Deterministic zero-dependency SVG chart compiler
 │   ├── lifecycle-latency.svg          # Suite 1 p50 / p95 lifecycle latency chart
