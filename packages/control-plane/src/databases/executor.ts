@@ -497,6 +497,7 @@ export class CubeGuestDatabaseExecutor implements DatabaseExecutor {
     target: DatabaseExecTarget,
     options: { schema: string; table: string; values: Record<string, unknown> },
   ): Promise<DatabaseTableMutationResponse> {
+    assertUserSchemaAllowed(options.schema)
     return this.invoke<DatabaseTableMutationResponse>(
       target,
       'studio-insert',
@@ -509,6 +510,7 @@ export class CubeGuestDatabaseExecutor implements DatabaseExecutor {
     target: DatabaseExecTarget,
     options: { schema: string; table: string; primaryKey: Record<string, unknown>; values: Record<string, unknown> },
   ): Promise<DatabaseTableMutationResponse> {
+    assertUserSchemaAllowed(options.schema)
     return this.invoke<DatabaseTableMutationResponse>(
       target,
       'studio-update',
@@ -521,6 +523,7 @@ export class CubeGuestDatabaseExecutor implements DatabaseExecutor {
     target: DatabaseExecTarget,
     options: { schema: string; table: string; primaryKey: Record<string, unknown> },
   ): Promise<DatabaseTableMutationResponse> {
+    assertUserSchemaAllowed(options.schema)
     return this.invoke<DatabaseTableMutationResponse>(
       target,
       'studio-delete',
@@ -533,10 +536,11 @@ export class CubeGuestDatabaseExecutor implements DatabaseExecutor {
     target: DatabaseExecTarget,
     options: { sql: string; readOnly: boolean; maxRows: number; timeoutMs: number },
   ): Promise<DatabaseQueryResult> {
+    const sql = options.readOnly ? assertReadOnlySqlSafe(options.sql) : options.sql
     return this.invoke<DatabaseQueryResult>(
       target,
       'studio-query',
-      { databaseName: target.databaseName, username: target.username, password: target.password, ...options },
+      { databaseName: target.databaseName, username: target.username, password: target.password, ...options, sql },
       Math.min(60_000, options.timeoutMs + 10_000),
     )
   }
