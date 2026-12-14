@@ -12,6 +12,7 @@ import { CodeLanguagesResponseSchema, type CodeLanguagesResponse } from '@coreve
 import type { Context, Execution, Result } from '@e2b/code-interpreter'
 import {
   CommandExitError,
+  TimeoutError,
   type CommandHandle,
   type CommandResult,
   type EntryInfo,
@@ -183,7 +184,9 @@ function mapNativeInfo(info: CubeNativeSandboxInfo): DriverSandboxInfo {
     ...(info.endAt == null ? {} : { endAt: info.endAt }),
     ...(info.envdVersion === undefined ? {} : { envdVersion: info.envdVersion }),
     ...(info.cpuCount === undefined ? {} : { cpuCount: info.cpuCount }),
+    ...(info.cpuMilli === undefined ? {} : { cpuMilli: info.cpuMilli }),
     ...(info.memoryMB === undefined ? {} : { memoryMB: info.memoryMB }),
+    ...(info.diskSizeMB === undefined ? {} : { diskSizeMB: info.diskSizeMB }),
     ...(info.alias === undefined ? {} : { alias: info.alias }),
     ...(info.domain === undefined ? {} : { domain: info.domain }),
     ...(info.restartStatus === undefined ? {} : { restartStatus: info.restartStatus }),
@@ -643,6 +646,13 @@ export class E2bSandboxDriver implements SandboxDriver {
         }
         throw failure ?? new AppError(408, 'request_timeout', 'Command execution was cancelled or exceeded its deadline.')
       }
+      if (error instanceof TimeoutError || (error instanceof Error && error.name === 'TimeoutError')) {
+        if (handle) {
+          await handle.kill().catch(() => false)
+          await handle.disconnect().catch(() => {})
+        }
+        throw new AppError(408, 'request_timeout', `Command execution exceeded its ${options.timeoutMs}ms timeout.`, { cause: error })
+      }
       if (error instanceof CommandExitError) {
         if (Buffer.byteLength(error.stdout) + Buffer.byteLength(error.stderr) > MAX_COMMAND_OUTPUT_BYTES) throw overLimit()
         return { stdout: error.stdout, stderr: error.stderr, exitCode: error.exitCode,
@@ -720,6 +730,9 @@ export class E2bSandboxDriver implements SandboxDriver {
       }
       if (error instanceof AppError) throw error
       if (options.signal?.aborted) throw new AppError(408, 'request_timeout', 'Code execution was cancelled or its client disconnected')
+      if (error instanceof TimeoutError || (error instanceof Error && error.name === 'TimeoutError')) {
+        throw new AppError(408, 'request_timeout', `Code execution exceeded its ${options.timeoutMs}ms timeout.`, { cause: error })
+      }
       // envd answers 400 when it has no kernel for the requested language. That
       // is the caller's request being unsatisfiable, not a gateway fault, so it
       // must not be laundered into a 502 the caller cannot act on.

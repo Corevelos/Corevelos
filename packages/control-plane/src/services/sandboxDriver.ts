@@ -72,7 +72,9 @@ export interface DriverSandboxInfo {
   endAt?: string
   envdVersion?: string
   cpuCount?: number
+  cpuMilli?: number
   memoryMB?: number
+  diskSizeMB?: number
   /** Present when the driver has already fetched the native detail document. */
   nativeResources?: { clientId?: string; cpuMilli?: number; diskSizeMB?: number; configuredQos?: TemplateQos; errorReason?: string }
   /** Template *name* the sandbox booted from, when the template carries one. */

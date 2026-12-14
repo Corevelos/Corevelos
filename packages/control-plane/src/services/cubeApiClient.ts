@@ -53,7 +53,9 @@ export interface CubeNativeSandboxInfo {
   endAt?: string | null
   envdVersion?: string
   cpuCount?: number
+  cpuMilli?: number
   memoryMB?: number
+  diskSizeMB?: number
   alias?: string
   domain?: string
   restartStatus?: RestartStatus

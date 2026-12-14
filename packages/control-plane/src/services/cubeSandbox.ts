@@ -433,16 +433,26 @@ const RESERVED_INTERNAL_METADATA_KEYS = new Set([
   HARD_MAX_LIFETIME_METADATA_KEY,
   BUILDER_METADATA_KEY,
   'corevelos.canary',
+  'corevelos.internal',
+  'corevelos.system',
+  'corevelos.probe',
+  'cube.template.build',
   'corevelosHostedRelease',
   'corevelosHostedReplacement',
   'velos.conversation',
   'X-Caller',
 ])
 
+const ALLOWED_CUSTOMER_COREVELOS_METADATA_KEYS = new Set(['corevelos.templateBuild'])
+
 function assertNoReservedMetadata(metadata: Record<string, string> | undefined): void {
   if (!metadata) return
   for (const key of Object.keys(metadata)) {
-    if (RESERVED_INTERNAL_METADATA_KEYS.has(key)) {
+    if (
+      RESERVED_INTERNAL_METADATA_KEYS.has(key) ||
+      ((key.startsWith('corevelos.') || key.startsWith('corevelos_')) &&
+        !ALLOWED_CUSTOMER_COREVELOS_METADATA_KEYS.has(key))
+    ) {
       throw badRequest(`Metadata key "${key}" is reserved by the platform.`)
     }
   }
@@ -2064,7 +2074,16 @@ export class CubeSandboxService {
             5,
           )
         }
-        if (!isTemplateBuilder) {
+        if (isTemplateBuilder) {
+          // Re-verify template-build entitlements after acquiring the serialized
+          // build queue slot so concurrent callers at the attempt cap cannot race past it.
+          await this.assertCreateEntitlements(subject, user, {
+            isTemplateBuilder: true,
+            ...(requestedCpuMilli !== undefined ? { requestedCpuMilli } : {}),
+            ...(requestedMemoryMib !== undefined ? { requestedMemoryMib } : {}),
+            ...(requestedRootfsSizeMib !== undefined ? { requestedRootfsSizeMib } : {}),
+          })
+        } else {
           await this.assertCreateEntitlements(subject, user, {
             isBuilder,
             isVelos,
@@ -2217,6 +2236,7 @@ export class CubeSandboxService {
           this.sandboxes.delete(createdSandboxId)
           try {
             await this.driver.kill(createdSandboxId)
+            await this.billing.recorder.sandboxVoided({ sandboxId: createdSandboxId }).catch(() => undefined)
             await hosted?.discarded?.(createdSandboxId)
           } catch (cleanupError) {
             this.log.error({ sandboxId: createdSandboxId, err: cleanupError }, 'failed to reclaim sandbox after post-boot initialization failure')
@@ -2509,6 +2529,7 @@ export class CubeSandboxService {
         this.sandboxes.delete(createdSandboxId)
         try {
           await this.driver.kill(createdSandboxId)
+          await this.billing.recorder.sandboxVoided({ sandboxId: createdSandboxId }).catch(() => undefined)
         } catch (killError) {
           this.log.error({ sandboxId: createdSandboxId, err: killError }, 'failed to reclaim forked sandbox after persistence failure')
         } finally {
@@ -3513,8 +3534,12 @@ export class CubeSandboxService {
           const baseTimeoutSeconds = record.timeoutSeconds ?? this.defaultSandboxTimeoutSeconds
           let timeoutSeconds = baseTimeoutSeconds
           if (this.billing.enforcesEntitlements && !record.isManagedDatabase) {
-            const hardMax = (await this.billing.hardMaxLifetimeSecondsFor?.(subject)) ?? record.hardMaxLifetimeSeconds ?? null
-            if (hardMax !== null && hardMax > 0) {
+            const hardMax = this.billing.hardMaxLifetimeSecondsFor
+              ? await this.billing.hardMaxLifetimeSecondsFor(subject)
+              : (record.hardMaxLifetimeSeconds ?? null)
+            if (hardMax === null) {
+              delete record.hardMaxLifetimeSeconds
+            } else if (hardMax > 0) {
               const maxRemaining = this.remainingHardLifetimeSeconds(record.createdAt, hardMax)
               if (maxRemaining <= 0) {
                 throw this.hardMaxLifetimeConflict()
@@ -4859,7 +4884,8 @@ export class CubeSandboxService {
     if (paused.isTemplateBuilder) {
       throw conflict('Disposable template build VMs cannot be paused.')
     }
-    if ((await this.driver.getInfo(sandboxId)).metadata.corevelosHostedRelease) throw conflict('Managed release runtimes cannot be paused.')
+    const info = await this.driver.getInfo(sandboxId)
+    if (info.metadata.corevelosHostedRelease) throw conflict('Managed release runtimes cannot be paused.')
     await this.pauseRecordInternal(paused, 'manual', user)
     return { status: 'paused', sandboxId }
   }
@@ -4928,11 +4954,15 @@ export class CubeSandboxService {
     }
     let timeoutSeconds = body.timeoutSeconds ?? (record.timeoutSeconds === -1 ? -1 : this.defaultSandboxTimeoutSeconds)
     if (this.billing.enforcesEntitlements && !record.isManagedDatabase) {
-      const hardMax = (await this.billing.hardMaxLifetimeSecondsFor?.(subject)) ?? record.hardMaxLifetimeSeconds ?? null
+      const hardMax = this.billing.hardMaxLifetimeSecondsFor
+        ? await this.billing.hardMaxLifetimeSecondsFor(subject)
+        : (record.hardMaxLifetimeSeconds ?? null)
       if (body.timeoutSeconds !== undefined) {
         await this.assertTimeoutPolicyAllowed(subject, body.timeoutSeconds, hardMax)
       }
-      if (hardMax !== null && hardMax > 0) {
+      if (hardMax === null) {
+        delete record.hardMaxLifetimeSeconds
+      } else if (hardMax > 0) {
         const maxRemaining = this.remainingHardLifetimeSeconds(record.createdAt, hardMax)
         if (maxRemaining <= 0) {
           throw this.hardMaxLifetimeConflict()
@@ -5126,6 +5156,7 @@ export class CubeSandboxService {
     body: RefreshBody,
   ): Promise<SandboxRefreshResponse> {
     const record = await this.assertOwnedSandboxBudget(user, sandboxId)
+    await this.billing.assertCanAccrue(record.organizationId ?? record.ownerSub)
     const previousEndAt = await this.readDeadline(sandboxId)
 
     let requested: number
@@ -5162,8 +5193,12 @@ export class CubeSandboxService {
     }
     if (this.billing.enforcesEntitlements && !record.isManagedDatabase) {
       const subject = record.organizationId ?? record.ownerSub
-      const hardMax = (await this.billing.hardMaxLifetimeSecondsFor?.(subject)) ?? record.hardMaxLifetimeSeconds ?? null
-      if (hardMax !== null && hardMax > 0) {
+      const hardMax = this.billing.hardMaxLifetimeSecondsFor
+        ? await this.billing.hardMaxLifetimeSecondsFor(subject)
+        : (record.hardMaxLifetimeSeconds ?? null)
+      if (hardMax === null) {
+        delete record.hardMaxLifetimeSeconds
+      } else if (hardMax > 0) {
         const maxRemaining = this.remainingHardLifetimeSeconds(record.createdAt, hardMax)
         if (maxRemaining <= 0) {
           throw this.hardMaxLifetimeConflict()
@@ -5223,6 +5258,10 @@ export class CubeSandboxService {
     notAfter?: number,
   ): Promise<SandboxDto> {
     const record = await this.assertOwnedSandboxBudget(user, sandboxId)
+    const subject = record.organizationId ?? record.ownerSub
+    if (timeoutSeconds === -1 || record.timeoutSeconds === undefined || timeoutSeconds > record.timeoutSeconds) {
+      await this.billing.assertCanAccrue(subject)
+    }
     if (record.isTemplateBuilder) {
       if (timeoutSeconds === -1) {
         throw badRequest('Disposable template build VMs cannot use unlimited lifetime (maximum 20 minutes).')
@@ -5235,10 +5274,13 @@ export class CubeSandboxService {
       timeoutSeconds = Math.min(timeoutSeconds, maxRemaining)
     }
     if (this.billing.enforcesEntitlements && !record.isManagedDatabase) {
-      const subject = record.organizationId ?? record.ownerSub
-      const hardMax = (await this.billing.hardMaxLifetimeSecondsFor?.(subject)) ?? record.hardMaxLifetimeSeconds ?? null
+      const hardMax = this.billing.hardMaxLifetimeSecondsFor
+        ? await this.billing.hardMaxLifetimeSecondsFor(subject)
+        : (record.hardMaxLifetimeSeconds ?? null)
       await this.assertTimeoutPolicyAllowed(subject, timeoutSeconds, hardMax)
-      if (hardMax !== null && hardMax > 0) {
+      if (hardMax === null) {
+        delete record.hardMaxLifetimeSeconds
+      } else if (hardMax > 0) {
         const maxRemaining = this.remainingHardLifetimeSeconds(record.createdAt, hardMax)
         if (maxRemaining <= 0) throw this.hardMaxLifetimeConflict()
         timeoutSeconds = Math.min(timeoutSeconds, maxRemaining)

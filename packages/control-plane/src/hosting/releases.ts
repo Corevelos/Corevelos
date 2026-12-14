@@ -578,6 +578,9 @@ export class HostedReleaseStore {
     await tx.query(`UPDATE hosted_releases SET status=CASE WHEN status='active' THEN 'retired' ELSE 'cancelled' END,
       lease_token=NULL,lease_until=NULL,cleanup_at=CASE WHEN sandbox_id IS NOT NULL THEN now() END,updated_at=now()
       WHERE service_id=$1 AND status IN ('queued','deploying','active')`, [serviceId])
+    // Immediately reclaim already-retired draining releases when the service is explicitly stopped or deleted.
+    await tx.query(`UPDATE hosted_releases SET cleanup_at=now(),updated_at=now()
+      WHERE service_id=$1 AND status='retired' AND cleanup_at IS NOT NULL AND cleanup_at>now()`, [serviceId])
   }
 
   async promote(tx: Queryable, serviceId: string, sandboxId: string) {

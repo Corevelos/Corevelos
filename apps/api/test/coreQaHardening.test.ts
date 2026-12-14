@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import http from 'node:http'
 import { createRequire } from 'node:module'
@@ -16,7 +17,9 @@ import { createEdgeLookup } from '@corevelos/control-plane/hosting/edge.js'
 import { resolveOciImageDigest } from '@corevelos/control-plane/hosting/imageResolve.js'
 import { LocalReadinessTimeoutError } from '@corevelos/control-plane/hosting/install.js'
 import { exampleEnvironmentKeys } from '@corevelos/control-plane/hosting/sourceDetect.js'
+import { HostedReleaseStore } from '@corevelos/control-plane/hosting/releases.js'
 import { ServiceCircuitBreaker } from '@corevelos/control-plane/hosting/trafficControl.js'
+import { E2bSandboxDriver } from '@corevelos/control-plane/services/e2bDriver.js'
 import { LogStreamHub } from '@corevelos/control-plane/services/logStream.js'
 import type { DriverProcessOutput } from '@corevelos/control-plane/services/sandboxDriver.js'
 import { SandboxStartAdmission } from '@corevelos/control-plane/services/sandboxStartAdmission.js'
@@ -524,4 +527,158 @@ STRIPE_SECRET_KEY=sk_test_123
       (caught as unknown as { statusCode?: number; code?: string }).code === 'bad_request' &&
       /DNS/i.test(caught.message),
   )
+})
+
+test('Wave A hardening: reserved metadata spoofing, LIVE-06 templateBuild pause, LIVE-07 draining release retire, paid-upgrade lifetime unlock, and LIVE-05 408 timeout', async (t) => {
+  const schema = await createOssSchemaDb({ connectionString: TEST_DB_URL })
+  const driver = new InMemorySandboxDriver()
+  const cube = await startInMemoryCubeDouble(driver)
+  const env: NodeJS.ProcessEnv = {
+    NODE_ENV: 'production',
+    COREVELOS_AUTH_MODE: 'local',
+    DATABASE_URL: TEST_DB_URL,
+    DATABASE_SCHEMA: schema.schema,
+    E2B_API_URL: cube.baseUrl,
+    E2B_API_KEY: 'oss-test-cube-key',
+    PUBLIC_API_URL: 'http://localhost:8787',
+  }
+  const config = parseOssConfig(env)
+  const app = await createOssApp({
+    config,
+    env,
+    db: schema.db,
+    ownsDb: false,
+    driver,
+    cubeApi: cube.client,
+    logger: false,
+  })
+  t.after(async () => {
+    await app.close()
+    await cube.close()
+    await schema.drop()
+  })
+
+  const boot = await runOssBootstrap({ db: schema.db, keys: app.keys, projects: app.projects, config })
+  const auth = { authorization: `Bearer ${boot.bootstrapApiKey}` }
+
+  // 1. Reserved metadata keys cannot be spoofed by callers to evade metering or lifetime caps.
+  for (const reservedKey of [
+    'corevelos.internal',
+    'corevelos.canary',
+    'corevelos.system',
+    'corevelos.probe',
+    'corevelos.hardMaxLifetimeSeconds',
+    'corevelos_custom',
+    'cube.template.build',
+  ]) {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/v1/sandboxes',
+      headers: auth,
+      payload: { metadata: { [reservedKey]: 'true' } },
+    })
+    assert.equal(res.statusCode, 400, `Expected 400 for reserved metadata key ${reservedKey}, got ${res.statusCode}: ${res.body}`)
+  }
+
+  // 2. Disposable templateBuild sandbox (`autoPause: false`) rejects pause with 409.
+  const builderRes = await app.inject({
+    method: 'POST',
+    url: '/api/v1/sandboxes',
+    headers: auth,
+    payload: {
+      exposure: 'restricted',
+      autoPause: false,
+      timeoutSeconds: 600,
+      metadata: { 'corevelos.templateBuild': 'true' },
+    },
+  })
+  assert.equal(builderRes.statusCode, 201, builderRes.body)
+  const builderId = builderRes.json().sandboxId as string
+  const pauseRes = await app.inject({
+    method: 'POST',
+    url: `/api/v1/sandboxes/${builderId}/pause`,
+    headers: auth,
+  })
+  assert.equal(pauseRes.statusCode, 409, `Expected 409 pausing templateBuild VM, got ${pauseRes.statusCode}: ${pauseRes.body}`)
+
+  // 3. LIVE-07: HostedReleaseStore.retire() accelerates cleanup_at on already-retired draining releases.
+  const defaultProject = await app.projects.getOrCreateDefault('personal', 'local')
+  const releases = new HostedReleaseStore(schema.db)
+  await schema.db.query(
+    `INSERT INTO hosted_services (id, project_id, name, mode, port, hostname)
+     VALUES ('svc_drain_test', $1, 'Drain Test', 'https', 8080, 'drain-test.corevelos.app')`,
+    [defaultProject.id],
+  )
+  const drainingReleaseId = randomUUID()
+  await schema.db.query(
+    `INSERT INTO hosted_releases (id, service_id, request_id, spec, actor_sub, status, sandbox_id, cleanup_at)
+     VALUES ($1, 'svc_drain_test', $2, '{"kind":"image","image":"nginx:alpine"}'::jsonb, 'local', 'retired', 'sbx_draining_1', now() + interval '40 seconds')`,
+    [drainingReleaseId, randomUUID()],
+  )
+  await releases.retire(schema.db, 'svc_drain_test')
+  const { rows: afterRetire } = await schema.db.query<{ overdue: boolean }>(
+    `SELECT cleanup_at <= now() + interval '1 second' AS overdue FROM hosted_releases WHERE id = $1`,
+    [drainingReleaseId],
+  )
+  assert.equal(afterRetire[0]?.overdue, true, 'retire() must collapse remaining drain window on already-retired releases')
+
+  // 4. Paid-upgrade lifetime unlock: a sandbox stamped with trial hardMaxLifetimeSeconds metadata
+  //    is unlocked when billing.hardMaxLifetimeSecondsFor() now returns null (unlimited).
+  const normalRes = await app.inject({
+    method: 'POST',
+    url: '/api/v1/sandboxes',
+    headers: auth,
+    payload: { timeoutSeconds: 600 },
+  })
+  assert.equal(normalRes.statusCode, 201)
+  const normalId = normalRes.json().sandboxId as string
+  const stored = driver.sandboxes.get(normalId)!
+  stored.info.metadata = { ...(stored.info.metadata ?? {}), 'corevelos.hardMaxLifetimeSeconds': '120' }
+  const extendRes = await app.inject({
+    method: 'POST',
+    url: `/api/v1/sandboxes/${normalId}/timeout`,
+    headers: auth,
+    payload: { timeoutSeconds: 1800 },
+  })
+  assert.equal(extendRes.statusCode, 200, extendRes.body)
+  const extendedEndMs = Date.parse(driver.sandboxes.get(normalId)!.info.endAt!)
+  const startedMs = Date.parse(driver.sandboxes.get(normalId)!.info.startedAt!)
+  assert.ok(extendedEndMs >= startedMs + 1_700_000, 'unlimited tier must not be clamped by stale trial metadata')
+
+  // 5. LIVE-05: E2bSandboxDriver maps TimeoutError on command execution to 408 request_timeout (not 504).
+  const e2bMod = controlPlaneRequire('e2b') as { TimeoutError: new (message?: string) => Error }
+  const fakeE2bDriver = new E2bSandboxDriver({
+    cubeApi: cube.client,
+    requestTimeoutMs: 5_000,
+    maxBufferedGuestBytes: 128 * 1024 * 1024,
+  })
+  let killedHandle = false
+  let disconnectedHandle = false
+  ;(fakeE2bDriver as unknown as { resolve: () => Promise<unknown> }).resolve = async () => ({
+    commands: {
+      run: async () => ({
+        pid: 99,
+        wait: async () => {
+          throw new e2bMod.TimeoutError('command timed out after 1000ms')
+        },
+        kill: async () => {
+          killedHandle = true
+          return true
+        },
+        disconnect: async () => {
+          disconnectedHandle = true
+        },
+      }),
+    },
+  })
+  await assert.rejects(
+    () => fakeE2bDriver.runCommand('sbx_timeout_test', { command: 'sleep 10', timeoutMs: 1000 }),
+    (caught: unknown) =>
+      caught instanceof Error &&
+      'statusCode' in caught &&
+      (caught as unknown as { statusCode?: number; code?: string }).statusCode === 408 &&
+      (caught as unknown as { statusCode?: number; code?: string }).code === 'request_timeout',
+  )
+  assert.equal(killedHandle, true, 'timed-out command handle must be killed')
+  assert.equal(disconnectedHandle, true, 'timed-out command handle must be disconnected')
 })
