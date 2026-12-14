@@ -122,5 +122,5 @@ RUN node /tmp/stage-velos-assets.mjs /tmp/velos-src "${OPENCODE_VERSION}" \
     && test ! -e /root/.local/share/opencode/auth.json
 
 WORKDIR /workspace
-EXPOSE 49983 4096
+EXPOSE 3000 4096 4173 5000 5173 8000 8080 8888 49983
 # Inherit base ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/cube-entrypoint.sh"]

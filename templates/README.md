@@ -9,7 +9,7 @@ Official open-source OCI definitions for Corevelos MicroVM templates, automatica
 | `codex-cli` | `ghcr.io/corevelos/templates/codex-cli:v1` | `corevelos-codex-cli` | `4G` | `49983` |
 | `desktop-cua` | `ghcr.io/corevelos/templates/desktop-cua:v1` | `corevelos-desktop-cua` | `8G` | `49983, 5900, 6080, 9222` |
 | `hosted-builder` | `ghcr.io/corevelos/templates/hosted-builder:v1` | `corevelos-hosted-builder` | `10G` | `49983` |
-| `opencode` | `ghcr.io/corevelos/templates/opencode:v1` | `corevelos-opencode` | `4G` | `49983` |
+| `opencode` | `ghcr.io/corevelos/templates/opencode:v1` | `corevelos-opencode` | `4G` | `3000, 4096, 4173, 5000, 5173, 8000, 8080, 8888, 49983` |
 | `postgres-17` | `ghcr.io/corevelos/templates/postgres-17:v1` | `corevelos-postgres-17` | `4G` | `49983, 5432, 6432` |
 | `rlvr-code` | `ghcr.io/corevelos/templates/rlvr-code:v1` | `corevelos-rlvr-code` | `2G` | `49983, 8080` |
 | `swe-bench` | `ghcr.io/corevelos/templates/swe-bench:v1` | `corevelos-swe-bench` | `6G` | `49983` |
