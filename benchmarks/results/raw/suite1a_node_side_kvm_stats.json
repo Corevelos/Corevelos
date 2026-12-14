@@ -1,0 +1,47 @@
+{
+  "sandbox_create_ms": {
+    "count": 58,
+    "min_ms": 44.19,
+    "p50_ms": 60.05,
+    "p95_ms": 126.63,
+    "p99_ms": 170.44,
+    "max_ms": 213.77,
+    "mean_ms": 75.18
+  },
+  "sandbox_start_ms": {
+    "count": 58,
+    "min_ms": 46.45,
+    "p50_ms": 62.24,
+    "p95_ms": 131.0,
+    "p99_ms": 172.64,
+    "max_ms": 215.98,
+    "mean_ms": 78.02
+  },
+  "cubebox_service_inner_ms": {
+    "count": 58,
+    "min_ms": 50.17,
+    "p50_ms": 67.81,
+    "p95_ms": 136.28,
+    "p99_ms": 918.13,
+    "max_ms": 1944.02,
+    "mean_ms": 112.94
+  },
+  "cubebox_service_total_ms": {
+    "count": 58,
+    "min_ms": 51.22,
+    "p50_ms": 73.77,
+    "p95_ms": 222.35,
+    "p99_ms": 1044.16,
+    "max_ms": 2098.18,
+    "mean_ms": 132.17
+  },
+  "workflow_pause_ms": {
+    "count": 36,
+    "min_ms": 33.01,
+    "p50_ms": 35.41,
+    "p95_ms": 43.78,
+    "p99_ms": 53.78,
+    "max_ms": 58.64,
+    "mean_ms": 37.07
+  }
+}

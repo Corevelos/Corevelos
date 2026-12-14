@@ -1,0 +1,93 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 410" width="880" height="410" role="img" aria-label="Parallel Burst Boot Concurrency Scaling (100% Success Rate)">
+<defs>
+  <linearGradient id="brandGrad" x1="0" y1="0" x2="1" y2="0">
+    <stop offset="0%" stop-color="#16c99c"/>
+    <stop offset="100%" stop-color="#34d399"/>
+  </linearGradient>
+  <linearGradient id="skyGrad" x1="0" y1="0" x2="1" y2="0">
+    <stop offset="0%" stop-color="#38bdf8"/>
+    <stop offset="100%" stop-color="#60a5fa"/>
+  </linearGradient>
+  <linearGradient id="areaGrad" x1="0" y1="0" x2="0" y2="1">
+    <stop offset="0%" stop-color="#16c99c" stop-opacity="0.35"/>
+    <stop offset="100%" stop-color="#16c99c" stop-opacity="0.02"/>
+  </linearGradient>
+</defs>
+<style>
+  text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+  .title { fill: #f0f6fc; font-size: 18px; font-weight: 700; }
+  .sub { fill: #8b949e; font-size: 12px; font-weight: 400; }
+  .label { fill: #f0f6fc; font-size: 12.5px; font-weight: 500; }
+  .val { fill: #f0f6fc; font-size: 12px; font-weight: 700; }
+  .val-muted { fill: #8b949e; font-size: 11px; font-weight: 500; }
+  .axis { fill: #8b949e; font-size: 11px; }
+  .badge { fill: #16c99c; font-size: 11px; font-weight: 700; }
+</style>
+<rect x="0.5" y="0.5" width="879" height="409" rx="12" fill="#0d1117" stroke="#30363d"/>
+<text x="28" y="36" class="title">Parallel Burst Boot Concurrency Scaling (100% Success Rate)</text>
+<text x="28" y="56" class="sub">4 vCPU AMD EPYC 9V45 Turin · Hardware-isolated KVM MicroVMs (0.5 vCPU / 512 MiB, XFS Reflink) · 255/255 succeeded</text>
+<rect x="32" y="81" width="408" height="299" rx="10" fill="#161b22" stroke="#30363d"/>
+<text x="48" y="100" class="label">Boot Throughput (KVM MicroVMs / sec · Higher is better)</text>
+<line x1="58" y1="330.0" x2="418" y2="330.0" stroke="#21262d"/>
+<text x="50" y="334.0" text-anchor="end" class="axis">0</text>
+<line x1="58" y1="290.9" x2="418" y2="290.9" stroke="#21262d"/>
+<text x="50" y="294.9" text-anchor="end" class="axis">5</text>
+<line x1="58" y1="251.7" x2="418" y2="251.7" stroke="#21262d"/>
+<text x="50" y="255.7" text-anchor="end" class="axis">10</text>
+<line x1="58" y1="212.6" x2="418" y2="212.6" stroke="#21262d"/>
+<text x="50" y="216.6" text-anchor="end" class="axis">15</text>
+<line x1="58" y1="173.5" x2="418" y2="173.5" stroke="#21262d"/>
+<text x="50" y="177.5" text-anchor="end" class="axis">20</text>
+<line x1="58" y1="134.4" x2="418" y2="134.4" stroke="#21262d"/>
+<text x="50" y="138.4" text-anchor="end" class="axis">25</text>
+<rect x="69.5" y="274.5" width="49.0" height="55.5" rx="5" fill="#38bdf8" fill-opacity="0.30"/>
+<rect x="69.5" y="276.0" width="49.0" height="54.0" rx="5" fill="url(#brandGrad)"/>
+<text x="94.0" y="268.5" text-anchor="middle" class="val">7.1</text>
+<text x="94.0" y="348" text-anchor="middle" class="axis">c=1</text>
+<rect x="141.5" y="142.5" width="49.0" height="187.5" rx="5" fill="#38bdf8" fill-opacity="0.30"/>
+<rect x="141.5" y="151.1" width="49.0" height="178.9" rx="5" fill="url(#brandGrad)"/>
+<text x="166.0" y="136.5" text-anchor="middle" class="val">24.0</text>
+<text x="166.0" y="348" text-anchor="middle" class="axis">c=5</text>
+<rect x="213.5" y="159.6" width="49.0" height="170.4" rx="5" fill="#38bdf8" fill-opacity="0.30"/>
+<rect x="213.5" y="169.2" width="49.0" height="160.8" rx="5" fill="url(#brandGrad)"/>
+<text x="238.0" y="153.6" text-anchor="middle" class="val">21.8</text>
+<text x="238.0" y="348" text-anchor="middle" class="axis">c=10</text>
+<rect x="285.5" y="165.9" width="49.0" height="164.1" rx="5" fill="#38bdf8" fill-opacity="0.30"/>
+<rect x="285.5" y="174.2" width="49.0" height="155.8" rx="5" fill="url(#brandGrad)"/>
+<text x="310.0" y="159.9" text-anchor="middle" class="val">21.0</text>
+<text x="310.0" y="348" text-anchor="middle" class="axis">c=20</text>
+<rect x="357.5" y="200.1" width="49.0" height="129.9" rx="5" fill="#38bdf8" fill-opacity="0.30"/>
+<rect x="357.5" y="207.6" width="49.0" height="122.4" rx="5" fill="url(#brandGrad)"/>
+<text x="382.0" y="194.1" text-anchor="middle" class="val">16.6</text>
+<text x="382.0" y="348" text-anchor="middle" class="axis">c=40</text>
+<text x="238.0" y="368" text-anchor="middle" class="val-muted">Solid = 3-round avg · Top cap = peak round (VMs/s)</text>
+<rect x="466" y="81" width="408" height="299" rx="10" fill="#161b22" stroke="#30363d"/>
+<text x="482" y="100" class="label">Amortized Wall Time per VM (ms / VM · Lower is better)</text>
+<line x1="492" y1="330.0" x2="852" y2="330.0" stroke="#21262d"/>
+<text x="484" y="334.0" text-anchor="end" class="axis">0</text>
+<line x1="492" y1="278.3" x2="852" y2="278.3" stroke="#21262d"/>
+<text x="484" y="282.3" text-anchor="end" class="axis">40</text>
+<line x1="492" y1="226.5" x2="852" y2="226.5" stroke="#21262d"/>
+<text x="484" y="230.5" text-anchor="end" class="axis">80</text>
+<line x1="492" y1="174.8" x2="852" y2="174.8" stroke="#21262d"/>
+<text x="484" y="178.8" text-anchor="end" class="axis">120</text>
+<line x1="492" y1="123.1" x2="852" y2="123.1" stroke="#21262d"/>
+<text x="484" y="127.1" text-anchor="end" class="axis">160</text>
+<rect x="503.5" y="142.5" width="49.0" height="187.5" rx="5" fill="url(#skyGrad)"/>
+<text x="528.0" y="136.5" text-anchor="middle" class="val">145.0ms</text>
+<text x="528.0" y="348" text-anchor="middle" class="axis">c=1</text>
+<rect x="575.5" y="273.3" width="49.0" height="56.7" rx="5" fill="url(#brandGrad)"/>
+<text x="600.0" y="267.3" text-anchor="middle" class="val">43.9ms</text>
+<text x="600.0" y="348" text-anchor="middle" class="axis">c=5</text>
+<rect x="647.5" y="266.9" width="49.0" height="63.1" rx="5" fill="url(#brandGrad)"/>
+<text x="672.0" y="260.9" text-anchor="middle" class="val">48.8ms</text>
+<text x="672.0" y="348" text-anchor="middle" class="axis">c=10</text>
+<rect x="719.5" y="264.9" width="49.0" height="65.1" rx="5" fill="url(#brandGrad)"/>
+<text x="744.0" y="258.9" text-anchor="middle" class="val">50.3ms</text>
+<text x="744.0" y="348" text-anchor="middle" class="axis">c=20</text>
+<rect x="791.5" y="246.8" width="49.0" height="83.2" rx="5" fill="url(#skyGrad)"/>
+<text x="816.0" y="240.8" text-anchor="middle" class="val">64.3ms</text>
+<text x="816.0" y="348" text-anchor="middle" class="axis">c=40</text>
+<text x="672.0" y="368" text-anchor="middle" class="val-muted">20 VMs booted in 0.95s (47.7ms/VM) · 40 VMs in 2.41s</text>
+<text x="28" y="396" class="val-muted">Measured on single 4-vCPU compute node (createConcurrent=16) · 3 rounds per tier · 100% success across all 255 KVM MicroVM launches</text>
+</svg>

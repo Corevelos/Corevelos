@@ -31,6 +31,7 @@
   <a href="#features"><strong>Features</strong></a> ·
   <a href="#quickstart"><strong>Quickstart</strong></a> ·
   <a href="#architecture"><strong>Architecture</strong></a> ·
+  <a href="./benchmarks/README.md"><strong>Benchmarks</strong></a> ·
   <a href="#documentation"><strong>Docs</strong></a> ·
   <a href="https://corevelos.com"><strong>Cloud</strong></a>
 </p>
@@ -180,6 +181,7 @@ SDK · CLI · MCP Clients · Web Console (:8787)
 
 ### Documentation
 
+- [Benchmarks & Reproducible Suite](./benchmarks/README.md) — Live KVM MicroVM lifecycle, burst scaling, 150-VM density, bare-host parity & Cloud PaaS benchmarks
 - [Self-Hosting Guide](./docs/self-hosting.md) — Single-server setup, split production topology, Caddy HTTPS, custom CAs, backups & troubleshooting
 - [Architecture](./docs/architecture.md) — System topology, packages, and extension ports
 - [Parallel Evals](./docs/parallel-evals.md) — Concurrent MicroVMs, admission control, and `bulk-kill`

@@ -1,0 +1,193 @@
+{
+  "suite": "guest_vs_host_isolation",
+  "host": {
+    "role": "host",
+    "timestamp": "2026-12-14T07:49:45Z",
+    "isolation": {
+      "kernel_release": "7.0.0-1020-azure",
+      "kernel_version": "#21~24.04.2-Ubuntu SMP PREEMPT Tue Nov 10 01:36:36 UTC 2026",
+      "arch": "x86_64",
+      "cpu_count": 4,
+      "cpu_model": "AMD EPYC 9V45 96-Core Processor",
+      "pid1_comm": "systemd",
+      "python_version": "3.12.3"
+    },
+    "metrics": {
+      "cpu_sha256": {
+        "unit": "MB/s",
+        "median": 2023.5,
+        "samples": [
+          1992.4,
+          2023.5,
+          2048.3,
+          2033.3,
+          2010.9
+        ]
+      },
+      "cpu_zlib_l1": {
+        "unit": "MB/s",
+        "median": 1035.1,
+        "samples": [
+          1032.8,
+          1035.1,
+          1019.0,
+          1045.9,
+          1042.6
+        ]
+      },
+      "syscall_stat": {
+        "unit": "ops/s",
+        "median": 693264.0,
+        "samples": [
+          693264.0,
+          700483.0,
+          711389.0,
+          686097.0,
+          691666.0
+        ]
+      },
+      "process_spawn": {
+        "unit": "procs/s",
+        "median": 2735.8,
+        "samples": [
+          2769.0,
+          2735.8,
+          2686.2
+        ]
+      },
+      "small_files_fs": {
+        "unit": "files/s",
+        "median": 18369.6,
+        "samples": [
+          18402.0,
+          18369.6,
+          18147.3
+        ]
+      },
+      "memory_copy": {
+        "unit": "GB/s",
+        "median": 19.38,
+        "samples": [
+          19.16,
+          19.38,
+          19.42,
+          19.6,
+          19.27
+        ]
+      },
+      "seq_write_fsync": {
+        "unit": "MB/s",
+        "median": 873.1,
+        "samples": [
+          477.5,
+          873.1,
+          892.6
+        ]
+      },
+      "seq_read_cached": {
+        "unit": "MB/s",
+        "median": 28638.3,
+        "samples": [
+          28638.3,
+          30127.3,
+          25255.2
+        ]
+      }
+    }
+  },
+  "guest": {
+    "role": "guest",
+    "timestamp": "2026-12-14T07:50:04Z",
+    "isolation": {
+      "kernel_release": "6.6.1199-0009-03_2.0.1",
+      "kernel_version": "#1 SMP PREEMPT_DYNAMIC Mon Oct 12 03:26:56 UTC 2026",
+      "arch": "x86_64",
+      "cpu_count": 2,
+      "cpu_model": "AMD EPYC 9V45 96-Core Processor",
+      "pid1_comm": "python",
+      "python_version": "3.12.12"
+    },
+    "metrics": {
+      "cpu_sha256": {
+        "unit": "MB/s",
+        "median": 1968.6,
+        "samples": [
+          1968.6,
+          1990.6,
+          1986.9,
+          1942.1,
+          1902.2
+        ]
+      },
+      "cpu_zlib_l1": {
+        "unit": "MB/s",
+        "median": 992.8,
+        "samples": [
+          868.0,
+          1022.2,
+          996.4,
+          951.6,
+          992.8
+        ]
+      },
+      "syscall_stat": {
+        "unit": "ops/s",
+        "median": 1308994.0,
+        "samples": [
+          1308994.0,
+          1295022.0,
+          1295971.0,
+          1329375.0,
+          1386855.0
+        ]
+      },
+      "process_spawn": {
+        "unit": "procs/s",
+        "median": 1646.9,
+        "samples": [
+          1646.9,
+          1928.5,
+          1599.1
+        ]
+      },
+      "small_files_fs": {
+        "unit": "files/s",
+        "median": 13246.7,
+        "samples": [
+          5144.1,
+          13246.7,
+          13395.0
+        ]
+      },
+      "memory_copy": {
+        "unit": "GB/s",
+        "median": 26.85,
+        "samples": [
+          26.86,
+          22.62,
+          17.8,
+          26.85,
+          27.05
+        ]
+      },
+      "seq_write_fsync": {
+        "unit": "MB/s",
+        "median": 2267.2,
+        "samples": [
+          1932.4,
+          2267.2,
+          2495.5
+        ]
+      },
+      "seq_read_cached": {
+        "unit": "MB/s",
+        "median": 12826.9,
+        "samples": [
+          5431.9,
+          12999.4,
+          12826.9
+        ]
+      }
+    }
+  }
+}

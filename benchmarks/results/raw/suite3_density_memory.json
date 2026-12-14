@@ -1,0 +1,99 @@
+{
+  "suite": "single_node_density",
+  "label": "Single-Node KVM Density (4 vCPU AMD EPYC 9V45 Turin, 32 GiB RAM, NVMe XFS Reflink)",
+  "timestamp": "2026-12-14T07:53:47Z",
+  "template_id": "tpl-77e08e56b68248e585eb01fd",
+  "vm_spec": "0.5 vCPU / 512 MiB",
+  "storage_backend": "xfs",
+  "host_mem_total_mib": 32087.9,
+  "max_live_vms": 150,
+  "bulk_teardown_wall_ms": 28432.53,
+  "checkpoints": [
+    {
+      "live_vms": 0,
+      "verified_healthy": 0,
+      "mem_used_mib": 1944.5,
+      "mem_available_mib": 30143.4,
+      "delta_mem_mib": 0.0,
+      "per_vm_overhead_mib": 0.0,
+      "batch_boot_ms": 0.0
+    },
+    {
+      "live_vms": 10,
+      "target_vms": 10,
+      "verified_healthy": 10,
+      "mem_used_mib": 2340.4,
+      "mem_available_mib": 29747.5,
+      "delta_mem_mib": 395.9,
+      "per_vm_overhead_mib": 39.59,
+      "batch_boot_ms": 502.77,
+      "batch_vms_per_sec": 19.89
+    },
+    {
+      "live_vms": 25,
+      "target_vms": 25,
+      "verified_healthy": 25,
+      "mem_used_mib": 2783.4,
+      "mem_available_mib": 29304.5,
+      "delta_mem_mib": 838.9,
+      "per_vm_overhead_mib": 33.56,
+      "batch_boot_ms": 980.82,
+      "batch_vms_per_sec": 15.29
+    },
+    {
+      "live_vms": 50,
+      "target_vms": 50,
+      "verified_healthy": 50,
+      "mem_used_mib": 3395.1,
+      "mem_available_mib": 28692.7,
+      "delta_mem_mib": 1450.6,
+      "per_vm_overhead_mib": 29.01,
+      "batch_boot_ms": 1942.48,
+      "batch_vms_per_sec": 12.87
+    },
+    {
+      "live_vms": 75,
+      "target_vms": 75,
+      "verified_healthy": 75,
+      "mem_used_mib": 4499.0,
+      "mem_available_mib": 27588.9,
+      "delta_mem_mib": 2554.5,
+      "per_vm_overhead_mib": 34.06,
+      "batch_boot_ms": 1732.1,
+      "batch_vms_per_sec": 14.43
+    },
+    {
+      "live_vms": 100,
+      "target_vms": 100,
+      "verified_healthy": 94,
+      "mem_used_mib": 5493.3,
+      "mem_available_mib": 26594.5,
+      "delta_mem_mib": 3548.8,
+      "per_vm_overhead_mib": 35.49,
+      "batch_boot_ms": 1623.7,
+      "batch_vms_per_sec": 15.4
+    },
+    {
+      "live_vms": 125,
+      "target_vms": 125,
+      "verified_healthy": 119,
+      "mem_used_mib": 6699.5,
+      "mem_available_mib": 25388.4,
+      "delta_mem_mib": 4755.0,
+      "per_vm_overhead_mib": 38.04,
+      "batch_boot_ms": 1771.88,
+      "batch_vms_per_sec": 14.11
+    },
+    {
+      "live_vms": 150,
+      "target_vms": 150,
+      "verified_healthy": 149,
+      "mem_used_mib": 12485.5,
+      "mem_available_mib": 19602.4,
+      "delta_mem_mib": 10541.0,
+      "per_vm_overhead_mib": 70.27,
+      "batch_boot_ms": 70677.33,
+      "batch_vms_per_sec": 0.35
+    }
+  ]
+}

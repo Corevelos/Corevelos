@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 438" width="880" height="438" role="img" aria-label="Hardware-Isolated KVM MicroVM vs. Bare Linux Host (Same EPYC 9V45 Node)">
+<defs>
+  <linearGradient id="brandGrad" x1="0" y1="0" x2="1" y2="0">
+    <stop offset="0%" stop-color="#16c99c"/>
+    <stop offset="100%" stop-color="#34d399"/>
+  </linearGradient>
+  <linearGradient id="skyGrad" x1="0" y1="0" x2="1" y2="0">
+    <stop offset="0%" stop-color="#38bdf8"/>
+    <stop offset="100%" stop-color="#60a5fa"/>
+  </linearGradient>
+  <linearGradient id="areaGrad" x1="0" y1="0" x2="0" y2="1">
+    <stop offset="0%" stop-color="#16c99c" stop-opacity="0.35"/>
+    <stop offset="100%" stop-color="#16c99c" stop-opacity="0.02"/>
+  </linearGradient>
+</defs>
+<style>
+  text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+  .title { fill: #f0f6fc; font-size: 18px; font-weight: 700; }
+  .sub { fill: #8b949e; font-size: 12px; font-weight: 400; }
+  .label { fill: #f0f6fc; font-size: 12.5px; font-weight: 500; }
+  .val { fill: #f0f6fc; font-size: 12px; font-weight: 700; }
+  .val-muted { fill: #8b949e; font-size: 11px; font-weight: 500; }
+  .axis { fill: #8b949e; font-size: 11px; }
+  .badge { fill: #16c99c; font-size: 11px; font-weight: 700; }
+</style>
+<rect x="0.5" y="0.5" width="879" height="437" rx="12" fill="#0d1117" stroke="#30363d"/>
+<text x="28" y="36" class="title">Hardware-Isolated KVM MicroVM vs. Bare Linux Host (Same EPYC 9V45 Node)</text>
+<text x="28" y="56" class="sub">Guest runs dedicated Linux 6.6 kernel via KVM (zero syscall-interception penalty) · Normalized to Host = 100%</text>
+<line x1="275.0" y1="82" x2="275.0" y2="386" stroke="#21262d" stroke-width="1.2"/>
+<text x="275.0" y="402" text-anchor="middle" class="axis">0%</text>
+<line x1="382.5" y1="82" x2="382.5" y2="386" stroke="#21262d" stroke-width="1.2"/>
+<text x="382.5" y="402" text-anchor="middle" class="axis">50%</text>
+<line x1="490.0" y1="82" x2="490.0" y2="386" stroke="#f59e0b" stroke-width="1.2" stroke-dasharray="4,4"/>
+<text x="490.0" y="402" text-anchor="middle" class="badge">100% (Host)</text>
+<line x1="597.5" y1="82" x2="597.5" y2="386" stroke="#21262d" stroke-width="1.2"/>
+<text x="597.5" y="402" text-anchor="middle" class="axis">150%</text>
+<line x1="705.0" y1="82" x2="705.0" y2="386" stroke="#21262d" stroke-width="1.2"/>
+<text x="705.0" y="402" text-anchor="middle" class="axis">200%</text>
+<rect x="16" y="88" width="848" height="42" rx="6" fill="#161b22" fill-opacity="0.55"/>
+<text x="28" y="108" class="label">CPU SHA-256 Compute</text>
+<text x="28" y="124" class="val-muted">Host: 2,023.5 MB/s · Guest: 1,968.6 MB/s</text>
+<rect x="275" y="100" width="209.2" height="22" rx="4" fill="url(#brandGrad)"/>
+<text x="494.2" y="115" class="val">97.3% of host</text>
+<text x="28" y="156" class="label">CPU Zlib Compression (L1)</text>
+<text x="28" y="172" class="val-muted">Host: 1,035.1 MB/s · Guest: 992.8 MB/s</text>
+<rect x="275" y="148" width="206.2" height="22" rx="4" fill="url(#brandGrad)"/>
+<text x="491.2" y="163" class="val">95.9% of host</text>
+<rect x="16" y="184" width="848" height="42" rx="6" fill="#161b22" fill-opacity="0.55"/>
+<text x="28" y="204" class="label">Memory Copy Bandwidth (256 MiB)</text>
+<text x="28" y="220" class="val-muted">Host: 19.4 GB/s · Guest: 26.9 GB/s</text>
+<rect x="275" y="196" width="297.9" height="22" rx="4" fill="url(#brandGrad)"/>
+<text x="582.9" y="211" class="val">138.5% of host</text>
+<text x="28" y="252" class="label">Syscall Throughput (100k stat)</text>
+<text x="28" y="268" class="val-muted">Host: 0.69M ops/s · Guest: 1.31M ops/s</text>
+<rect x="275" y="244" width="406.0" height="22" rx="4" fill="url(#brandGrad)"/>
+<text x="691.0" y="259" class="val">188.8% of host</text>
+<rect x="16" y="280" width="848" height="42" rx="6" fill="#161b22" fill-opacity="0.55"/>
+<text x="28" y="300" class="label">Small-File Workspace I/O (2k files)</text>
+<text x="28" y="316" class="val-muted">Host: 18,370 /s · Guest: 13,247 /s</text>
+<rect x="275" y="292" width="155.0" height="22" rx="4" fill="url(#skyGrad)"/>
+<text x="440.0" y="307" class="val">72.1% of host</text>
+<text x="28" y="348" class="label">Process Spawn (400 fork+exec)</text>
+<text x="28" y="364" class="val-muted">Host: 2,736 /s · Guest: 1,647 /s</text>
+<rect x="275" y="340" width="129.4" height="22" rx="4" fill="url(#skyGrad)"/>
+<text x="414.4" y="355" class="val">60.2% of host</text>
+<text x="28" y="424" class="val-muted">Host kernel: 7.0.0-1020-azure · Guest kernel: 6.6.1199-0009-03_2.0.1 (dedicated KVM kernel) · Streamlined guest kernel avoids host paravirt overhead on syscalls &amp; THP copy</text>
+</svg>
