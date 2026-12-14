@@ -5302,15 +5302,17 @@ export class CubeSandboxService {
     user: AuthenticatedUser,
     query: ListSnapshotsQuery,
   ): Promise<ListSnapshotsResponse> {
-    // A snapshot outlives the sandbox it was taken from, so filter by owned/accessible
-    // snapshot registry entries rather than requiring the origin sandbox to still be live.
+    // A snapshot outlives the sandbox it was taken from. If the caller already
+    // owns accessible snapshot records for `query.sandboxId`, allow filtering
+    // even after the origin sandbox is deleted; otherwise enforce live sandbox
+    // ownership so a caller cannot probe another tenant's sandboxId.
     const allOwned = await this.storageStore.all('snapshot')
     const accessibleRecords = await this.projectResolver.filterAccessible(user, allOwned)
     const filteredRecords = query.sandboxId === undefined
       ? accessibleRecords
       : accessibleRecords.filter((record) => record.sandboxId === query.sandboxId)
-    if (filteredRecords.length === 0) {
-      return { snapshots: [] }
+    if (query.sandboxId !== undefined && filteredRecords.length === 0) {
+      await this.assertOwnedSandbox(user, query.sandboxId)
     }
     const visible = new Set(filteredRecords.map((r) => r.snapshotId))
 
