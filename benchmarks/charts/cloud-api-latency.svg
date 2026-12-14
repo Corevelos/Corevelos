@@ -1,0 +1,105 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 614" width="880" height="614" role="img" aria-label="Corevelos Public Cloud API Latency (https://api.corevelos.com · US-East)">
+<defs>
+  <linearGradient id="brandGrad" x1="0" y1="0" x2="1" y2="0">
+    <stop offset="0%" stop-color="#16c99c"/>
+    <stop offset="100%" stop-color="#34d399"/>
+  </linearGradient>
+  <linearGradient id="skyGrad" x1="0" y1="0" x2="1" y2="0">
+    <stop offset="0%" stop-color="#38bdf8"/>
+    <stop offset="100%" stop-color="#60a5fa"/>
+  </linearGradient>
+  <linearGradient id="areaGrad" x1="0" y1="0" x2="0" y2="1">
+    <stop offset="0%" stop-color="#16c99c" stop-opacity="0.35"/>
+    <stop offset="100%" stop-color="#16c99c" stop-opacity="0.02"/>
+  </linearGradient>
+</defs>
+<style>
+  text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+  .title { fill: #f0f6fc; font-size: 18px; font-weight: 700; }
+  .sub { fill: #8b949e; font-size: 12px; font-weight: 400; }
+  .label { fill: #f0f6fc; font-size: 12.5px; font-weight: 500; }
+  .val { fill: #f0f6fc; font-size: 12px; font-weight: 700; }
+  .val-muted { fill: #8b949e; font-size: 11px; font-weight: 500; }
+  .axis { fill: #8b949e; font-size: 11px; }
+  .badge { fill: #16c99c; font-size: 11px; font-weight: 700; }
+</style>
+<rect x="0.5" y="0.5" width="879" height="613" rx="12" fill="#0d1117" stroke="#30363d"/>
+<text x="28" y="36" class="title">Corevelos Public Cloud API Latency (https://api.corevelos.com · US-East)</text>
+<text x="28" y="56" class="sub">External client (Azure eastus2) -&gt; corevelos-base (1 vCPU / 2048 MiB KVM, NVMe XFS + 6-VM virgin warm pool) · Lower is faster (ms)</text>
+<rect x="640" y="22" width="12" height="12" rx="3" fill="url(#brandGrad)"/>
+<text x="658" y="32" class="axis">p50 (median)</text>
+<rect x="750" y="22" width="12" height="12" rx="3" fill="#38bdf8" fill-opacity="0.45"/>
+<text x="768" y="32" class="axis">p95 (tail)</text>
+<line x1="278.0" y1="80" x2="278.0" y2="566" stroke="#21262d" stroke-width="1"/>
+<text x="278.0" y="582" text-anchor="middle" class="axis">0ms</text>
+<line x1="362.5" y1="80" x2="362.5" y2="566" stroke="#21262d" stroke-width="1"/>
+<text x="362.5" y="582" text-anchor="middle" class="axis">200ms</text>
+<line x1="446.9" y1="80" x2="446.9" y2="566" stroke="#21262d" stroke-width="1"/>
+<text x="446.9" y="582" text-anchor="middle" class="axis">400ms</text>
+<line x1="531.4" y1="80" x2="531.4" y2="566" stroke="#21262d" stroke-width="1"/>
+<text x="531.4" y="582" text-anchor="middle" class="axis">600ms</text>
+<line x1="615.9" y1="80" x2="615.9" y2="566" stroke="#21262d" stroke-width="1"/>
+<text x="615.9" y="582" text-anchor="middle" class="axis">800ms</text>
+<line x1="700.3" y1="80" x2="700.3" y2="566" stroke="#21262d" stroke-width="1"/>
+<text x="700.3" y="582" text-anchor="middle" class="axis">1000ms</text>
+<rect x="16" y="88" width="848" height="32" rx="6" fill="#161b22" fill-opacity="0.55"/>
+<text x="28" y="108" class="label">Warm Exec: Shell echo (envd SDK)</text>
+<rect x="278" y="95" width="22.4" height="19" rx="4" fill="#38bdf8" fill-opacity="0.30"/>
+<rect x="278" y="95" width="14.9" height="19" rx="4" fill="url(#brandGrad)"/>
+<text x="310.4" y="109" class="val">35.2ms <tspan class="val-muted">(p95 53.1ms)</tspan></text>
+<text x="28" y="144" class="label">Warm Exec: Python 3 (envd SDK)</text>
+<rect x="278" y="131" width="21.7" height="19" rx="4" fill="#38bdf8" fill-opacity="0.30"/>
+<rect x="278" y="131" width="19.7" height="19" rx="4" fill="url(#brandGrad)"/>
+<text x="309.7" y="145" class="val">46.6ms <tspan class="val-muted">(p95 51.4ms)</tspan></text>
+<rect x="16" y="160" width="848" height="32" rx="6" fill="#161b22" fill-opacity="0.55"/>
+<text x="28" y="180" class="label">File Write 4 KiB (REST /files)</text>
+<rect x="278" y="167" width="47.5" height="19" rx="4" fill="#38bdf8" fill-opacity="0.30"/>
+<rect x="278" y="167" width="29.9" height="19" rx="4" fill="url(#brandGrad)"/>
+<text x="335.5" y="181" class="val">70.9ms <tspan class="val-muted">(p95 112.4ms)</tspan></text>
+<text x="28" y="216" class="label">VM Create (POST /sandboxes, REST)</text>
+<rect x="278" y="203" width="46.0" height="19" rx="4" fill="#38bdf8" fill-opacity="0.30"/>
+<rect x="278" y="203" width="32.2" height="19" rx="4" fill="url(#brandGrad)"/>
+<text x="334.0" y="217" class="val">76.2ms <tspan class="val-muted">(p95 109.0ms)</tspan></text>
+<rect x="16" y="232" width="848" height="32" rx="6" fill="#161b22" fill-opacity="0.55"/>
+<text x="28" y="252" class="label">VM Create (POST /sandboxes, envd)</text>
+<rect x="278" y="239" width="43.6" height="19" rx="4" fill="#38bdf8" fill-opacity="0.30"/>
+<rect x="278" y="239" width="33.6" height="19" rx="4" fill="url(#brandGrad)"/>
+<text x="331.6" y="253" class="val">79.7ms <tspan class="val-muted">(p95 103.3ms)</tspan></text>
+<text x="28" y="288" class="label">Warm Exec: Shell echo (REST)</text>
+<rect x="278" y="275" width="55.9" height="19" rx="4" fill="#38bdf8" fill-opacity="0.30"/>
+<rect x="278" y="275" width="37.5" height="19" rx="4" fill="url(#brandGrad)"/>
+<text x="343.9" y="289" class="val">88.7ms <tspan class="val-muted">(p95 132.5ms)</tspan></text>
+<rect x="16" y="304" width="848" height="32" rx="6" fill="#161b22" fill-opacity="0.55"/>
+<text x="28" y="324" class="label">Warm Exec: Python 3 (REST)</text>
+<rect x="278" y="311" width="68.6" height="19" rx="4" fill="#38bdf8" fill-opacity="0.30"/>
+<rect x="278" y="311" width="40.8" height="19" rx="4" fill="url(#brandGrad)"/>
+<text x="356.6" y="325" class="val">96.7ms <tspan class="val-muted">(p95 162.4ms)</tspan></text>
+<text x="28" y="360" class="label">Live Full-VM Pause (2 GiB Guest)</text>
+<rect x="278" y="347" width="135.7" height="19" rx="4" fill="#38bdf8" fill-opacity="0.30"/>
+<rect x="278" y="347" width="109.3" height="19" rx="4" fill="url(#brandGrad)"/>
+<text x="423.7" y="361" class="val">258.9ms <tspan class="val-muted">(p95 321.2ms)</tspan></text>
+<rect x="16" y="376" width="848" height="32" rx="6" fill="#161b22" fill-opacity="0.55"/>
+<text x="28" y="396" class="label">FS-Only Snapshot Create (2 GiB)</text>
+<rect x="278" y="383" width="130.0" height="19" rx="4" fill="#38bdf8" fill-opacity="0.30"/>
+<rect x="278" y="383" width="114.3" height="19" rx="4" fill="url(#brandGrad)"/>
+<text x="418.0" y="397" class="val">270.7ms <tspan class="val-muted">(p95 307.9ms)</tspan></text>
+<text x="28" y="432" class="label">Time-to-First-Cmd Shell (envd SDK)</text>
+<rect x="278" y="419" width="193.1" height="19" rx="4" fill="#38bdf8" fill-opacity="0.30"/>
+<rect x="278" y="419" width="153.6" height="19" rx="4" fill="url(#brandGrad)"/>
+<text x="481.1" y="433" class="val">363.8ms <tspan class="val-muted">(p95 457.2ms)</tspan></text>
+<rect x="16" y="448" width="848" height="32" rx="6" fill="#161b22" fill-opacity="0.55"/>
+<text x="28" y="468" class="label">Time-to-First-Cmd Shell (REST)</text>
+<rect x="278" y="455" width="224.2" height="19" rx="4" fill="#38bdf8" fill-opacity="0.30"/>
+<rect x="278" y="455" width="163.6" height="19" rx="4" fill="url(#brandGrad)"/>
+<text x="512.2" y="469" class="val">387.3ms <tspan class="val-muted">(p95 530.8ms)</tspan></text>
+<text x="28" y="504" class="label">Clean Teardown (DELETE /sandboxes)</text>
+<rect x="278" y="491" width="236.5" height="19" rx="4" fill="#38bdf8" fill-opacity="0.30"/>
+<rect x="278" y="491" width="174.1" height="19" rx="4" fill="url(#brandGrad)"/>
+<text x="524.5" y="505" class="val">412.3ms <tspan class="val-muted">(p95 559.9ms)</tspan></text>
+<rect x="16" y="520" width="848" height="32" rx="6" fill="#161b22" fill-opacity="0.55"/>
+<text x="28" y="540" class="label">Time-to-First-Cmd Python 3 (envd)</text>
+<rect x="278" y="527" width="388.4" height="19" rx="4" fill="#38bdf8" fill-opacity="0.30"/>
+<rect x="278" y="527" width="201.4" height="19" rx="4" fill="url(#brandGrad)"/>
+<text x="676.4" y="541" class="val">477.0ms <tspan class="val-muted">(p95 919.6ms)</tspan></text>
+<text x="28" y="600" class="val-muted">Live public HTTPS API (100% success across all series) · Includes full auth, quotas, &amp; public internet RTT (/health p50 77.1ms; envd /health 39.2ms)</text>
+</svg>

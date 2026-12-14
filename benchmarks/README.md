@@ -7,17 +7,17 @@
 </p>
 
 <p>
-  <img src="https://img.shields.io/badge/KVM_Boot_(Node)-62.2ms_p50-16C99C?style=flat-square" alt="Node KVM Boot 62.2ms" />
-  <img src="https://img.shields.io/badge/Cold_Boot_(API)-84.8ms_p50-16C99C?style=flat-square" alt="Cold Boot API 84.8ms" />
-  <img src="https://img.shields.io/badge/Live_Pause-35.4ms_node_/_77.6ms_API-0969da?style=flat-square" alt="Live Pause" />
-  <img src="https://img.shields.io/badge/Peak_Burst-23.96_VMs/s_(4_vCPU)-0969da?style=flat-square" alt="Peak Burst 23.96 VMs/s" />
-  <img src="https://img.shields.io/badge/Density-150_Live_VMs_/_32_GiB-7c3aed?style=flat-square" alt="150 Live KVM VMs" />
+  <img src="https://img.shields.io/badge/Cloud_API_Create-76.3ms_p50-16C99C?style=flat-square" alt="Cloud API Create 76.3ms" />
+  <img src="https://img.shields.io/badge/Cloud_TTFC_(envd)-363.8ms_p50-16C99C?style=flat-square" alt="Cloud TTFC 363.8ms" />
+  <img src="https://img.shields.io/badge/Warm_Exec_(envd)-35.2ms_echo_/_46.6ms_py-0969da?style=flat-square" alt="Warm Exec 35.2ms echo / 46.6ms Python" />
+  <img src="https://img.shields.io/badge/Runtime_Cold_Boot-62.2ms_node_/_84.8ms_API-0969da?style=flat-square" alt="Runtime Cold Boot 62.2ms node / 84.8ms API" />
+  <img src="https://img.shields.io/badge/Peak_Burst-23.96_VMs/s_(4_vCPU)-7c3aed?style=flat-square" alt="Peak Burst 23.96 VMs/s" />
   <img src="https://img.shields.io/badge/CPU_vs_Host-97.3%25_Native-2ea44f?style=flat-square" alt="97.3% Native CPU" />
 </p>
 
 <p>
-  <a href="#headline-results"><strong>Headline Results</strong></a> ·
-  <a href="#1-microvm-lifecycle-latency"><strong>Lifecycle</strong></a> ·
+  <a href="#part-i-live-public-cloud-api-benchmarks-httpsapicoreveloscom"><strong>Public Cloud API</strong></a> ·
+  <a href="#part-ii-self-hosted-runtime-benchmarks-zero-warm-pool"><strong>Self-Hosted Runtime</strong></a> ·
   <a href="#2-parallel-burst-concurrency-scaling"><strong>Burst Scaling</strong></a> ·
   <a href="#3-single-node-kvm-density--memory-overhead"><strong>Density</strong></a> ·
   <a href="#4-hardware-isolated-kvm-guest-vs-bare-host"><strong>Guest vs. Host</strong></a> ·
@@ -29,22 +29,84 @@
 
 ---
 
-> **Evidence-First Policy:** Every number on this page is computed deterministically from unedited raw run logs committed in [`results/raw/`](./results/raw/) and aggregated in [`results/processed/summary.json`](./results/processed/summary.json). No warm pools are hidden, every tail percentile (`p95`/`p99`/`max`) and failure is reported openly, and every workload runs inside a **real hardware-isolated KVM Linux MicroVM with its own dedicated OS kernel** (never shared-kernel containers). See [METHODOLOGY.md](./METHODOLOGY.md) and [ENVIRONMENT.md](./ENVIRONMENT.md) for complete hardware, kernel, and clock definitions.
+> **Evidence-First Policy:** Every number on this page is computed deterministically from unedited raw run logs committed in [`results/raw/`](./results/raw/) and aggregated in [`results/processed/summary.json`](./results/processed/summary.json). We publish **both** (1) **Live Public Cloud API** benchmarks against `https://api.corevelos.com` from an external US-East client (transparently disclosing our 6-VM virgin single-tenant warm pool and a `c=10` concurrent burst spillover test) and (2) **Self-Hosted Runtime** benchmarks with **zero warm pool** (`62.2 ms` node / `84.8 ms` API cold boot). Every tail percentile (`p95`/`p99`/`max`) is reported openly, and every workload runs inside a **real hardware-isolated KVM Linux MicroVM with its own dedicated OS kernel** (never shared-kernel containers). See [METHODOLOGY.md](./METHODOLOGY.md) and [ENVIRONMENT.md](./ENVIRONMENT.md).
 
 ---
 
-## Headline Results
+## Part I: Live Public Cloud API Benchmarks (`https://api.corevelos.com`)
 
-Measured live on **Corevelos Runtime `v0.9.0-corevelos.7`** running standard cloud compute (**4 vCPU AMD EPYC 9V45 Turin, 32 GiB RAM, 128 GiB NVMe XFS `reflink=1`** — *not* a 96-core bare-metal server), orchestrated over a cross-cloud WireGuard mesh (`14.1 ms` RTT between control plane and compute node):
+Measured live on **2026-12-14** from an **external US-East client (`Azure eastus2`, Virginia)** hitting the production public HTTPS endpoint **`https://api.corevelos.com`** with full API-key authentication, quotas, and the default **`corevelos-base`** (`1 vCPU / 2048 MiB`, NVMe `xfs` reflink CoW) hardware-isolated KVM MicroVM template.
+
+> **Warm Pool & Isolation Disclosure:** To deliver sub-100 ms sandbox creation over the public internet without sacrificing hardware isolation, `api.corevelos.com` maintains a small **6-VM virgin single-tenant warm pool** (4 `autoPause=false` + 2 `autoPause=true`, running the open-source [`SandboxWarmPool`](../packages/control-plane/src/services/sandboxWarmPool.ts)). Pre-booted VMs run only the immutable `corevelos-base` image with zero tenant data, are claimed atomically **once**, and are **destroyed on teardown (never recycled)**. To show exact behavior beyond pool depth, Section I.2 reports a simultaneous **`c=10` concurrent burst spillover** test alongside steady-state runs.
+
+![Corevelos Public Cloud API Latency](./charts/cloud-api-latency.svg)
+
+### I.1 Core Cloud API Lifecycle, Warm Exec & File I/O (`1 vCPU / 2048 MiB`)
+
+**Baseline External Network RTTs (`Azure eastus2` → `api.corevelos.com`, `N=15`):** `GET /health` **`77.1 ms` p50** (`min 59.6 ms`) · authenticated `GET /api/v1/sandboxes` **`92.7 ms` p50** · direct `envd /health` (`49983-<id>.corevelos.com`) **`39.2 ms` p50** (`min 23.1 ms`).
+
+| Operation (`https://api.corevelos.com`, `corevelos-base`) | Path | Samples (`N`) | Success | Min | **p50 (Median)** | p90 | **p95** | Max |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Warm Exec (`echo ready`)** | Direct `envd` SDK | 30 | 100.0% | 30.0 ms | **35.2 ms** | 41.9 ms | **53.1 ms** | 59.0 ms |
+| **Warm Exec (`python3 -c 'print(1+1)'`)** | Direct `envd` SDK | 30 | 100.0% | 41.2 ms | **46.6 ms** | 50.5 ms | **51.4 ms** | 83.5 ms |
+| **File Write (4 KiB)** | REST `/files` | 10 | 100.0% | 67.5 ms | **70.9 ms** | 95.2 ms | **112.4 ms** | 129.6 ms |
+| **VM Create (`POST /api/v1/sandboxes`)** | REST boot suite | 15 | 100.0% | 71.1 ms | **76.3 ms** | 106.0 ms | **109.0 ms** | 109.0 ms |
+| **VM Create (`POST /api/v1/sandboxes`)** | Direct `envd` suite | 15 | 100.0% | 71.3 ms | **79.7 ms** | 97.0 ms | **103.3 ms** | 105.1 ms |
+| **Warm Exec (`echo ready`)** | REST `/commands` | 30 | 100.0% | 77.1 ms | **88.7 ms** | 111.7 ms | **132.5 ms** | 176.4 ms |
+| **Warm Exec (`python3 -c 'print(1+1)'`)** | REST `/commands` | 30 | 100.0% | 85.6 ms | **96.7 ms** | 115.6 ms | **162.4 ms** | 240.5 ms |
+| **File Write / Read (256 KiB)** | REST `/files` | 10 / 10 | 100.0% | 92.6 / 100.5 ms | **107.5 / 110.0 ms** | 131.1 / 137.8 ms | **178.4 / 138.8 ms** | 225.7 / 139.7 ms |
+| **File Read (4 KiB)** | REST `/files` | 10 | 100.0% | 98.4 ms | **108.9 ms** | 132.3 ms | **133.8 ms** | 135.3 ms |
+| **Live Full-VM Pause (2 GiB Guest)** | REST `/pause` | 10 | 100.0% | 232.6 ms | **258.9 ms** | 315.6 ms | **321.2 ms** | 326.8 ms |
+| **FS-Only Snapshot Create (2 GiB Guest)** | REST `/snapshots` | 10 | 100.0% | 230.7 ms | **270.7 ms** | 305.2 ms | **307.9 ms** | 310.6 ms |
+| **Time-to-First-Command (Shell `echo`)** | Direct `envd` SDK | 15 | 100.0% | 300.3 ms | **363.8 ms** | 442.3 ms | **457.2 ms** | 467.5 ms |
+| **Time-to-First-Command (Shell `echo`)** | REST `/commands` | 15 | 100.0% | 321.6 ms | **387.3 ms** | 515.9 ms | **530.8 ms** | 537.2 ms |
+| **Clean Teardown (`DELETE /sandboxes`)** | REST (`envd` / REST) | 15 / 15 | 100.0% | 331.9 / 300.7 ms | **412.3 / 427.2 ms** | 539.9 / 495.7 ms | **559.9 / 529.3 ms** | 582.2 / 570.5 ms |
+| **Time-to-First-Command (Verified Python 3)** | Direct `envd` SDK | 10 | 100.0% | 358.2 ms | **477.0 ms** | 835.3 ms | **919.7 ms** | 1,004.0 ms |
+| **Live Full-VM Resume (2 GiB RAM + Disk)** | REST `/resume` | 10 | 100.0% | 1,331.0 ms | **1,543.6 ms** | 1,686.8 ms | **1,702.6 ms** | 1,718.4 ms |
+
+<sub>REST `/commands` server-reported `durationMs` (excluding public HTTPS RTT): `49.0 ms` p50 for `echo`, `59.0 ms` p50 for `python3`. Direct `envd` uses authenticated ConnectRPC (`49983-<sandboxId>.corevelos.com` with `e2b-traffic-access-token`), matching standard sandbox SDK data planes.</sub>
+
+### I.2 Concurrent Burst Spillover (`c=10` Simultaneous Creates)
+
+Dispatches **10 simultaneous `POST /api/v1/sandboxes` + direct `envd` `echo burst-ok`** calls via `threading.Barrier` to measure exact behavior when concurrent demand exceeds the 6-VM warm pool (`4` `autoPause=false` slots + `6` live cold NVMe `xfs` spillover creates):
+
+| Concurrent Burst Metric (`c=10`, `https://api.corevelos.com`) | Success | Min (Pool Hit) | **p50 (Median)** | p95 | Max (Cold Spillover) | Total Wall Clock |
+| :--- | :---: | ---: | ---: | ---: | ---: | ---: |
+| **VM Create (`POST /api/v1/sandboxes`)** | **10 / 10 (100%)** | 213.0 ms | **1,353.1 ms** | 3,501.3 ms | 3,529.9 ms | **5,058.0 ms** |
+| **Create → Verified `envd` Exec (`TTFC`)** | **10 / 10 (100%)** | 548.6 ms | **1,599.3 ms** | 4,248.3 ms | 4,304.0 ms | **5,058.0 ms** |
+
+### I.3 End-to-End 9-Step AI Agent Dev-Loop (`N=10`, 100% Success, Pure REST)
+
+Measures a realistic coding-agent turn on `1 vCPU / 2048 MiB` (`autoPause=true`): create VM → verify `python3` → write 3 files (`calc.py`, `test_calc.py`, `agent_state.json`) → run `unittest` → live full-VM pause → live full-VM resume → re-run `unittest` proving persisted state intact → capture fs-only snapshot:
+
+| Agent Dev-Loop Step (`N=10`, `100%` ok) | Min | **p50 (Median)** | **p95** | Max |
+| :--- | ---: | ---: | ---: | ---: |
+| Create (`autoPause=true`) | 73.3 ms | **84.4 ms** | 102.4 ms | 109.7 ms |
+| Cold Create → Verified Python 3 (`TTFC`, REST) | 377.9 ms | **480.9 ms** | 674.5 ms | 679.7 ms |
+| Write 3-File Project (3 sequential REST `/files`) | 244.0 ms | **348.2 ms** | 444.5 ms | 451.3 ms |
+| Execute `python3 /tmp/test_calc.py -v` | 464.1 ms | **602.4 ms** | 736.5 ms | 778.4 ms |
+| Live Full-VM Pause (2 GiB guest) | 232.6 ms | **258.9 ms** | 321.2 ms | 326.8 ms |
+| Live Full-VM Resume (2 GiB guest) | 1,331.0 ms | **1,543.6 ms** | 1,702.6 ms | 1,718.4 ms |
+| Resume → Verified Post-Resume `unittest` | 1,736.8 ms | **2,142.2 ms** | 2,413.9 ms | 2,425.3 ms |
+| FS-Only Snapshot Create | 230.7 ms | **270.7 ms** | 307.9 ms | 310.6 ms |
+| **Total End-to-End Agent Dev-Loop (Create → Post-Resume Verified Tests)** | **3,328.3 ms** | **3,858.6 ms** | **4,318.5 ms** | **4,433.0 ms** |
+
+Raw data: [`results/raw/suite5_cloud_api_us_east.json`](./results/raw/suite5_cloud_api_us_east.json)
+
+---
+
+## Part II: Self-Hosted Runtime Benchmarks (Zero Warm Pool)
+
+Measured directly against **Corevelos Runtime `v0.9.0-corevelos.7`** (`CubeAPI`) with **zero warm pool** on standard cloud compute (**4 vCPU AMD EPYC 9V45 Turin, 32 GiB RAM, 128 GiB NVMe XFS `reflink=1`** — *not* a 96-core bare-metal server), orchestrated over a cross-cloud WireGuard mesh (`14.1 ms` RTT between control plane and compute node):
 
 | Dimension | Metric | Result (`p50` / Headline) | Tail (`p95` / Peak) | Verification & Scope |
 | :--- | :--- | ---: | ---: | :--- |
-| **MicroVM Cold Boot** | Node-Side KVM Start (`sandbox-start`) | **62.2 ms** | `131.0 ms` (`min 46.5 ms`) | `N=58`, dedicated Linux 6.6 kernel via KVM |
+| **MicroVM Cold Boot** | Node-Side KVM Start (`sandbox-start`) | **62.2 ms** | `131.0 ms` (`min 46.5 ms`) | `N=58`, dedicated Linux 6.6 kernel via KVM, zero pool |
 | **MicroVM Cold Boot** | Runtime API Create (`POST /sandboxes`) | **84.8 ms** | `100.7 ms` (`min 75.2 ms`) | `N=30`, `100%` success (`2 vCPU / 512 MiB`, XFS CoW) |
 | **Time-to-First-Command** | Create + Guest `echo` Exit 0 (`TTFC`) | **241.5 ms** | `269.3 ms` (`min 204.2 ms`) | `N=30`, `100%` success (incl. `14 ms` WireGuard RTT) |
 | **Warm Command Exec** | Guest `python3 -c 'print(1+1)'` | **32.0 ms** | `38.3 ms` (`min 30.4 ms`) | `N=50`, `100%` success over TLS `CubeProxy` + `envd` |
 | **Live Full-VM Pause** | Memory + Disk Freeze (Node / API) | **35.4 ms** / **77.6 ms** | `43.8 ms` / `87.9 ms` | `N=36` / `N=30`, `100%` success (`max 58.6 ms` node) |
-| **Live Full-VM Resume** | Memory + Disk Restore (API) | **237.9 ms** | `271.4 ms` (`min 189.0 ms`) | `N=30`, `100%` verified persisted guest file intact |
+| **Live Full-VM Resume** | Memory + Disk Restore (API, 512 MiB) | **237.9 ms** | `271.4 ms` (`min 189.0 ms`) | `N=30`, `100%` verified persisted guest file intact |
 | **Instant Snapshot Boot** | Create New KVM VM from Live Snapshot | **149.8 ms** | `170.5 ms` (`min 108.6 ms`) | `N=15`, `100%` success, `CubeCoW` XFS reflink |
 | **In-Place Live Rollback** | Roll Running VM Back to Snapshot | **166.0 ms** | `186.0 ms` (`min 153.2 ms`) | `N=15`, `100%` success |
 | **Parallel Burst Scale** | 20 Concurrent KVM VMs (`0.5 vCPU / 512 MiB`) | **1.01 s wall** (**50.3 ms/VM**) | **23.96 VMs/s** (`c=5` peak) | `255/255` (`100%` success) across `c=1..40` on 4 vCPUs |
@@ -53,7 +115,7 @@ Measured live on **Corevelos Runtime `v0.9.0-corevelos.7`** running standard clo
 
 ---
 
-## 1. MicroVM Lifecycle Latency
+## 1. Runtime MicroVM Lifecycle Latency (Zero Warm Pool)
 
 ![Corevelos KVM MicroVM Lifecycle Latency](./charts/lifecycle-latency.svg)
 
@@ -103,7 +165,7 @@ Raw data: [`results/raw/suite1b_lifecycle_2048m.json`](./results/raw/suite1b_lif
 
 ![Parallel Burst Concurrency Scaling](./charts/concurrency-scaling.svg)
 
-Evaluates parallel AI agent fan-out (e.g., SWE-bench / RLVR evaluation batches) across `c = 1, 5, 10, 20, 40` simultaneous KVM MicroVM launches (`3 rounds per tier`, `255 total launches`) on a single **4-vCPU** dedicated compute node (`createConcurrent=16`, `0.5 vCPU / 512 MiB`, `xfs` NVMe Reflink):
+Evaluates parallel AI agent fan-out (e.g., SWE-bench / RLVR evaluation batches) across `c = 1, 5, 10, 20, 40` simultaneous KVM MicroVM launches (`3 rounds per tier`, `255 total launches`, zero warm pool) on a single **4-vCPU** dedicated compute node (`createConcurrent=16`, `0.5 vCPU / 512 MiB`, `xfs` NVMe Reflink):
 
 | Concurrency (`c`) | Total Launched | Success Rate | Avg Batch Wall Time | **Amortized Time / VM** | Avg Throughput | **Peak Throughput** | Per-VM `p50` | Avg Bulk Kill |
 | :---: | :---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -115,7 +177,7 @@ Evaluates parallel AI agent fan-out (e.g., SWE-bench / RLVR evaluation batches) 
 
 - **20 full KVM Linux MicroVMs booted in 0.95 seconds** (`47.7 ms/VM` peak round) and torn down cleanly in **536 ms** on just **4 vCPUs**.
 - **2 vCPU / 512 MiB** burst scaling on the same 4-vCPU host achieved **`20.09 VMs/s` (`49.8 ms/VM`)** at `c=5`, **`16.53 VMs/s`** at `c=10`, and **`15.02 VMs/s`** at `c=20` with `100%` success ([`suite2_burst_dedicated.json`](./results/raw/suite2_burst_dedicated.json)).
-- **Control-Plane Separation Finding:** We also tested scheduling bursts simultaneously onto both the 2-vCPU control node (running PostgreSQL + CubeMaster + CubeAPI + CubeProxy) and the 4-vCPU compute node ([`suite2_multinode_burst.json`](./results/raw/suite2_multinode_burst.json), `255/255 = 100%` success, `8.41 VMs/s` peak at `c=40`). Keeping the control plane isolated from heavy burst compute delivered **2.8× higher throughput** and **4× lower tail latency** — reinforcing standard production cloud topology (dedicated control plane + horizontally scaled compute nodes).
+- **Control-Plane Separation Finding:** We also tested scheduling bursts simultaneously onto both the 2-vCPU control node and the 4-vCPU compute node ([`suite2_multinode_burst.json`](./results/raw/suite2_multinode_burst.json), `255/255 = 100%` success, `8.41 VMs/s` peak at `c=40`). Keeping the control plane isolated from heavy burst compute delivered **2.8× higher throughput** and **4× lower tail latency** — reinforcing standard production cloud topology (dedicated control plane + horizontally scaled compute nodes).
 
 Raw data: [`results/raw/suite2_burst_100pct.json`](./results/raw/suite2_burst_100pct.json) · [`results/raw/suite2_burst_dedicated.json`](./results/raw/suite2_burst_dedicated.json) · [`results/raw/suite2_multinode_burst.json`](./results/raw/suite2_multinode_burst.json)
 
@@ -173,26 +235,40 @@ Raw data: [`results/raw/suite4_guest_vs_host.json`](./results/raw/suite4_guest_v
 
 ## 5. Industry Landscape & Architectural Context
 
-Different sandbox and PaaS platforms optimize for fundamentally different isolation boundaries. Rather than making unverified apples-to-oranges claims, the table below situates Corevelos's measured KVM numbers alongside publicly documented architectural characteristics across the ecosystem:
+Different sandbox and PaaS platforms optimize for fundamentally different isolation boundaries. Rather than making unverified apples-to-oranges claims, the table below situates Corevelos's measured KVM numbers alongside publicly documented architectural characteristics across non-shared-kernel VM/sandbox platforms:
 
-| Platform / Runtime | Isolation Boundary | Typical Reported Cold Start Range | Hardware-Isolated Guest Kernel? | Syscall Interception Tax? | Open-Source & Self-Hostable? |
-| :--- | :--- | :--- | :---: | :---: | :---: |
-| **Corevelos (`xfs` NVMe CoW)** | **KVM MicroVM + eBPF** | **62 ms node / 85 ms API / 241 ms TTFC** *(measured here)* | **Yes** | **No** (`97.3%` native CPU, `1.31M` syscalls/s) | **Yes (Apache-2.0)** |
-| Firecracker (bare metal reference) | KVM MicroVM | ~110–140 ms boot (bare metal spec) | Yes | No | Yes (Apache-2.0) |
-| E2B (managed cloud) | Firecracker KVM MicroVM | ~250–700 ms TTFC *(community benchmarks)* | Yes | No | Partial / OSS runtime |
-| Fly.io Machines / Sprites | Firecracker KVM MicroVM | ~100–500 ms warm wake / cold start *(vendor docs)* | Yes | No | Managed SaaS |
-| Modal Sandboxes | gVisor user-space kernel | ~900 ms – 2.4 s *(community benchmarks)* | No (Sentry user-space) | Yes (syscall overhead) | Managed SaaS |
-| Daytona (default tier) | OCI Containers *(VM opt-in)* | ~90 ms warm pool – ~800 ms+ TTFC *(community)* | No *(shared host kernel by default)* | No | Partial |
+| Platform / Runtime | Isolation Boundary | Public API Create / TTFC | Warm Exec | Hardware-Isolated Guest Kernel? | Open-Source & Self-Hostable? |
+| :--- | :--- | :--- | :--- | :---: | :---: |
+| **Corevelos Cloud (`api.corevelos.com`)** | **KVM MicroVM + eBPF** | **76 ms create · 364 ms TTFC (`envd`)** *(measured here)* | **35 ms echo / 47 ms py** | **Yes** | **Yes (Apache-2.0)** |
+| **Corevelos Self-Hosted (`CubeAPI`)** | **KVM MicroVM + eBPF** | **62 ms node / 85 ms API · 241 ms TTFC** *(zero warm pool)* | **32 ms python3** | **Yes** | **Yes (Apache-2.0)** |
+| E2B (managed cloud) | Firecracker KVM MicroVM | ~264 ms create · ~442–717 ms TTFC *(community)* | ~200 ms `envd` RTT | Yes | Partial / OSS runtime |
+| Fly.io Machines / Sprites | Firecracker KVM MicroVM | ~1.0–2.0 s fresh · ~100–500 ms warm wake *(vendor)* | ~57 ms median | Yes | Managed SaaS |
+| Daytona (VM / Kata tier) | Linux VM / Kata MicroVM | ~742–819 ms cold VM *(excludes shared Docker)* | ~60–90 ms | Yes *(VM tier)* | Partial |
+| Modal Sandboxes | gVisor user-space kernel | ~929 ms – 2.4 s *(community benchmarks)* | ~534 ms remote | No *(user-space Sentry)* | Managed SaaS |
+| Vercel Sandbox | Firecracker KVM MicroVM | ~1,852 ms cold create *(LogRocket 2026)* | ~313 ms `runCommand` | Yes | Managed SaaS |
 
-> All third-party figures reflect publicly published vendor specifications and community evaluations (e.g., `sandbox-bench`, `agent-sandbox-benchmark`, and vendor engineering blogs); exact numbers vary by region, image size, and workload.
+> All third-party figures reflect publicly published vendor specifications and independent 2025–2026 evaluations (Lizard.build, LogRocket, Agentastic.dev, and vendor engineering docs); exact numbers vary by region, image size, and workload.
 
 ---
 
 ## Reproducing These Benchmarks
 
-All harnesses are **zero-dependency Python 3** (stdlib only) and work against any self-hosted Corevelos cluster or Corevelos Cloud account.
+All harnesses are **zero-dependency Python 3** (stdlib only) and work against **Corevelos Cloud (`https://api.corevelos.com`)** or any self-hosted Corevelos cluster.
 
-### 1. Runtime Lifecycle, Parallel Burst & Density (`bench_runtime.py`)
+### 1. Public Cloud / Control-Plane API (`bench_cloud_api.py` — Suite 5)
+
+```bash
+export COREVELOS_API_URL="https://api.corevelos.com"   # or http://localhost:8787 for self-hosted OSS
+export COREVELOS_API_KEY="cv_..."
+
+python3 benchmarks/harness/bench_cloud_api.py \
+  --template corevelos-base \
+  --boot-samples 15 --py-ttfc-samples 10 --burst-concurrency 10 \
+  --agent-samples 10 --exec-samples 30 \
+  --out /tmp/suite5_cloud_api.json
+```
+
+### 2. Self-Hosted Runtime Lifecycle, Parallel Burst & Density (`bench_runtime.py` — Suites 1–3)
 
 ```bash
 export CUBE_API_URL="http://127.0.0.1:3000"
@@ -215,7 +291,7 @@ python3 benchmarks/harness/bench_runtime.py density \
   --out /tmp/density.json
 ```
 
-### 2. Guest KVM vs. Bare Host Isolation Overhead (`bench_guest_isolation.py`)
+### 3. Guest KVM vs. Bare Host Isolation Overhead (`bench_guest_isolation.py` — Suite 4)
 
 ```bash
 # Run on bare Linux host
@@ -223,17 +299,6 @@ python3 benchmarks/harness/bench_guest_isolation.py --role host --out /tmp/host.
 
 # Run the exact same script inside a Corevelos KVM MicroVM
 python3 benchmarks/harness/bench_guest_isolation.py --role guest --out /tmp/guest.json
-```
-
-### 3. Control Plane REST API & Managed PostgreSQL 17 (`bench_cloud_api.py`)
-
-```bash
-export COREVELOS_API_URL="https://api.corevelos.com"   # or http://localhost:8787 for self-hosted OSS
-export COREVELOS_API_KEY="cv_..."
-
-python3 benchmarks/harness/bench_cloud_api.py \
-  --template <your-template-id> --samples 10 --exec-samples 25 --pg-samples 3 \
-  --out /tmp/cloud_api.json
 ```
 
 ### 4. Regenerate Charts from Processed Results
@@ -248,16 +313,17 @@ python3 benchmarks/charts/generate_charts.py
 
 ```text
 benchmarks/
-├── README.md                          # This executive report
-├── METHODOLOGY.md                     # Clock definitions, percentile math, ethical disclosures
+├── README.md                          # Executive report (Public Cloud API + Self-Hosted Runtime)
+├── METHODOLOGY.md                     # Clock definitions, warm-pool disclosures, percentile math
 ├── ENVIRONMENT.md                     # Hardware, kernel, KVM, storage, and version matrix
 ├── harness/
-│   ├── bench_runtime.py               # Suites 1–3: Lifecycle, burst concurrency, KVM density
-│   ├── bench_guest_isolation.py       # Suite 4: Deterministic bare-host vs. KVM guest workload
-│   └── bench_cloud_api.py             # Control-plane REST API & Managed PostgreSQL 17 harness
+│   ├── bench_cloud_api.py             # Suite 5: Public Cloud & Control-Plane API (REST + envd + burst + agent loop)
+│   ├── bench_runtime.py               # Suites 1–3: Self-hosted runtime lifecycle, burst concurrency, KVM density
+│   └── bench_guest_isolation.py       # Suite 4: Deterministic bare-host vs. KVM guest workload
 ├── charts/
 │   ├── generate_charts.py             # Deterministic zero-dependency SVG chart compiler
-│   ├── lifecycle-latency.svg          # Suite 1 p50 / p95 lifecycle latency chart
+│   ├── cloud-api-latency.svg          # Suite 5 live Public Cloud API p50 / p95 latency chart
+│   ├── lifecycle-latency.svg          # Suite 1 self-hosted runtime p50 / p95 lifecycle chart
 │   ├── concurrency-scaling.svg        # Suite 2 throughput & amortized wall-time chart
 │   ├── memory-density.svg             # Suite 3 0->150 live KVM density & RAM overhead chart
 │   └── guest-vs-host-overhead.svg     # Suite 4 KVM guest vs. bare host ratio chart

@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-14T07:59:49Z",
+  "generated_at": "2026-12-14T15:48:50Z",
   "runtime_version": "v0.9.0-corevelos.7",
   "runtime_commit": "a0a014c6f38cc4f2bc7e3cd204ff76032b0ec1ac",
   "suite1_lifecycle_512m": {
@@ -1116,6 +1116,449 @@
             12826.9
           ]
         }
+      }
+    }
+  },
+  "suite5_cloud_api_us_east": {
+    "label": "Live Public Cloud API (https://api.corevelos.com, US-East external client, corevelos-base 1 vCPU / 2048 MiB, NVMe XFS + 6-VM virgin warm pool)",
+    "timestamp": "2026-12-14T15:48:50Z",
+    "api_url": "https://api.corevelos.com",
+    "client_region": "Azure eastus2 (Virginia, US-East)",
+    "template": "corevelos-base",
+    "vm_spec": "1 vCPU / 2048 MiB",
+    "storage_backend": "xfs (local NVMe CoW reflink + 6-VM virgin single-tenant warm pool)",
+    "baseline_rtt_ms": {
+      "api_health": {
+        "count": 15,
+        "attempted": 15,
+        "success_rate": 100.0,
+        "min_ms": 59.55,
+        "p50_ms": 77.1,
+        "p90_ms": 99.08,
+        "p95_ms": 109.57,
+        "p99_ms": 126.56,
+        "max_ms": 130.81,
+        "mean_ms": 82.43,
+        "stddev_ms": 18.24
+      },
+      "api_auth_list": {
+        "count": 15,
+        "attempted": 15,
+        "success_rate": 100.0,
+        "min_ms": 82.85,
+        "p50_ms": 92.65,
+        "p90_ms": 117.97,
+        "p95_ms": 125.32,
+        "p99_ms": 125.56,
+        "max_ms": 125.61,
+        "mean_ms": 96.45,
+        "stddev_ms": 13.87
+      },
+      "envd_health": {
+        "count": 15,
+        "attempted": 15,
+        "success_rate": 100.0,
+        "min_ms": 23.12,
+        "p50_ms": 39.2,
+        "p90_ms": 61.29,
+        "p95_ms": 68.55,
+        "p99_ms": 71.67,
+        "max_ms": 72.45,
+        "mean_ms": 41.31,
+        "stddev_ms": 15.38
+      }
+    },
+    "warm_exec_ms": {
+      "echo_envd": {
+        "count": 30,
+        "attempted": 30,
+        "success_rate": 100.0,
+        "min_ms": 29.98,
+        "p50_ms": 35.19,
+        "p90_ms": 41.87,
+        "p95_ms": 53.06,
+        "p99_ms": 58.29,
+        "max_ms": 58.98,
+        "mean_ms": 36.55,
+        "stddev_ms": 7.02
+      },
+      "python_envd": {
+        "count": 30,
+        "attempted": 30,
+        "success_rate": 100.0,
+        "min_ms": 41.16,
+        "p50_ms": 46.58,
+        "p90_ms": 50.54,
+        "p95_ms": 51.43,
+        "p99_ms": 74.33,
+        "max_ms": 83.51,
+        "mean_ms": 47.4,
+        "stddev_ms": 7.39
+      },
+      "echo_rest": {
+        "count": 30,
+        "attempted": 30,
+        "success_rate": 100.0,
+        "min_ms": 77.08,
+        "p50_ms": 88.74,
+        "p90_ms": 111.67,
+        "p95_ms": 132.47,
+        "p99_ms": 163.66,
+        "max_ms": 176.4,
+        "mean_ms": 95.38,
+        "stddev_ms": 20.76
+      },
+      "echo_rest_server": {
+        "count": 30,
+        "attempted": 30,
+        "success_rate": 100.0,
+        "min_ms": 40.0,
+        "p50_ms": 49.0,
+        "p90_ms": 68.2,
+        "p95_ms": 72.75,
+        "p99_ms": 91.33,
+        "max_ms": 98.0,
+        "mean_ms": 53.67,
+        "stddev_ms": 12.39
+      },
+      "python_rest": {
+        "count": 30,
+        "attempted": 30,
+        "success_rate": 100.0,
+        "min_ms": 85.64,
+        "p50_ms": 96.69,
+        "p90_ms": 115.58,
+        "p95_ms": 162.38,
+        "p99_ms": 224.21,
+        "max_ms": 240.47,
+        "mean_ms": 105.68,
+        "stddev_ms": 31.49
+      },
+      "python_rest_server": {
+        "count": 30,
+        "attempted": 30,
+        "success_rate": 100.0,
+        "min_ms": 50.0,
+        "p50_ms": 59.0,
+        "p90_ms": 78.2,
+        "p95_ms": 124.95,
+        "p99_ms": 188.89,
+        "max_ms": 206.0,
+        "mean_ms": 68.7,
+        "stddev_ms": 31.69
+      }
+    },
+    "file_io_ms": {
+      "write_4k": {
+        "count": 10,
+        "attempted": 10,
+        "success_rate": 100.0,
+        "min_ms": 67.49,
+        "p50_ms": 70.91,
+        "p90_ms": 95.19,
+        "p95_ms": 112.37,
+        "p99_ms": 126.12,
+        "max_ms": 129.56,
+        "mean_ms": 79.05,
+        "stddev_ms": 19.15
+      },
+      "read_4k": {
+        "count": 10,
+        "attempted": 10,
+        "success_rate": 100.0,
+        "min_ms": 98.43,
+        "p50_ms": 108.88,
+        "p90_ms": 132.26,
+        "p95_ms": 133.77,
+        "p99_ms": 134.97,
+        "max_ms": 135.27,
+        "mean_ms": 111.07,
+        "stddev_ms": 12.91
+      },
+      "write_256k": {
+        "count": 10,
+        "attempted": 10,
+        "success_rate": 100.0,
+        "min_ms": 92.62,
+        "p50_ms": 107.53,
+        "p90_ms": 131.14,
+        "p95_ms": 178.4,
+        "p99_ms": 216.2,
+        "max_ms": 225.66,
+        "mean_ms": 118.65,
+        "stddev_ms": 38.71
+      },
+      "read_256k": {
+        "count": 10,
+        "attempted": 10,
+        "success_rate": 100.0,
+        "min_ms": 100.49,
+        "p50_ms": 110.04,
+        "p90_ms": 137.78,
+        "p95_ms": 138.76,
+        "p99_ms": 139.54,
+        "max_ms": 139.74,
+        "mean_ms": 117.26,
+        "stddev_ms": 14.46
+      }
+    },
+    "boot_lifecycle_rest": {
+      "create_ms": {
+        "count": 15,
+        "attempted": 15,
+        "success_rate": 100.0,
+        "min_ms": 71.11,
+        "p50_ms": 76.25,
+        "p90_ms": 106.01,
+        "p95_ms": 108.96,
+        "p99_ms": 108.99,
+        "max_ms": 109.0,
+        "mean_ms": 84.54,
+        "stddev_ms": 13.52
+      },
+      "cold_ttfc_shell_rest_ms": {
+        "count": 15,
+        "attempted": 15,
+        "success_rate": 100.0,
+        "min_ms": 321.64,
+        "p50_ms": 387.31,
+        "p90_ms": 515.87,
+        "p95_ms": 530.79,
+        "p99_ms": 535.88,
+        "max_ms": 537.15,
+        "mean_ms": 416.52,
+        "stddev_ms": 65.94
+      },
+      "kill_ms": {
+        "count": 15,
+        "attempted": 15,
+        "success_rate": 100.0,
+        "min_ms": 300.67,
+        "p50_ms": 427.16,
+        "p90_ms": 495.69,
+        "p95_ms": 529.33,
+        "p99_ms": 562.3,
+        "max_ms": 570.54,
+        "mean_ms": 427.99,
+        "stddev_ms": 63.84
+      }
+    },
+    "boot_lifecycle_envd": {
+      "create_ms": {
+        "count": 15,
+        "attempted": 15,
+        "success_rate": 100.0,
+        "min_ms": 71.33,
+        "p50_ms": 79.65,
+        "p90_ms": 96.98,
+        "p95_ms": 103.32,
+        "p99_ms": 104.7,
+        "max_ms": 105.05,
+        "mean_ms": 81.6,
+        "stddev_ms": 10.75
+      },
+      "cold_ttfc_shell_envd_ms": {
+        "count": 15,
+        "attempted": 15,
+        "success_rate": 100.0,
+        "min_ms": 300.32,
+        "p50_ms": 363.79,
+        "p90_ms": 442.25,
+        "p95_ms": 457.22,
+        "p99_ms": 465.45,
+        "max_ms": 467.5,
+        "mean_ms": 374.26,
+        "stddev_ms": 46.26
+      },
+      "kill_ms": {
+        "count": 15,
+        "attempted": 15,
+        "success_rate": 100.0,
+        "min_ms": 331.91,
+        "p50_ms": 412.32,
+        "p90_ms": 539.93,
+        "p95_ms": 559.94,
+        "p99_ms": 577.72,
+        "max_ms": 582.16,
+        "mean_ms": 436.54,
+        "stddev_ms": 72.99
+      }
+    },
+    "boot_python_envd": {
+      "create_ms": {
+        "count": 10,
+        "attempted": 10,
+        "success_rate": 100.0,
+        "min_ms": 70.32,
+        "p50_ms": 81.83,
+        "p90_ms": 99.97,
+        "p95_ms": 100.45,
+        "p99_ms": 100.84,
+        "max_ms": 100.93,
+        "mean_ms": 83.79,
+        "stddev_ms": 10.45
+      },
+      "cold_ttfc_python_envd_ms": {
+        "count": 10,
+        "attempted": 10,
+        "success_rate": 100.0,
+        "min_ms": 358.23,
+        "p50_ms": 476.96,
+        "p90_ms": 835.31,
+        "p95_ms": 919.65,
+        "p99_ms": 987.13,
+        "max_ms": 1004.0,
+        "mean_ms": 554.47,
+        "stddev_ms": 207.75
+      }
+    },
+    "concurrent_burst_spillover": {
+      "concurrency": 10,
+      "wall_clock_ms": 5057.95,
+      "create_ms": {
+        "count": 10,
+        "attempted": 10,
+        "success_rate": 100.0,
+        "min_ms": 213.03,
+        "p50_ms": 1353.13,
+        "p90_ms": 3472.7,
+        "p95_ms": 3501.32,
+        "p99_ms": 3524.22,
+        "max_ms": 3529.94,
+        "mean_ms": 1502.64,
+        "stddev_ms": 1337.32
+      },
+      "ttfc_envd_ms": {
+        "count": 10,
+        "attempted": 10,
+        "success_rate": 100.0,
+        "min_ms": 548.55,
+        "p50_ms": 1599.33,
+        "p90_ms": 4192.58,
+        "p95_ms": 4248.3,
+        "p99_ms": 4292.88,
+        "max_ms": 4304.02,
+        "mean_ms": 1918.66,
+        "stddev_ms": 1504.89
+      }
+    },
+    "agent_dev_loop": {
+      "create_ms": {
+        "count": 10,
+        "attempted": 10,
+        "success_rate": 100.0,
+        "min_ms": 73.28,
+        "p50_ms": 84.39,
+        "p90_ms": 95.07,
+        "p95_ms": 102.4,
+        "p99_ms": 108.26,
+        "max_ms": 109.73,
+        "mean_ms": 84.84,
+        "stddev_ms": 10.69
+      },
+      "cold_ttfc_python_ms": {
+        "count": 10,
+        "attempted": 10,
+        "success_rate": 100.0,
+        "min_ms": 377.86,
+        "p50_ms": 480.85,
+        "p90_ms": 669.23,
+        "p95_ms": 674.47,
+        "p99_ms": 678.65,
+        "max_ms": 679.7,
+        "mean_ms": 510.93,
+        "stddev_ms": 107.43
+      },
+      "agent_write_3files_ms": {
+        "count": 10,
+        "attempted": 10,
+        "success_rate": 100.0,
+        "min_ms": 243.95,
+        "p50_ms": 348.18,
+        "p90_ms": 437.63,
+        "p95_ms": 444.46,
+        "p99_ms": 449.93,
+        "max_ms": 451.3,
+        "mean_ms": 353.73,
+        "stddev_ms": 67.21
+      },
+      "agent_run_unittest_ms": {
+        "count": 10,
+        "attempted": 10,
+        "success_rate": 100.0,
+        "min_ms": 464.1,
+        "p50_ms": 602.39,
+        "p90_ms": 694.56,
+        "p95_ms": 736.48,
+        "p99_ms": 770.01,
+        "max_ms": 778.39,
+        "mean_ms": 588.85,
+        "stddev_ms": 108.69
+      },
+      "pause_ms": {
+        "count": 10,
+        "attempted": 10,
+        "success_rate": 100.0,
+        "min_ms": 232.57,
+        "p50_ms": 258.91,
+        "p90_ms": 315.61,
+        "p95_ms": 321.2,
+        "p99_ms": 325.67,
+        "max_ms": 326.79,
+        "mean_ms": 267.2,
+        "stddev_ms": 32.05
+      },
+      "resume_ms": {
+        "count": 10,
+        "attempted": 10,
+        "success_rate": 100.0,
+        "min_ms": 1331.02,
+        "p50_ms": 1543.63,
+        "p90_ms": 1686.82,
+        "p95_ms": 1702.59,
+        "p99_ms": 1715.21,
+        "max_ms": 1718.36,
+        "mean_ms": 1537.07,
+        "stddev_ms": 132.57
+      },
+      "resume_to_verified_unittest_ms": {
+        "count": 10,
+        "attempted": 10,
+        "success_rate": 100.0,
+        "min_ms": 1736.76,
+        "p50_ms": 2142.19,
+        "p90_ms": 2402.56,
+        "p95_ms": 2413.92,
+        "p99_ms": 2423.0,
+        "max_ms": 2425.27,
+        "mean_ms": 2109.05,
+        "stddev_ms": 248.57
+      },
+      "snapshot_fs_only_ms": {
+        "count": 10,
+        "attempted": 10,
+        "success_rate": 100.0,
+        "min_ms": 230.7,
+        "p50_ms": 270.69,
+        "p90_ms": 305.21,
+        "p95_ms": 307.89,
+        "p99_ms": 310.03,
+        "max_ms": 310.56,
+        "mean_ms": 274.03,
+        "stddev_ms": 24.53
+      },
+      "full_dev_loop_ms": {
+        "count": 10,
+        "attempted": 10,
+        "success_rate": 100.0,
+        "min_ms": 3328.27,
+        "p50_ms": 3858.56,
+        "p90_ms": 4204.03,
+        "p95_ms": 4318.49,
+        "p99_ms": 4410.07,
+        "max_ms": 4432.96,
+        "mean_ms": 3829.85,
+        "stddev_ms": 367.04
       }
     }
   }
