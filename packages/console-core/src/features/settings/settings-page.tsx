@@ -14,6 +14,7 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 
+import { PageBody, PageHeader, PageShell } from '../../components/layout/page'
 import { Badge } from '../../components/ui/badge'
 import { Button } from '../../components/ui/button'
 import { VelosByocCredentialsPanel } from '../velos/byoc-credentials-panel'
@@ -56,16 +57,18 @@ export function SettingsPage({ section }: { section: SettingsSectionId }) {
   const Content = SECTION_VIEWS[effectiveSection]
 
   return (
-    <div className="h-full overflow-y-auto">
-      <div className="mx-auto max-w-6xl px-4 py-7 sm:px-8 sm:py-9">
-        <header className="mb-7 border-b border-border-subtle pb-6">
-          <h1 className="text-2xl font-semibold tracking-tight text-text-primary">Settings</h1>
-          <p className="mt-2 text-sm text-text-muted">
+    <PageShell>
+      <PageHeader>
+        <div>
+          <h1>Settings</h1>
+          <p>
             {features.multiWorkspace
               ? 'Your account, your preferences, your workspace.'
               : 'Your account, preferences, projects, and Velos Agent credentials.'}
           </p>
-        </header>
+        </div>
+      </PageHeader>
+      <PageBody aria-label="Settings content" contentClassName="max-w-6xl py-6 sm:py-7">
         <div className="grid min-w-0 gap-7 lg:grid-cols-[12rem_minmax(0,1fr)] lg:gap-12">
           <nav aria-label="Settings sections" className="self-start lg:sticky lg:top-6">
             <ul className="grid grid-cols-2 gap-1 rounded-xl border border-border-subtle p-1.5 sm:grid-cols-3 lg:grid-cols-1">
@@ -114,8 +117,8 @@ export function SettingsPage({ section }: { section: SettingsSectionId }) {
             </div>
           </div>
         </div>
-      </div>
-    </div>
+      </PageBody>
+    </PageShell>
   )
 }
 

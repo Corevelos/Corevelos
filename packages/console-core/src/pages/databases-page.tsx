@@ -193,22 +193,16 @@ export function DatabasesPage({
         ) : databases.length === 0 ? (
           <div className="space-y-5">
             <section className="rounded-xl border border-border-default bg-surface-base px-6 py-8 sm:px-8">
-              <div className="flex flex-wrap items-start justify-between gap-4">
-                <div className="max-w-xl">
-                  <div className="mb-3 inline-flex size-10 items-center justify-center rounded-lg bg-brand-500/12 text-tone-brand ring-1 ring-brand-500/25 ring-inset">
-                    <Database className="size-5" aria-hidden />
-                  </div>
-                  <h2 className="text-base font-semibold tracking-tight text-text-primary">
-                    Launch your first PostgreSQL 17 database
-                  </h2>
-                  <p className="mt-1 text-sm leading-relaxed text-text-muted">
-                    Every database runs in its own isolated microVM with automatic TLS 1.3, built-in SQL Studio, scale-to-zero idle pause, and continuous off-host backups.
-                  </p>
+              <div className="max-w-2xl">
+                <div className="mb-3 inline-flex size-10 items-center justify-center rounded-lg bg-brand-500/12 text-tone-brand ring-1 ring-brand-500/25 ring-inset">
+                  <Database className="size-5" aria-hidden />
                 </div>
-                <Button variant="primary" size="md" onClick={() => setCreateStarter('app')}>
-                  <Plus className="size-4" aria-hidden />
-                  Create database
-                </Button>
+                <h2 className="text-base font-semibold tracking-tight text-text-primary">
+                  Launch your first PostgreSQL 17 database
+                </h2>
+                <p className="mt-1 text-sm leading-relaxed text-text-muted">
+                  Every database runs in its own isolated microVM with automatic TLS 1.3, built-in SQL Studio, scale-to-zero idle pause, and continuous off-host backups.
+                </p>
               </div>
 
               <div className="mt-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">

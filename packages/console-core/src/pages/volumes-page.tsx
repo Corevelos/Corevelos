@@ -70,7 +70,7 @@ export function VolumesPage({ inspected }: { inspected?: string }) {
                 ? 'Unavailable'
                 : `${volumes.length} volume${volumes.length === 1 ? '' : 's'}`}
           </span>
-          <Button size="sm" onClick={() => setCreateOpen(true)}>
+          <Button variant="primary" size="sm" onClick={() => setCreateOpen(true)}>
             <Plus className="size-3.5" aria-hidden />
             New volume
           </Button>
@@ -109,12 +109,6 @@ export function VolumesPage({ inspected }: { inspected?: string }) {
             icon={HardDrive}
             title="No volumes yet"
             description="Attach persistent storage that outlives individual machines."
-            action={
-              <Button variant="primary" size="sm" onClick={() => setCreateOpen(true)}>
-                <Plus className="size-3.5" aria-hidden />
-                New volume
-              </Button>
-            }
             highlights={[
               {
                 icon: ShieldCheck,

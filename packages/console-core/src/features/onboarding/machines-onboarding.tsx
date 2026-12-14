@@ -124,7 +124,7 @@ export function MachinesOnboarding({
           <div className="min-w-0 flex-1">
             <h1
               id={introHeadingId}
-              className="text-base font-semibold tracking-tight text-text-primary"
+              className="text-xl font-semibold tracking-tight text-text-primary"
             >
               {ONBOARDING_HEADER.title}
             </h1>

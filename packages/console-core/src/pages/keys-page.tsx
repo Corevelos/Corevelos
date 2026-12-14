@@ -98,7 +98,7 @@ export function KeysPage({ search }: { search: KeysPageSearch }) {
               ? 'Loading...'
               : `${keys.length} key${keys.length === 1 ? '' : 's'}`}
           </span>
-          <Button size="sm" onClick={() => setCreateOpen(true)}>
+          <Button variant="primary" size="sm" onClick={() => setCreateOpen(true)}>
             <Plus className="size-3.5" aria-hidden />
             New key
           </Button>
@@ -149,12 +149,6 @@ export function KeysPage({ search }: { search: KeysPageSearch }) {
               icon={KeyRound}
               title="No API keys yet"
               description="Authenticate SDKs, CI pipelines, and agents without a browser session."
-              action={
-                <Button variant="primary" size="sm" onClick={() => setCreateOpen(true)}>
-                  <Plus className="size-3.5" aria-hidden />
-                  New key
-                </Button>
-              }
               highlights={[
                 {
                   icon: FolderKanban,

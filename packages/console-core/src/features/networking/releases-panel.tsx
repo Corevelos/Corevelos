@@ -281,7 +281,7 @@ export function ReleasesPanel({
                 <RefreshCw className="size-3.5" aria-hidden /> Redeploy
               </Button>
             ) : null}
-            {!catalogAppFlag && onNewDeployment && (releases.length > 0 || canRedeploy) ? (
+            {!catalogAppFlag && onNewDeployment ? (
               <Button size="sm" variant="primary" disabled={rolling} onClick={onNewDeployment}>
                 <Rocket className="size-3.5" aria-hidden /> New deployment
               </Button>
@@ -344,22 +344,6 @@ export function ReleasesPanel({
               icon={History}
               title="No deployments yet"
               description="Deploy a release to start the application runtime and track logs."
-              action={
-                !catalogAppFlag && onNewDeployment ? (
-                  <Button size="sm" variant="primary" onClick={onNewDeployment}>
-                    <Rocket className="size-3.5" aria-hidden /> New deployment
-                  </Button>
-                ) : canRedeploy ? (
-                  <Button
-                    size="sm"
-                    variant="primary"
-                    loading={redeploy.isPending}
-                    onClick={() => redeploy.mutate(crypto.randomUUID())}
-                  >
-                    <RefreshCw className="size-3.5" aria-hidden /> Deploy now
-                  </Button>
-                ) : undefined
-              }
             />
           </div>
         ) : (

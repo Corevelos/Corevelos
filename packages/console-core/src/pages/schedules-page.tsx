@@ -89,7 +89,7 @@ export function SchedulesPage({ selected }: { selected?: string }) {
               ? 'Loading...'
               : `${schedules.length} schedule${schedules.length === 1 ? '' : 's'}`}
           </span>
-          <Button size="sm" onClick={() => setCreateOpen(true)}>
+          <Button variant="primary" size="sm" onClick={() => setCreateOpen(true)}>
             <Plus className="size-3.5" aria-hidden />
             New schedule
           </Button>
@@ -113,12 +113,6 @@ export function SchedulesPage({ selected }: { selected?: string }) {
             icon={CalendarClock}
             title="No schedules yet"
             description="Launch machines automatically on a recurring UTC cron schedule."
-            action={
-              <Button variant="primary" size="sm" onClick={() => setCreateOpen(true)}>
-                <Plus className="size-3.5" aria-hidden />
-                New schedule
-              </Button>
-            }
             highlights={[
               {
                 icon: CalendarClock,

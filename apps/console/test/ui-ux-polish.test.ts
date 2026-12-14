@@ -11,14 +11,17 @@ import {
 import { createElement, type ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 
-import { HostedReleaseSchema, HostedServiceSchema } from '@corevelos/contract'
+import { HostedReleaseSchema, HostedServiceSchema, SandboxSchema } from '@corevelos/contract'
 import { LiveQuotaHeader } from '@corevelos/console-core/components/layout/live-quota-header'
 import { Card } from '@corevelos/console-core/components/ui/card'
 import { TableContainer } from '@corevelos/console-core/components/ui/table'
 import { TooltipProvider } from '@corevelos/console-core/components/ui/tooltip'
+import { databaseKeys } from '@corevelos/console-core/features/databases/api'
 import { ApplicationWorkspace } from '@corevelos/console-core/features/networking/applications'
 import { hostingKeys } from '@corevelos/console-core/features/networking/api'
+import { EnvironmentPanel } from '@corevelos/console-core/features/networking/environment-panel'
 import { ReleasesPanel, releaseStatusMeta } from '@corevelos/console-core/features/networking/releases-panel'
+import { SnapshotsPanel } from '@corevelos/console-core/features/sandboxes/snapshots-panel'
 import { ApiError, describeBillingNoticeText, describeError } from '@corevelos/console-core/lib/api/errors'
 import { summarizeReleaseFailure } from '@corevelos/console-core/lib/hosting-display'
 import { SettingsPage } from '@corevelos/console-core/features/settings/settings-page'
@@ -26,6 +29,9 @@ import { WorkspaceHeader } from '@corevelos/console-core/features/velos/workspac
 import { queryKeys } from '@corevelos/console-core/lib/api/core-keys'
 import { resolveVisiblePageSizes } from '@corevelos/console-core/lib/machine-inventory'
 import { DEFAULT_THEME, readStoredTheme, resolveTheme } from '@corevelos/console-core/lib/preferences'
+import { DatabasesPage } from '@corevelos/console-core/pages/databases-page'
+import { MachinesPage } from '@corevelos/console-core/pages/machines-page'
+import { TemplatesPage } from '@corevelos/console-core/pages/templates-page'
 import { WebhooksPage } from '@corevelos/console-core/pages/webhooks-page'
 import { KeysPage } from '@corevelos/console-core/pages/keys-page'
 import { SchedulesPage } from '@corevelos/console-core/pages/schedules-page'
@@ -34,7 +40,7 @@ import { SnapshotsPage } from '@corevelos/console-core/pages/snapshots-page'
 
 async function renderWithRouter(node: () => ReactNode): Promise<string> {
   const root = createRootRoute({ component: () => node() })
-  const routes = ['/machines', '/machines/$sandboxId', '/templates', '/volumes', '/snapshots', '/keys', '/webhooks', '/schedules', '/settings'].map(
+  const routes = ['/machines', '/machines/$sandboxId', '/templates', '/databases', '/databases/$databaseId', '/volumes', '/snapshots', '/keys', '/webhooks', '/schedules', '/velos-ai', '/settings'].map(
     (path) => createRoute({ getParentRoute: () => root, path, component: () => null }),
   )
   const router = createRouter({
@@ -325,9 +331,9 @@ test('Theme defaults to dark on all systems regardless of OS light mode, and Bet
       ),
     )
     const velosBetaMatch = velosHeaderHtml.match(
-      /Velos Agent<\/span><span class="([^"]+)">Beta<\/span>/,
+      /<h1[^>]*>Velos Agent<\/h1><span class="([^"]+)">Beta<\/span>/,
     )
-    assert.ok(velosBetaMatch, 'Expected plain Beta text beside Velos Agent in workspace header')
+    assert.ok(velosBetaMatch, 'Expected plain Beta text beside Velos Agent h1 in workspace header')
     assert.doesNotMatch(velosBetaMatch[1]!, /\bbg-/, 'Velos Agent Beta label must not have a background')
   } finally {
     queryClient.clear()
@@ -423,4 +429,202 @@ test('Free Trial cleanup, deadline, and disk-cap messages render calm guidance a
   assert.equal(velosTrialText?.title, 'Free trial ended')
   assert.equal(velosTrialText?.tone, 'neutral')
   assert.equal(velosTrialText?.billingAction, true)
+})
+
+test('All sidebar pages match /machines PageHeader text-xl heading size and avoid duplicate create CTAs when empty', async () => {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  try {
+    queryClient.setQueryData([...databaseKeys.list(undefined), null, null], {
+      databases: [],
+      policy: null,
+      backupConfigured: true,
+      proxyConfigured: true,
+    })
+    queryClient.setQueryData(queryKeys.templates.list({ kind: 'template', source: 'all' }), {
+      templates: [],
+    })
+    queryClient.setQueryData(['hosted-catalog'], [])
+    queryClient.setQueryData(queryKeys.volumes.listAll, { volumes: [] })
+    queryClient.setQueryData(queryKeys.snapshots.list({}), {
+      pageParams: [undefined],
+      pages: [{ snapshots: [], nextToken: undefined }],
+    })
+    queryClient.setQueryData(queryKeys.keys.listAll, { keys: [] })
+    queryClient.setQueryData(queryKeys.webhooks.listAll, { webhooks: [] })
+    queryClient.setQueryData(queryKeys.schedules.listAll, { schedules: [] })
+
+    const pages: readonly { name: string; title: string; html: string; createPattern?: RegExp; forbidden?: RegExp }[] = [
+      {
+        name: 'MachinesPage',
+        title: 'Machines',
+        html: await renderWithRouter(() =>
+          createElement(QueryClientProvider, { client: queryClient }, createElement(MachinesPage, { search: {} })),
+        ),
+      },
+      {
+        name: 'TemplatesPage',
+        title: 'Templates',
+        html: await renderWithRouter(() =>
+          createElement(
+            QueryClientProvider,
+            { client: queryClient },
+            createElement(TemplatesPage, { search: { type: 'images', source: 'all', kind: 'template' } }),
+          ),
+        ),
+        createPattern: /Build image/g,
+        forbidden: /Build an image/,
+      },
+      {
+        name: 'DatabasesPage',
+        title: 'Databases',
+        html: await renderWithRouter(() =>
+          createElement(QueryClientProvider, { client: queryClient }, createElement(DatabasesPage)),
+        ),
+        createPattern: /New database/g,
+        forbidden: /Create database/,
+      },
+      {
+        name: 'VolumesPage',
+        title: 'Volumes',
+        html: await renderWithRouter(() =>
+          createElement(QueryClientProvider, { client: queryClient }, createElement(VolumesPage, {})),
+        ),
+        createPattern: /New volume/g,
+      },
+      {
+        name: 'SnapshotsPage',
+        title: 'Snapshots',
+        html: await renderWithRouter(() =>
+          createElement(QueryClientProvider, { client: queryClient }, createElement(SnapshotsPage, {})),
+        ),
+      },
+      {
+        name: 'KeysPage',
+        title: 'API keys',
+        html: await renderWithRouter(() =>
+          createElement(QueryClientProvider, { client: queryClient }, createElement(KeysPage, { search: { history: false } })),
+        ),
+        createPattern: /New key/g,
+      },
+      {
+        name: 'WebhooksPage',
+        title: 'Webhooks',
+        html: await renderWithRouter(() =>
+          createElement(QueryClientProvider, { client: queryClient }, createElement(WebhooksPage, {})),
+        ),
+        createPattern: /New webhook/g,
+      },
+      {
+        name: 'SchedulesPage',
+        title: 'Schedules',
+        html: await renderWithRouter(() =>
+          createElement(QueryClientProvider, { client: queryClient }, createElement(SchedulesPage, {})),
+        ),
+        createPattern: /New schedule/g,
+      },
+      {
+        name: 'WorkspaceHeader (Velos Agent)',
+        title: 'Velos Agent',
+        html: renderToStaticMarkup(
+          createElement(
+            QueryClientProvider,
+            { client: queryClient },
+            createElement(TooltipProvider, null, createElement(WorkspaceHeader, { conversationId: null, onSelect: () => {} })),
+          ),
+        ),
+      },
+      {
+        name: 'SettingsPage',
+        title: 'Settings',
+        html: await renderWithRouter(() =>
+          createElement(QueryClientProvider, { client: queryClient }, createElement(SettingsPage, { section: 'account' })),
+        ),
+      },
+    ]
+
+    for (const page of pages) {
+      const headerMatch = page.html.match(/<header\b[^>]*class="([^"]+)"[^>]*>[\s\S]*?<\/header>/)
+      assert.ok(headerMatch, `${page.name} must render a PageHeader <header>`)
+      assert.match(headerMatch[1]!, /\[(?:&|&amp;)_h1\]:text-xl/, `${page.name} header must apply PageHeader [&_h1]:text-xl`)
+      const h1Match = headerMatch[0].match(/<h1\b([^>]*)>([^<]+)<\/h1>/)
+      assert.ok(h1Match, `${page.name} header must render an <h1>`)
+      assert.equal(h1Match[2], page.title, `${page.name} <h1> text mismatch`)
+      assert.doesNotMatch(h1Match[1]!, /\btext-(?:xs|sm|base|lg|2xl|3xl)\b/, `${page.name} <h1> must not override PageHeader text-xl`)
+      if (page.createPattern) {
+        assert.equal(
+          (page.html.match(page.createPattern) ?? []).length,
+          1,
+          `${page.name} must render exactly one create CTA when empty`,
+        )
+      }
+      if (page.forbidden) {
+        assert.doesNotMatch(page.html, page.forbidden, `${page.name} must not render a duplicate empty-state CTA`)
+      }
+    }
+
+    // Inner panels also avoid duplicate empty-state create/deploy/snapshot buttons.
+    const sandbox = SandboxSchema.parse({
+      sandboxId: 'sbx_test123',
+      template: 'base',
+      state: 'running',
+      startedAt: '2026-12-10T10:00:00Z',
+      endAt: '2026-12-10T11:00:00Z',
+      cpuCount: 1,
+      memoryMB: 1024,
+      metadata: {},
+    })
+    queryClient.setQueryData(queryKeys.snapshots.list({ sandboxId: sandbox.sandboxId }), {
+      pageParams: [undefined],
+      pages: [{ snapshots: [], nextToken: undefined }],
+    })
+    const snapshotsPanelHtml = await renderWithRouter(() =>
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(TooltipProvider, null, createElement(SnapshotsPanel, { sandbox })),
+      ),
+    )
+    assert.equal((snapshotsPanelHtml.match(/Take snapshot<\/button>/g) ?? []).length, 1)
+    assert.doesNotMatch(snapshotsPanelHtml, /Take the first snapshot/)
+
+    const service = HostedServiceSchema.parse({
+      id: `svc_${'c'.repeat(32)}`,
+      projectId: `proj_${'d'.repeat(32)}`,
+      name: 'demo-api',
+      mode: 'https',
+      port: 3000,
+      endpoint: 'https://demo-api.example.com',
+      sandboxId: null,
+      pendingSandboxId: null,
+      createdAt: '2026-12-10T10:00:00Z',
+    })
+    queryClient.setQueryData(['hosting-environment', service.projectId, service.id, undefined, null, undefined], {
+      canManage: true,
+      activeReleaseId: null,
+      activeRevision: null,
+      draftRevision: null,
+      latestRevoked: false,
+      entries: [],
+    })
+    const envPanelHtml = await renderWithRouter(() =>
+      createElement(QueryClientProvider, { client: queryClient }, createElement(EnvironmentPanel, { service })),
+    )
+    assert.equal((envPanelHtml.match(/Add variable<\/button>/g) ?? []).length, 1)
+
+    queryClient.setQueryData(['hosting-releases', service.projectId, service.id, undefined, undefined], {
+      pageParams: [null],
+      pages: [{ releases: [], nextCursor: null }],
+    })
+    const releasesPanelHtml = await renderWithRouter(() =>
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(ReleasesPanel, { service, onNewDeployment: () => {} }),
+      ),
+    )
+    assert.equal((releasesPanelHtml.match(/New deployment<\/button>/g) ?? []).length, 1)
+    assert.doesNotMatch(releasesPanelHtml, /Deploy now/)
+  } finally {
+    queryClient.clear()
+  }
 })

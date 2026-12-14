@@ -235,17 +235,6 @@ export function SnapshotsPanel({ sandbox }: { sandbox: SandboxDto }) {
             icon={Camera}
             title="No snapshots yet"
             description="Capture memory and filesystem for rollback, or filesystem only to cold boot a new machine."
-            action={
-              <Button
-                variant="secondary"
-                size="sm"
-                loading={snapshot.isPending}
-                onClick={() => snapshot.mutate({ sandboxId: sandbox.sandboxId, mode })}
-              >
-                <Camera />
-                Take the first snapshot
-              </Button>
-            }
           />
         ) : (
           <ul className="flex flex-col gap-2">

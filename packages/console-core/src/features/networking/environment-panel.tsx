@@ -204,13 +204,6 @@ export function EnvironmentPanel({ service }: { service: HostedService }) {
                 icon={KeyRound}
                 title="No environment variables"
                 description="Add variables individually or import a .env file into the draft."
-                action={
-                  data.canManage ? (
-                    <Button size="sm" variant="secondary" onClick={() => setEditor({ mode: 'entry' })}>
-                      <Plus className="size-3.5" aria-hidden /> Add variable
-                    </Button>
-                  ) : undefined
-                }
               />
             </div>
           ) : data?.entries.length ? (

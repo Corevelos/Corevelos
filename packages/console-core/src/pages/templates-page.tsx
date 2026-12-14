@@ -490,7 +490,7 @@ export function TemplatesPage({ search: routeSearch }: { search: TemplatesPageSe
             Deploy hosted apps or launch machines from ready images.
           </p>
         </div>
-        <Button size="sm" onClick={openBuildImage}>
+        <Button variant="primary" size="sm" onClick={openBuildImage}>
           <Plus className="size-3.5" aria-hidden /> Build image
         </Button>
       </PageHeader>
@@ -757,11 +757,7 @@ export function TemplatesPage({ search: routeSearch }: { search: TemplatesPageSe
                 >
                   Show images
                 </Button>
-              ) : kind === 'snapshot' ? undefined : (
-                <Button variant="secondary" size="sm" onClick={openBuildImage}>
-                  Build an image
-                </Button>
-              )
+              ) : undefined
             }
           />
         ) : (

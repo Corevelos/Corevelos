@@ -19,7 +19,7 @@
      base: 16px   → 16.5px → 17px    (card titles, section subheadings)
      lg:   18px   → 19px   → 20px    (dialog titles, section headings H2)
      xl:   20px   → 22px   → 24px    (dashboard page H1 benchmark)
-     2xl:  22px   → 25px   → 28px    (settings/auth H1, KPI figures)
+     2xl:  22px   → 25px   → 28px    (auth H1, KPI figures)
      3xl:  26px   → 30px   → 34px    (hero metrics)
      4xl:  32px   → 36px   → 40px
      5xl:  40px   → 45px   → 52px

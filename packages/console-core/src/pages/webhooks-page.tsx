@@ -117,7 +117,7 @@ export function WebhooksPage({ selected }: { selected?: string }) {
               ? 'Loading...'
               : `${webhooks.length} endpoint${webhooks.length === 1 ? '' : 's'}`}
           </span>
-          <Button size="sm" onClick={() => setCreateOpen(true)}>
+          <Button variant="primary" size="sm" onClick={() => setCreateOpen(true)}>
             <Plus className="size-3.5" aria-hidden />
             New webhook
           </Button>
@@ -141,12 +141,6 @@ export function WebhooksPage({ selected }: { selected?: string }) {
             icon={WebhookIcon}
             title="No webhooks yet"
             description="Receive real-time HTTP notifications whenever machine lifecycle states change."
-            action={
-              <Button variant="primary" size="sm" onClick={() => setCreateOpen(true)}>
-                <Plus className="size-3.5" aria-hidden />
-                New webhook
-              </Button>
-            }
             highlights={[
               {
                 icon: Zap,

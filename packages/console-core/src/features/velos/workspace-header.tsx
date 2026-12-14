@@ -2,6 +2,7 @@ import { lazy, memo, Suspense, useEffect, useRef, useState } from 'react'
 import { ExternalLink, FolderOpen, History, MoreHorizontal, Pencil, Plus, Square, Terminal } from 'lucide-react'
 import type { VelosConversation } from '@corevelos/contract'
 import { toast } from 'sonner'
+import { PageHeader } from '../../components/layout/page'
 import { Button } from '../../components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '../../components/ui/dialog'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../../components/ui/dropdown-menu'
@@ -104,10 +105,10 @@ export const WorkspaceHeader = memo(function WorkspaceHeader({ conversationId, o
   }
   const meta = conversation ? status[conversation.state] : undefined
 
-  return <header className="z-10 flex min-h-16 shrink-0 items-center gap-2 border-b border-border-subtle bg-surface-base px-3 py-2.5 sm:gap-3 sm:px-5">
+  return <PageHeader className="z-10 min-h-20 flex-nowrap gap-2 py-3 sm:gap-3">
     <div className="min-w-0 flex-1">
-      <div className="flex min-w-0 items-center gap-2"><span className="truncate text-sm font-semibold tracking-tight text-text-primary">Velos Agent</span><span className="shrink-0 text-xs font-medium tracking-wide text-tone-brand">Beta</span>{meta ? <span className={cn('size-1.5 shrink-0 rounded-full', meta.dot)} aria-hidden /> : null}</div>
-      <p className="mt-0.5 flex min-w-0 items-center gap-1 text-xs text-text-muted">{meta ? <><span className="shrink-0" aria-label={meta.label} title={meta.label}>{meta.compact}</span><span aria-hidden>·</span></> : null}<span className="truncate" title={conversation?.title}>{conversation?.title ?? (query.isError ? 'Conversation unavailable' : conversationId ? 'Opening conversation…' : 'Your coding workspace')}</span></p>
+      <div className="flex min-w-0 items-center gap-2"><h1 className="truncate">Velos Agent</h1><span className="shrink-0 text-xs font-medium tracking-wide text-tone-brand">Beta</span>{meta ? <span className={cn('size-1.5 shrink-0 rounded-full', meta.dot)} aria-hidden /> : null}</div>
+      <p className="flex min-w-0 items-center gap-1">{meta ? <><span className="shrink-0" aria-label={meta.label} title={meta.label}>{meta.compact}</span><span aria-hidden>·</span></> : null}<span className="truncate" title={conversation?.title}>{conversation?.title ?? (query.isError ? 'Conversation unavailable' : conversationId ? 'Opening conversation…' : 'Your coding workspace')}</span></p>
     </div>
     <nav aria-label="Agent workspace" className="flex shrink-0 items-center gap-0.5 sm:gap-1">
       {conversation ? <WorkspaceFiles conversation={conversation} /> : null}
@@ -122,5 +123,5 @@ export const WorkspaceHeader = memo(function WorkspaceHeader({ conversationId, o
       <Tooltip content="New conversation"><Button variant="ghost" size="icon-sm" aria-label="New conversation" disabled={entryPending} loading={create.isPending} onClick={() => void newConversation()} className="hover:bg-brand-500/10 hover:text-brand-400">{create.isPending ? null : <Plus aria-hidden />}</Button></Tooltip>
       {conversation ? <SandboxActions key={conversation.id} conversation={conversation} /> : null}
     </nav>
-  </header>
+  </PageHeader>
 })
