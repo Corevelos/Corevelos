@@ -732,6 +732,8 @@ export class CubeSandboxService {
   private readonly subjectVelosPending = new Map<string, number>()
   /** Short-lived template detail cache so 50-250+ parallel creates don't hammer GET /templates/:id. */
   private readonly templateSpecCache = new Map<string, { detail: CubeTemplateDetail; expiresAt: number }>()
+  /** Short-lived published platform template lookup cache (15s TTL; cleared on catalog mutations). */
+  private readonly platformTemplateCache = new Map<string, { record: TemplateRecord; expiresAt: number }>()
   /** Single-flight guard for boot-time recovery. */
   private recoveryPromise?: Promise<void>
   /**
@@ -1641,6 +1643,10 @@ export class CubeSandboxService {
   }
 
   private async ownTemplate(user: AuthenticatedUser, reference: string): Promise<TemplateRecord> {
+    const cached = this.platformTemplateCache.get(reference)
+    if (cached !== undefined && cached.expiresAt > Date.now()) {
+      return cached.record
+    }
     const records = await this.catalogRecords(reference,user)
     const direct = records.find(r => r.templateId === reference)
     const platform = records.find(r => r.source === 'platform' && r.published && r.alias === reference)
@@ -1649,6 +1655,12 @@ export class CubeSandboxService {
     const record = direct ?? platform ?? privateAlias
     if (!record || (record.source === 'platform' ? !record.published : !(await this.projectResolver.canAccessResource(user, record)))) {
       throw notFound(`Template ${reference} was not found.`)
+    }
+    if (record.source === 'platform' && record.published) {
+      const expiresAt = Date.now() + 15_000
+      this.platformTemplateCache.set(reference, { record, expiresAt })
+      this.platformTemplateCache.set(record.templateId, { record, expiresAt })
+      if (record.alias) this.platformTemplateCache.set(record.alias, { record, expiresAt })
     }
     return record
   }
@@ -1844,9 +1856,10 @@ export class CubeSandboxService {
     if (this.miningPoolBlockEnabled && ANTI_MINING_DENY_TARGETS.length > 0) {
       body = { ...body, network: mergeAntiMiningDenyOut(body.network) }
     }
-    const projectId = await this.projectResolver.resolveForCreate(user, body.projectId)
+    const projectIdPromise = this.projectResolver.resolveForCreate(user, body.projectId)
     const volumeLocks = (body.volumeMounts ?? []).map(mount => `volume:${mount.name}`)
     if (volumeLocks.length > 0) {
+      const projectId = await projectIdPromise
       return this.withResourceLocks(
         volumeLocks,
         () => this.createSandboxAdmitted(user, body, internal, projectId, startClass),
@@ -1855,7 +1868,7 @@ export class CubeSandboxService {
     // No global per-user/per-project lock around MicroVM boot: only the fast
     // quota reservation step inside `createSandboxAdmitted` synchronizes slots,
     // allowing 50-250+ parallel sandbox creates to boot concurrently.
-    return this.createSandboxAdmitted(user, body, internal, projectId, startClass)
+    return this.createSandboxAdmitted(user, body, internal, projectIdPromise, startClass)
   }
 
   private async bootSandbox(tier: SandboxStartClass, options: Parameters<SandboxDriver['create']>[0], memoryMib?: number,
@@ -1966,13 +1979,16 @@ export class CubeSandboxService {
       { cause: lastError, retryAfterSeconds: 5 })
   }
 
-  private async createSandboxAdmitted(user: AuthenticatedUser, body: CreateSandboxBody, internal: boolean, projectId: string | null, startClass: SandboxStartClass): Promise<CreateSandboxResponse> {
+  private async createSandboxAdmitted(user: AuthenticatedUser, body: CreateSandboxBody, internal: boolean, projectIdOrPromise: string | null | Promise<string | null>, startClass: SandboxStartClass): Promise<CreateSandboxResponse> {
+    const projectIdPromise = Promise.resolve(projectIdOrPromise)
+    projectIdPromise.catch(() => {})
     await this.recoverSandboxes()
 
     const subject = this.billing.subjectOf(user)
     const exposure = body.exposure ?? 'restricted'
     const autoPause = body.autoPause ?? this.defaultAutoPause
     if (body.idleTimeoutSeconds !== undefined && autoPause === false) {
+      await projectIdPromise
       throw badRequest('idleTimeoutSeconds requires autoPause to be enabled.')
     }
     const isBuilder =
@@ -2000,37 +2016,46 @@ export class CubeSandboxService {
       !isBuilder &&
       body.metadata?.corevelosHostedReplacement === 'true'
     const isHostedRuntime = hostedReleaseActor in user && !isBuilder
-    const tenantId = !isBuilder && projectId !== null && typeof body.metadata?.tenant_id === 'string' && body.metadata.tenant_id.length > 0
-      ? body.metadata.tenant_id
-      : null
-    const claimedTenantKey = tenantId !== null && projectId !== null ? this.tenantKey(subject, projectId, tenantId) : null
 
     const reference = body.template ?? this.defaultTemplate
     // Before anything else, and before the quota slot below: a template belonging
     // to another tenant — or a snapshot of their disk — is reported absent rather
     // than booted. See `assertBootableTemplate`.
-    // Resolve template access and start-class policy concurrently to avoid serial DB RTTs.
+    // Resolve project access, template access, and start-class policy concurrently
+    // to eliminate serial DB RTTs while preserving project-first error precedence.
     const startClassPromise: Promise<SandboxStartClass> = startClass === 'paid'
       ? Promise.resolve('paid')
       : Promise.resolve(this.billing.startClassFor?.(subject)).then((c) => c ?? 'free')
-    let piAgentTemplate = false
-    let template: string
-    if (internal && reference === this.internalTemplate) {
-      template = reference
-    } else if (isManagedDatabase && this.templateKind(reference) !== 'snapshot') {
-      try {
-        const templateRecord = await this.ownTemplate(user, reference)
-        template = templateRecord.templateId
-      } catch {
-        template = reference
+    startClassPromise.catch(() => {})
+    const templateResolvePromise: Promise<{ template: string; piAgentTemplate: boolean }> = (async () => {
+      if (internal && reference === this.internalTemplate) {
+        return { template: reference, piAgentTemplate: false }
       }
-    } else if (this.templateKind(reference) === 'snapshot') {
-      template = await this.assertBootableTemplate(user, reference)
-    } else {
+      if (isManagedDatabase && this.templateKind(reference) !== 'snapshot') {
+        try {
+          const templateRecord = await this.ownTemplate(user, reference)
+          return { template: templateRecord.templateId, piAgentTemplate: false }
+        } catch {
+          return { template: reference, piAgentTemplate: false }
+        }
+      }
+      if (this.templateKind(reference) === 'snapshot') {
+        return { template: await this.assertBootableTemplate(user, reference), piAgentTemplate: false }
+      }
       const templateRecord = await this.ownTemplate(user, reference)
-      template = templateRecord.templateId
-      piAgentTemplate = templateRecord.source === 'platform' && templateRecord.alias === PI_AGENT_TEMPLATE_ALIAS
-    }
+      return {
+        template: templateRecord.templateId,
+        piAgentTemplate: templateRecord.source === 'platform' && templateRecord.alias === PI_AGENT_TEMPLATE_ALIAS,
+      }
+    })()
+    templateResolvePromise.catch(() => {})
+
+    const projectId = await projectIdPromise
+    const tenantId = !isBuilder && projectId !== null && typeof body.metadata?.tenant_id === 'string' && body.metadata.tenant_id.length > 0
+      ? body.metadata.tenant_id
+      : null
+    const claimedTenantKey = tenantId !== null && projectId !== null ? this.tenantKey(subject, projectId, tenantId) : null
+    const { template, piAgentTemplate } = await templateResolvePromise
     let requestedCpuMilli: number | undefined = body.cpu
     let requestedMemoryMib: number | undefined = body.memory
     let baseDiskMib: number | undefined
@@ -2156,6 +2181,8 @@ export class CubeSandboxService {
             5,
           )
         }
+        const capacityPromise = this.assertProjectCapacity(subject, projectId, 'creating')
+        capacityPromise.catch(() => {})
         if (isTemplateBuilder) {
           // Re-verify template-build entitlements after acquiring the serialized
           // build queue slot so concurrent callers at the attempt cap cannot race past it.
@@ -2179,7 +2206,7 @@ export class CubeSandboxService {
               : {}),
           })
         }
-        await this.assertProjectCapacity(subject, projectId, 'creating')
+        await capacityPromise
         if (tenantId !== null && projectId !== null && this.tenantQuotas) {
           await this.tenantQuotas.assertTenantCanStart(
             subject,
@@ -6016,6 +6043,7 @@ export class CubeSandboxService {
     await this.templateStore.publishPlatform({ templateId, source: 'platform', ownerSub: '', organizationId: null, projectId: null,
       createdAt: existing?.createdAt ?? detail.createdAt ?? new Date().toISOString(), image: detail.imageInfo ?? '',
       buildId: detail.jobID ?? '', name, alias, published }, this.defaultTemplate)
+    this.platformTemplateCache.clear()
     const record = await this.templateStore.get(templateId)
     return { ...this.toTemplateDetail(detail), ...this.catalogSummary(detail,record) }
   }
@@ -6037,6 +6065,7 @@ export class CubeSandboxService {
     }
     const detail = await this.cubeApi.getTemplate(record.templateId)
     await this.templateStore.update(record.templateId, { alias: normalised })
+    this.platformTemplateCache.clear()
     this.audit.record(user, { action: 'template.alias', resourceType: 'template', resourceId: record.templateId, details: { alias: normalised } })
     this.log.info({ templateId: record.templateId, ownerSub: user.sub, alias: normalised }, 'workspace template alias set')
     const updated = await this.templateStore.get(record.templateId)
@@ -6075,6 +6104,7 @@ export class CubeSandboxService {
       if (!(error instanceof AppError && error.statusCode === 404)) throw error
     }
     await this.templateStore.delete(templateId)
+    this.platformTemplateCache.clear()
     await this.billing.recorder.snapshotDeleted({ resourceId: templateId })
     this.audit.record(user, { action: 'template.delete', resourceType: 'template', resourceId: templateId })
     this.log.info({ templateId, ownerSub: user.sub }, 'template deleted')
