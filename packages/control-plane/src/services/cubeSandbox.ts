@@ -180,6 +180,8 @@ import {
   SandboxWarmPool,
   WARM_POOL_EPOCH_METADATA_KEY,
   WARM_POOL_METADATA_KEY,
+  WARM_POOL_SYSTEM_METADATA_KEY,
+  WARM_POOL_SYSTEM_METADATA_VALUE,
 } from './sandboxWarmPool.js'
 
 /**
@@ -1744,7 +1746,13 @@ export class CubeSandboxService {
     if (record?.claimedFromWarmPool === true) {
       effectiveMeta = {}
       for (const [k, v] of Object.entries(info.metadata)) {
-        if (k === WARM_POOL_METADATA_KEY || k === WARM_POOL_EPOCH_METADATA_KEY) continue
+        if (
+          k === WARM_POOL_METADATA_KEY ||
+          k === WARM_POOL_EPOCH_METADATA_KEY ||
+          (k === WARM_POOL_SYSTEM_METADATA_KEY && v === WARM_POOL_SYSTEM_METADATA_VALUE)
+        ) {
+          continue
+        }
         effectiveMeta[k] = v
       }
       if (record.metadata) Object.assign(effectiveMeta, record.metadata)

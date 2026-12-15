@@ -6,7 +6,12 @@ import { enterRequestContext } from '@corevelos/control-plane/requestContext.js'
 import { ProjectService } from '@corevelos/control-plane/projects/service.js'
 import type { ProjectRecord, ProjectStore } from '@corevelos/control-plane/projects/store.js'
 import { SandboxStartAdmission } from '@corevelos/control-plane/services/sandboxStartAdmission.js'
-import { SandboxWarmPool, WARM_POOL_METADATA_KEY } from '@corevelos/control-plane/services/sandboxWarmPool.js'
+import {
+  SandboxWarmPool,
+  WARM_POOL_METADATA_KEY,
+  WARM_POOL_SYSTEM_METADATA_KEY,
+  WARM_POOL_SYSTEM_METADATA_VALUE,
+} from '@corevelos/control-plane/services/sandboxWarmPool.js'
 import { parseOssConfig } from '../src/config.js'
 import { createOssApp } from '../src/app.js'
 import { runOssBootstrap } from '../src/bootstrap.js'
@@ -339,6 +344,15 @@ test('SandboxWarmPool serves virgin pre-warmed VMs instantaneously, strips pool 
       await new Promise((r) => setTimeout(r, 15))
     }
     assert.equal(createCalls, 3, 'warm pool should pre-boot 3 virgin VMs in background')
+    const pooledUpstream = await driver.list()
+    assert.equal(pooledUpstream.length, 3)
+    for (const vm of pooledUpstream) {
+      assert.equal(
+        vm.metadata[WARM_POOL_SYSTEM_METADATA_KEY],
+        WARM_POOL_SYSTEM_METADATA_VALUE,
+        'warm-pool VMs must carry corevelos.system=warm_pool so runtime metering never marks them unattributed',
+      )
+    }
 
     // Claiming a standard default sandbox uses a pooled VM without waiting on a synchronous driver.create!
     const createsBeforeClaim = createCalls
@@ -352,6 +366,7 @@ test('SandboxWarmPool serves virgin pre-warmed VMs instantaneously, strips pool 
     const created = res.json() as { sandboxId: string; metadata: Record<string, string>; timeoutSeconds: number }
     assert.equal(created.metadata.run, 'warm-test')
     assert.equal(created.metadata[WARM_POOL_METADATA_KEY], undefined, 'internal warm-pool metadata must never leak to callers')
+    assert.equal(created.metadata[WARM_POOL_SYSTEM_METADATA_KEY], undefined, 'internal warm-pool system marker must never leak to callers')
     assert.equal(created.timeoutSeconds, 180)
     assert.ok(setTimeoutCalls >= 1, 'claimed warm-pool sandbox should sync caller timeout upstream')
 
@@ -366,6 +381,7 @@ test('SandboxWarmPool serves virgin pre-warmed VMs instantaneously, strips pool 
     assert.equal(rows.length, 1)
     assert.equal(rows[0]!.sandboxId, created.sandboxId)
     assert.equal(rows[0]!.metadata[WARM_POOL_METADATA_KEY], undefined)
+    assert.equal(rows[0]!.metadata[WARM_POOL_SYSTEM_METADATA_KEY], undefined)
 
     // Wait for background replenishment (1 replacement boot)
     for (let i = 0; i < 40 && createCalls < createsBeforeClaim + 1; i++) {

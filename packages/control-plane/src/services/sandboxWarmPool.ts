@@ -16,6 +16,8 @@ import type { DriverSandboxInfo, SandboxDriver } from './sandboxDriver.js'
  */
 export const WARM_POOL_METADATA_KEY = 'corevelos.warm_pool'
 export const WARM_POOL_EPOCH_METADATA_KEY = 'corevelos.warm_pool.epoch'
+export const WARM_POOL_SYSTEM_METADATA_KEY = 'corevelos.system'
+export const WARM_POOL_SYSTEM_METADATA_VALUE = 'warm_pool'
 
 const DEFAULT_MAX_IDLE_MS = 12 * 60_000
 const DEFAULT_POOL_TIMEOUT_SECONDS = 1_800
@@ -181,6 +183,7 @@ export class SandboxWarmPool {
           metadata: {
             [WARM_POOL_METADATA_KEY]: 'true',
             [WARM_POOL_EPOCH_METADATA_KEY]: this.epoch,
+            [WARM_POOL_SYSTEM_METADATA_KEY]: WARM_POOL_SYSTEM_METADATA_VALUE,
           },
         })
         if (this.stopped) {
