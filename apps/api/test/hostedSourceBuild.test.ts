@@ -4,6 +4,7 @@ import { test } from 'node:test'
 
 import { HostedReleaseSpecSchema } from '@corevelos/contract'
 
+import { AppError } from '@corevelos/control-plane/errors.js'
 import { readHostingEnv } from '@corevelos/control-plane/hosting/config.js'
 import { releaseActor } from '@corevelos/control-plane/hosting/releases.js'
 import { HostingService } from '@corevelos/control-plane/hosting/service.js'
@@ -108,6 +109,58 @@ test('source builds upload the environment as a protected tmpfs file and pin pre
     assert.ok(order('chmod 0400 /dev/shm/corevelos-build-env/env.json') < order('worker.py build'), 'env protected before the worker starts')
     assert.ok(driver.commands.some(command => command.includes('tail -c 65536 build.log')))
     assert.ok(!driver.commands.some(command => command.includes('hunter22')), 'values never appear in guest commands')
+  } finally {
+    await app.close()
+    await cube.close()
+    await schema.drop()
+  }
+})
+
+test('source builds fail fast when the builder guest stays unreachable instead of hanging until build deadline', async () => {
+  const schema = await createOssSchemaDb({ connectionString: TEST_DB_URL })
+  class UnreachableBuilderDriver extends InMemorySandboxDriver {
+    override async runCommand(sandboxId: string, options: Parameters<InMemorySandboxDriver['runCommand']>[1]) {
+      if (options.command.includes('cat status.json')) {
+        throw new AppError(503, 'upstream_unavailable', 'builder guest unreachable')
+      }
+      return super.runCommand(sandboxId, options)
+    }
+  }
+  const driver = new UnreachableBuilderDriver()
+  const cube = await startInMemoryCubeDouble(driver)
+  const env: NodeJS.ProcessEnv = {
+    NODE_ENV: 'test', COREVELOS_AUTH_MODE: 'local', DATABASE_URL: TEST_DB_URL, DATABASE_SCHEMA: schema.schema,
+    E2B_API_URL: cube.baseUrl, E2B_API_KEY: 'oss-test-cube-key', PUBLIC_API_URL: 'http://localhost:8787',
+    CUBE_TEMPLATE_ID: 'tpl-builder', COREVELOS_AUTO_SYNC_TEMPLATES: 'false',
+  }
+  const config = parseOssConfig(env)
+  const app = await createOssApp({ config, env, db: schema.db, ownsDb: false, driver, cubeApi: cube.client, logger: false })
+  const settings = readHostingEnv({
+    HOSTING_ENABLED: 'true', HOSTING_DOMAIN: 'hosted.example', HOSTING_CONNECT_HOST: 'connect.hosted.example',
+    HOSTING_EDGE_TOKEN: randomBytes(32).toString('base64url'), HOSTING_DNS_MODE: 'wildcard', HOSTING_RELEASES_ENABLED: 'true',
+    HOSTING_RELEASE_DOCKER_TEMPLATE: 'tpl-runner', HOSTING_BUILD_TEMPLATE: 'tpl-builder',
+    HOSTING_BUILD_REGISTRY_NAMESPACE: 'registry.example.com/builds',
+    HOSTING_BUILD_REGISTRY_USERNAME: 'robot', HOSTING_BUILD_REGISTRY_PASSWORD: 'registry-password',
+    HOSTING_BUILD_RAILPACK_FRONTEND: `ghcr.io/railwayapp/railpack-frontend@sha256:${'b'.repeat(64)}`,
+    HOSTING_BUILD_CACHE_ENABLED: 'false',
+  })!
+  const hosting = new HostingService(schema.db, app.projects, settings)
+  try {
+    await runOssBootstrap({ db: schema.db, keys: app.keys, projects: app.projects, config })
+    const project = await app.projects.getOrCreateDefault('personal', OSS_LOCAL_SUBJECT_ID)
+    const actor = { sub: OSS_LOCAL_SUBJECT_ID, claims: {} }
+    const service = await hosting.create(actor, { name: 'unreachable-app', projectId: project.id, mode: 'worker' })
+    const spec = HostedReleaseSpecSchema.parse({ source: { kind: 'github', repository: 'example/app', ref: 'main', builder: 'railpack' } })
+    await hosting.releases.enqueue(actor, service.id, randomUUID(), spec)
+    const release = (await hosting.releases.claim(true))!
+
+    const started = performance.now()
+    await assert.rejects(
+      buildHostedSource(settings, hosting, app.sandboxes, release, releaseActor(release),
+        new AbortController().signal, async () => undefined, null, 86_400, { unreachableTimeoutMs: 120, pollIntervalMs: 30 }),
+      (error: Error) => error instanceof SourceBuildError && /unreachable/i.test(error.message),
+    )
+    assert.ok(performance.now() - started < 5_000, 'builder fail-fast should not wait for full 20m build deadline')
   } finally {
     await app.close()
     await cube.close()

@@ -4,6 +4,9 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import { EventEmitter, once } from 'node:events'
 import http from 'node:http'
 import { createRequire } from 'node:module'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
 
@@ -18,10 +21,12 @@ const { WebSocket } = controlPlaneRequire('ws') as {
   WebSocket: new (url: string, options?: { headers?: Record<string, string> }) => WsClient
 }
 
+import { AppError } from '@corevelos/control-plane/errors.js'
+import { catalogApp, catalogMount, catalogReleaseSpec } from '@corevelos/control-plane/hosting/catalog.js'
 import { readHostingEnv } from '@corevelos/control-plane/hosting/config.js'
 import { createEdgeLookup } from '@corevelos/control-plane/hosting/edge.js'
 import { createHostingGateway } from '@corevelos/control-plane/hosting/gateway.js'
-import { resolveDeployAssetPath } from '@corevelos/control-plane/hosting/install.js'
+import { LocalReadinessTimeoutError, preparePublisher, resolveDeployAssetPath } from '@corevelos/control-plane/hosting/install.js'
 import {
   decodeMuxFrame,
   encodeMuxFrame,
@@ -42,6 +47,9 @@ import { InMemorySandboxDriver, startInMemoryCubeDouble } from './helpers/inMemo
 const TEST_DB_URL = process.env.DATABASE_URL ?? 'postgres://corevelos:devpassword@127.0.0.1:5432/corevelos_dev'
 const PORTS_SCRIPT = fileURLToPath(new URL('../../../packages/control-plane/deploy/corevelos-hosted-ports.py', import.meta.url))
 const CONNECTOR_SCRIPT = fileURLToPath(new URL('../../../packages/control-plane/deploy/corevelos-hosting-connector.py', import.meta.url))
+const RUNTIME_SCRIPT = fileURLToPath(new URL('../../../packages/control-plane/deploy/corevelos-hosted-runtime.py', import.meta.url))
+const SUPERVISOR_SCRIPT = fileURLToPath(new URL('../../../packages/control-plane/deploy/corevelos-hosted-supervisor.py', import.meta.url))
+const CATALOG_INIT_SCRIPT = fileURLToPath(new URL('../../../packages/control-plane/deploy/corevelos-catalog-init.py', import.meta.url))
 
 function listen(server: http.Server): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -490,4 +498,311 @@ test('Step 3: multi-build concurrency honours global and per-workspace caps, and
     await cube.close()
     await schema.drop()
   }
+})
+
+test('Step 4: auto-port discovery works via /proc PID namespace and cgroup without ps/docker top', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'corevelos-ports-'))
+  try {
+    const result = await runPython(`
+import importlib.util, json, os
+from pathlib import Path
+spec = importlib.util.spec_from_file_location('ports', ${JSON.stringify(PORTS_SCRIPT)})
+ports = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(ports)
+
+proc = Path(${JSON.stringify(dir)}) / 'proc'
+# Synthetic /proc with container PID namespace (125 + 126) and unrelated host PID (99).
+for pid, ns, sock in [('99', 'pid:[1000]', 'socket:[9001]'), ('125', 'pid:[2000]', 'socket:[2001]'), ('126', 'pid:[2000]', 'socket:[2002]')]:
+    (proc / pid / 'ns').mkdir(parents=True)
+    (proc / pid / 'fd').mkdir(parents=True)
+    os.symlink(ns, proc / pid / 'ns' / 'pid')
+    os.symlink(sock, proc / pid / 'fd' / '3')
+
+(proc / 'net').mkdir(parents=True)
+# 0050 = 80, 1F90 = 8080, C33F = 49983 (envd ignored)
+(proc / 'net' / 'tcp').write_text(
+    'sl local_address rem_address st tx_queue tr tm->when retrnsmt uid timeout inode\\n'
+    '0: 00000000:0050 00000000:0000 0A 0:0 0:0 0 0 0 2002\\n'
+    '1: 0100007F:C33F 00000000:0000 0A 0:0 0:0 0 0 0 2001\\n'
+    '2: 00000000:1F90 00000000:0000 0A 0:0 0:0 0 0 0 9001\\n'
+)
+(proc / 'net' / 'tcp6').write_text(
+    'sl local_address rem_address st tx_queue tr tm->when retrnsmt uid timeout inode\\n'
+    '0: 00000000000000000000000001000000:0BB8 00000000000000000000000000000000:0000 0A 0:0 0:0 0 0 0 2001\\n'
+)
+
+found_pids = sorted(ports.container_pids(proc, '125'))
+found_ports = sorted(ports.listening_ports(proc, ports.socket_ids(proc, found_pids)))
+
+# Cgroup fallback when ns/pid is unavailable.
+proc_cg = Path(${JSON.stringify(dir)}) / 'proc_cg'
+for pid, cg in [('10', '0::/docker/aaa'), ('11', '0::/docker/aaa'), ('12', '0::/system.slice')]:
+    (proc_cg / pid).mkdir(parents=True)
+    (proc_cg / pid / 'cgroup').write_text(cg + '\\n')
+cg_pids = sorted(ports.container_pids(proc_cg, '10'))
+print(json.dumps({'found_pids': found_pids, 'found_ports': found_ports, 'cg_pids': cg_pids}))
+`) as { found_pids: string[]; found_ports: number[]; cg_pids: string[] }
+
+    assert.deepEqual(result.found_pids, ['125', '126'])
+    assert.deepEqual(result.found_ports, [80, 3000])
+    assert.deepEqual(result.cg_pids, ['10', '11'])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('Step 5: runtime classifies zstd/auth/disk pull failures and checkpoints SQLite WAL before atomic bootstrap copy', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'corevelos-runtime-'))
+  try {
+    const result = await runPython(`
+import importlib.util, json, os, sqlite3, sys, types
+from pathlib import Path
+# Stub runtime docker module so corevelos-hosted-runtime.py imports cleanly on host.
+sys.modules['docker'] = types.ModuleType('docker')
+spec = importlib.util.spec_from_file_location('hosted_runtime', ${JSON.stringify(RUNTIME_SCRIPT)})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+src = Path(${JSON.stringify(dir)}) / 'src'
+dst = Path(${JSON.stringify(dir)}) / 'dst'
+src.mkdir()
+dst.mkdir()
+db = src / 'grafana.db'
+conn = sqlite3.connect(str(db))
+conn.execute('PRAGMA journal_mode=WAL')
+conn.execute('CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT)')
+conn.execute("INSERT INTO items (name) VALUES ('dashboard-1')")
+conn.commit()
+conn.close()
+
+mod._checkpoint_sqlite(db)
+mod._atomic_copy_file(db, dst / 'grafana.db', os.getuid(), os.getgid())
+
+check = sqlite3.connect(str(dst / 'grafana.db'))
+rows = check.execute('SELECT name FROM items').fetchall()
+check.close()
+print(json.dumps({
+    'zstd': mod.classify_failure('pull', 'ApplyLayer exit status 1 stderr: archive/tar: invalid tar header'),
+    'auth': mod.classify_failure('pull', 'Error response from daemon: unauthorized: authentication required'),
+    'not_found': mod.classify_failure('pull', 'manifest unknown'),
+    'disk': mod.classify_failure('pull', 'write /var/lib/docker: no space left on device'),
+    'generic': mod.classify_failure('pull', 'temporary network reset'),
+    'rows': rows,
+    'has_wal_dst': (dst / 'grafana.db-wal').exists(),
+}))
+`) as Record<string, unknown>
+
+    assert.equal(result.zstd, 'unsupported_media')
+    assert.equal(result.auth, 'auth')
+    assert.equal(result.not_found, 'not_found')
+    assert.equal(result.disk, 'disk')
+    assert.equal(result.generic, 'pull')
+    assert.deepEqual(result.rows, [['dashboard-1']])
+    assert.equal(result.has_wal_dst, false)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('Step 6: preparePublisher chunks readiness waits into short RPC slices and preserves LocalReadinessTimeoutError vs gateway errors', async t => {
+  const prevAssetsDir = process.env.COREVELOS_DEPLOY_ASSETS_DIR
+  const assetsDir = mkdtempSync(join(tmpdir(), 'corevelos-assets-'))
+  writeFileSync(join(assetsDir, 'hosting-websockets.whl'), Buffer.from('PK\x05\x06' + '\0'.repeat(18)))
+  process.env.COREVELOS_DEPLOY_ASSETS_DIR = assetsDir
+  t.after(() => {
+    if (prevAssetsDir === undefined) delete process.env.COREVELOS_DEPLOY_ASSETS_DIR
+    else process.env.COREVELOS_DEPLOY_ASSETS_DIR = prevAssetsDir
+    rmSync(assetsDir, { recursive: true, force: true })
+  })
+
+  const actor = { sub: 'user_test', claims: {} }
+  const connector = { gateway: 'wss://connect.hosted.example', serviceId: 'svc_1', port: 8080, token: 'A'.repeat(43) }
+
+  // 1. Multiple exit-75 slices + transient transport interruption -> succeeds on READY (exit 0).
+  let calls = 0
+  const sliceTimeouts: number[] = []
+  const fakeSandboxes = {
+    uploadFile: async () => undefined,
+    runCommand: async (_actor: unknown, _id: string, opts: { command: string; timeoutMs?: number }) => {
+      if (opts.command.includes('sys.version_info')) return { exitCode: 0, stdout: '', stderr: '' }
+      sliceTimeouts.push(opts.timeoutMs ?? 0)
+      calls += 1
+      if (calls === 1) return { exitCode: 75, stdout: '', stderr: '' }
+      if (calls === 2) throw new AppError(503, 'upstream_unavailable', 'transient gateway blip')
+      return { exitCode: 0, stdout: '', stderr: '' }
+    },
+  } as unknown as Parameters<typeof preparePublisher>[0]
+
+  const publish = await preparePublisher(fakeSandboxes, actor, 'sbx-1', 8080, { waitSeconds: 60, pollIntervalMs: 1_000 })
+  await publish(connector)
+  assert.equal(calls, 3)
+  assert.ok(sliceTimeouts.every(ms => ms <= 30_000), `expected bounded per-slice RPC timeouts, got ${JSON.stringify(sliceTimeouts)}`)
+
+  // 2. Exit 42 -> LocalReadinessTimeoutError; Exit 1 -> 503 gateway error.
+  const makeFailSandbox = (exitCode: number) => ({
+    uploadFile: async () => undefined,
+    runCommand: async (_actor: unknown, _id: string, opts: { command: string }) => {
+      if (opts.command.includes('sys.version_info')) return { exitCode: 0, stdout: '', stderr: '' }
+      return { exitCode, stdout: '', stderr: '' }
+    },
+  }) as unknown as Parameters<typeof preparePublisher>[0]
+
+  const publishLocalTimeout = await preparePublisher(makeFailSandbox(42), actor, 'sbx-2', 8080, { waitSeconds: 1 })
+  await assert.rejects(publishLocalTimeout(connector), LocalReadinessTimeoutError)
+
+  const publishGatewayFail = await preparePublisher(makeFailSandbox(1), actor, 'sbx-3', 8080, { waitSeconds: 1 })
+  await assert.rejects(publishGatewayFail(connector), (error: unknown) =>
+    error instanceof AppError && error.statusCode === 503 && error.code === 'upstream_unavailable')
+})
+
+test('Step 7: catalog recipes configure JuiceFS-safe SQLite WAL, OpenClaw local tool submounts, and readiness budgets', () => {
+  const grafana = catalogApp('grafana')!
+  assert.equal(grafana.variables.GF_DATABASE_WAL, 'true')
+  assert.equal(grafana.variables.GF_DATABASE_QUERY_RETRIES, '5')
+  assert.equal(catalogReleaseSpec(grafana).readinessTimeoutSeconds, 180)
+
+  const openclaw = catalogApp('openclaw')!
+  assert.equal(openclaw.variables.OPENCLAW_NO_RESPAWN, '1')
+  assert.equal(openclaw.variables.NODE_COMPILE_CACHE, '/var/tmp/openclaw-compile-cache')
+  assert.equal(catalogMount(openclaw).localRoot, true)
+  assert.deepEqual(catalogMount(openclaw).persistentSubmounts, ['workspace'])
+  assert.deepEqual(catalogMount(openclaw).localSubmounts, [
+    { name: 'linuxbrew', seedFrom: '/home/linuxbrew/.linuxbrew' },
+    { name: 'venv', venv: true },
+  ])
+  assert.deepEqual(catalogMount(openclaw).syncedSubmounts, [
+    { name: '.openclaw', intervalSeconds: 30 },
+    { name: 'npm-global', intervalSeconds: 60 },
+    { name: 'uv', intervalSeconds: 60 },
+    { name: 'go', intervalSeconds: 60 },
+  ])
+
+  const n8n = catalogApp('n8n')!
+  assert.equal(n8n.variables.DB_SQLITE_POOL_SIZE, '2')
+  assert.equal(catalogReleaseSpec(n8n).readinessTimeoutSeconds, 180)
+})
+
+test('Step 8: supervisor syncedSubmounts restores and transactionally backs up live WAL SQLite databases and config files', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'corevelos-sup-'))
+  try {
+    const result = await runPython(`
+import importlib.util, json, sqlite3
+from pathlib import Path
+
+spec = importlib.util.spec_from_file_location('hosted_supervisor', ${JSON.stringify(SUPERVISOR_SCRIPT)})
+sup = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(sup)
+
+local_dir = Path(${JSON.stringify(dir)}) / 'local'
+backing_dir = Path(${JSON.stringify(dir)}) / 'backing'
+stage_dir = Path(${JSON.stringify(dir)}) / 'stage'
+restored_dir = Path(${JSON.stringify(dir)}) / 'restored'
+for p in (local_dir, backing_dir, stage_dir, restored_dir):
+    p.mkdir()
+
+# Open a LIVE WAL SQLite DB (keep connection open with uncommitted WAL frames not yet checkpointed!)
+state_dir = local_dir / 'state'
+state_dir.mkdir()
+db_path = state_dir / 'openclaw.sqlite'
+conn = sqlite3.connect(str(db_path))
+conn.execute('PRAGMA journal_mode=WAL')
+conn.execute('CREATE TABLE kv (k TEXT PRIMARY KEY, v TEXT)')
+conn.execute("INSERT INTO kv VALUES ('reaction', 'ok')")
+conn.commit()
+# Write regular config + transient lock file
+(local_dir / 'openclaw.json').write_text('{"mode":"live"}')
+(local_dir / 'gateway.lock').write_text('123')
+(local_dir / 'old.txt').write_text('remove-me')
+
+cache = {}
+sup.sync_tree(local_dir, backing_dir, stage_dir, cache, final=False)
+
+# Remove old.txt and update SQLite while STILL open, then run final sync.
+(local_dir / 'old.txt').unlink()
+conn.execute("INSERT INTO kv VALUES ('second', 'persisted')")
+conn.commit()
+sup.sync_tree(local_dir, backing_dir, stage_dir, cache, final=True)
+conn.close()
+
+# Restore into a fresh VM directory and verify DB + config + deletion + skipped lock/WAL sidecars.
+restored_cache = sup.restore_tree(backing_dir, restored_dir)
+check = sqlite3.connect(str(restored_dir / 'state' / 'openclaw.sqlite'))
+rows = sorted(check.execute('SELECT k, v FROM kv').fetchall())
+check.close()
+
+print(json.dumps({
+    'rows': rows,
+    'config': (restored_dir / 'openclaw.json').read_text(),
+    'has_lock': (backing_dir / 'gateway.lock').exists(),
+    'has_wal': (backing_dir / 'state' / 'openclaw.sqlite-wal').exists(),
+    'has_deleted': (backing_dir / 'old.txt').exists(),
+    'restored_keys': sorted(restored_cache.keys()),
+}))
+`) as Record<string, unknown>
+
+    assert.deepEqual(result.rows, [['reaction', 'ok'], ['second', 'persisted']])
+    assert.equal(result.config, '{"mode":"live"}')
+    assert.equal(result.has_lock, false)
+    assert.equal(result.has_wal, false)
+    assert.equal(result.has_deleted, false)
+    assert.deepEqual(result.restored_keys, ['openclaw.json', 'state/openclaw.sqlite'])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('Step 9: initialize_n8n retries non-JSON startup 200 responses before completing owner setup', async t => {
+  let settingsCalls = 0
+  let setupPayload: Record<string, unknown> | null = null
+  const server = http.createServer((req, res) => {
+    if (req.url === '/rest/settings') {
+      settingsCalls += 1
+      if (settingsCalls === 1) {
+        // n8n 2.x can answer HTTP 200 with an empty body while starting up.
+        res.writeHead(200)
+        res.end()
+        return
+      }
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ data: { userManagement: { showSetupOnFirstLoad: true } } }))
+      return
+    }
+    if (req.url === '/rest/owner/setup' && req.method === 'POST') {
+      let body = ''
+      req.on('data', chunk => { body += chunk })
+      req.on('end', () => {
+        setupPayload = JSON.parse(body) as Record<string, unknown>
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ data: { id: 'owner-1' } }))
+      })
+      return
+    }
+    res.writeHead(404)
+    res.end()
+  })
+  const port = await listen(server)
+  t.after(() => server.close())
+
+  const dir = mkdtempSync(join(tmpdir(), 'corevelos-n8n-init-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const entries = join(dir, 'entries')
+  writeFileSync(entries, Buffer.from('N8N_INITIAL_OWNER_EMAIL=admin@corevelos.local\0N8N_INITIAL_OWNER_PASSWORD=StrongPass123!\0', 'utf8'))
+
+  const res = await runPython(`
+import importlib.util, json
+spec = importlib.util.spec_from_file_location('catalog_init', ${JSON.stringify(CATALOG_INIT_SCRIPT)})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+mod.initialize_n8n(${JSON.stringify(entries)}, ${port})
+print(json.dumps({'ok': True}))
+`) as { ok: boolean }
+
+  assert.equal(res.ok, true)
+  assert.equal(settingsCalls, 2)
+  assert.deepEqual(setupPayload, {
+    email: 'admin@corevelos.local',
+    password: 'StrongPass123!',
+    firstName: 'Workspace',
+    lastName: 'Admin',
+  })
 })

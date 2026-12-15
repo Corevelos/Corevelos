@@ -13,7 +13,7 @@ def initialize_n8n(entries, port=5678):
     password = environment.get('N8N_INITIAL_OWNER_PASSWORD')
     if not email or not password:
         raise ValueError('Initial n8n owner credentials are missing')
-    deadline = time.monotonic() + 120
+    deadline = time.monotonic() + 180
     while time.monotonic() < deadline:
         connection = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
         try:
@@ -23,7 +23,17 @@ def initialize_n8n(entries, port=5678):
             if response.status != 200:
                 time.sleep(1)
                 continue
-            setup = json.loads(data).get('data', {}).get('userManagement', {}).get('showSetupOnFirstLoad')
+            try:
+                payload = json.loads(data)
+            except ValueError:
+                # n8n can return HTTP 200 with an empty or startup-HTML body before /rest/settings is ready.
+                time.sleep(1)
+                continue
+            if not isinstance(payload, dict):
+                time.sleep(1)
+                continue
+            user_mgmt = (payload.get('data') or {}).get('userManagement')
+            setup = user_mgmt.get('showSetupOnFirstLoad') if isinstance(user_mgmt, dict) else None
             if setup is False:
                 return
             if setup is not True:

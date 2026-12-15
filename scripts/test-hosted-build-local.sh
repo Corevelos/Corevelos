@@ -23,7 +23,7 @@
 #   BUILDKIT_STATE_VOLUME=<name> reuses a named BuildKit state volume (faster reruns).
 set -euo pipefail
 
-BUILDKIT_IMAGE="moby/buildkit:v0.35.1"
+BUILDKIT_IMAGE="moby/buildkit:v0.35.2"
 RAILPACK_VERSION="0.46.1"
 RAILPACK_FRONTEND="ghcr.io/railwayapp/railpack-frontend@sha256:b496b103f716c43992c61bb525411f505942136811c336b30329421a038a59ef"
 RAILPACK_SHA_X86_64="3430e5a918f53b8a55aa3a9ee7f8265c1438947ecc587bc7491397cf1d372a60"
@@ -266,7 +266,11 @@ if builder == 'railpack':
     if previous:
         versions = {item['name']: item['version'] for item in info['packages']}
         assert versions.get('node') == '22.11.0', f'--previous was not honoured: {versions}'
-    frontend_args = ['--frontend', 'gateway.v0', '--local', 'dockerfile=' + str(plan), '--opt', 'source=' + frontend]
+    frontend_args = ['--frontend', 'gateway.v0', '--local', 'dockerfile=' + str(plan), '--opt', 'source=' + frontend,
+                     '--opt', 'build-arg:cache-key=' + worker.railpack_cache_key('e2e/' + app)]
+    secrets_hash = worker.railpack_secrets_hash(entries, 'e2e/' + app)
+    if secrets_hash:
+        frontend_args += ['--opt', 'build-arg:secrets-hash=' + secrets_hash]
 else:
     frontend_args = ['--frontend', 'dockerfile.v0', '--local', 'dockerfile=' + str(context), '--opt', 'filename=Dockerfile']
 

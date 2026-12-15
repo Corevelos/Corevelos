@@ -5,6 +5,17 @@ import type { HostedEnvironmentEntry } from './environment.js'
 
 export const catalogVolumePath = '/mnt/corevelos-app-data'
 
+export type CatalogLocalSubmount = {
+  name: string
+  seedFrom?: string
+  venv?: boolean
+}
+
+export type CatalogSyncedSubmount = {
+  name: string
+  intervalSeconds?: number
+}
+
 export type CatalogApp = {
   id: string
   name: string
@@ -18,6 +29,10 @@ export type CatalogApp = {
   uid: number
   gid: number
   dataMode?: number
+  localRoot?: boolean
+  persistentSubmounts?: readonly string[]
+  localSubmounts?: readonly CatalogLocalSubmount[]
+  syncedSubmounts?: readonly CatalogSyncedSubmount[]
   templateSetting?: 'HOSTING_RELEASE_OPENCLAW_TEMPLATE'
   command?: string[]
   publishHost?: 'loopback' | 'interface'
@@ -51,7 +66,8 @@ export const hostedCatalog: readonly CatalogApp[] = [
       GF_AUTH_ANONYMOUS_ENABLED: 'false',
       GF_USERS_ALLOW_SIGN_UP: 'false',
       GF_SECURITY_COOKIE_SECURE: 'true',
-      GF_DATABASE_WAL: 'false',
+      GF_DATABASE_WAL: 'true',
+      GF_DATABASE_QUERY_RETRIES: '5',
     },
   },
   {
@@ -67,6 +83,18 @@ export const hostedCatalog: readonly CatalogApp[] = [
     uid: 0,
     gid: 0,
     dataMode: 0o755,
+    localRoot: true,
+    persistentSubmounts: ['workspace'],
+    localSubmounts: [
+      { name: 'linuxbrew', seedFrom: '/home/linuxbrew/.linuxbrew' },
+      { name: 'venv', venv: true },
+    ],
+    syncedSubmounts: [
+      { name: '.openclaw', intervalSeconds: 30 },
+      { name: 'npm-global', intervalSeconds: 60 },
+      { name: 'uv', intervalSeconds: 60 },
+      { name: 'go', intervalSeconds: 60 },
+    ],
     templateSetting: 'HOSTING_RELEASE_OPENCLAW_TEMPLATE',
     command: ['/app/scripts/entrypoint.sh'],
     publishHost: 'interface',
@@ -82,6 +110,9 @@ export const hostedCatalog: readonly CatalogApp[] = [
       OPENCLAW_WORKSPACE_DIR: '/data/workspace',
       OPENCLAW_ALLOWED_ORIGINS: 'http://localhost:8080,http://127.0.0.1:8080',
       OPENCLAW_DISABLE_BONJOUR: '1',
+      OPENCLAW_NO_RESPAWN: '1',
+      NODE_COMPILE_CACHE: '/var/tmp/openclaw-compile-cache',
+      XDG_CACHE_HOME: '/var/tmp/openclaw-cache',
       HOOKS_ENABLED: 'false',
       NODE_EXTRA_CA_CERTS: '/etc/ssl/certs/ca-certificates.crt',
     },
@@ -129,6 +160,7 @@ export const hostedCatalog: readonly CatalogApp[] = [
       N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS: 'true',
       N8N_PROXY_HOPS: '1',
       N8N_SKIP_AUTH_ON_OAUTH_CALLBACK: 'false',
+      DB_SQLITE_POOL_SIZE: '2',
     },
     generatedSecrets: ['N8N_ENCRYPTION_KEY'],
   },
@@ -142,6 +174,7 @@ export const catalogReleaseSpec = (
   compute?: { cpu?: number; memory?: number; rootfsSize?: string },
 ) => {
   const templateId = app.templateSetting ? settings?.[app.templateSetting] : undefined
+  const readinessTimeoutSeconds = app.id === 'openclaw' ? 300 : app.id === 'grafana' || app.id === 'n8n' ? 180 : 120
   return HostedReleaseSpecSchema.parse({
     source: templateId ? { kind: 'template', templateId } : { kind: 'image', image: app.image },
     ...(app.command && templateId ? { command: app.command } : {}),
@@ -149,7 +182,7 @@ export const catalogReleaseSpec = (
     ...(compute?.memory !== undefined ? { memory: compute.memory } : {}),
     ...(compute?.rootfsSize !== undefined ? { rootfsSize: compute.rootfsSize } : {}),
     readinessPath: app.healthPath,
-    readinessTimeoutSeconds: app.id === 'openclaw' ? 300 : 120,
+    readinessTimeoutSeconds,
   })
 }
 
@@ -175,4 +208,8 @@ export const catalogMount = (app: CatalogApp) => ({
   uid: app.uid,
   gid: app.gid,
   ...(app.dataMode !== undefined ? { mode: app.dataMode } : {}),
+  ...(app.localRoot ? { localRoot: true } : {}),
+  ...(app.persistentSubmounts?.length ? { persistentSubmounts: app.persistentSubmounts } : {}),
+  ...(app.localSubmounts?.length ? { localSubmounts: app.localSubmounts } : {}),
+  ...(app.syncedSubmounts?.length ? { syncedSubmounts: app.syncedSubmounts } : {}),
 })

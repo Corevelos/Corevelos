@@ -1,0 +1,17 @@
+{
+  "slug": "docker",
+  "alias": "corevelos-docker",
+  "title": "Docker",
+  "description": "Docker Engine CE (OCI tar+zstd support) + overlay2 loop runtime MicroVM for nested containers and hosted OCI deployments",
+  "tag": "v1",
+  "platforms": "linux/amd64",
+  "disk": "6G",
+  "ports": [49983],
+  "probePort": 49983,
+  "probePath": "/health",
+  "prePullImages": [],
+  "readyHttpChecks": [
+    { "port": 49983, "path": "/health", "status": 204 }
+  ],
+  "verifyCmd": "bash -lc 'docker --version && dockerd --version && dockerd --version | grep -Eq \"version (2[4-9]|[3-9][0-9])\\.\" && zstd --version && ps --version && env -u SSL_CERT_FILE -u SSL_CERT_DIR python3 -c \"import ssl, sqlite3, sys; assert sys.version_info >= (3, 11); assert ssl.create_default_context().cert_store_stats()[\\\"x509_ca\\\"] > 50\" && command -v mkfs.ext4 && command -v fstrim && command -v flock && command -v mount && echo DOCKER_RUNTIME_OK'"
+}

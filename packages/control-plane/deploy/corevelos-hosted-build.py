@@ -31,7 +31,10 @@ archive = root / 'image.tar'
 cache_in = root / 'cache-in'
 cache_out = root / 'cache-out'
 max_archive_bytes = 768 * 1024 * 1024
-max_cache_bytes = 1024 * 1024 * 1024
+max_cache_bytes = 1536 * 1024 * 1024
+cache_prefetch_state = root / 'cache-prefetch.json'
+buildkit_config_path = Path('/run/corevelos-build/buildkitd.toml')
+buildkit_log_path = Path('/run/corevelos-build/buildkitd.log')
 log_path = root / 'build.log'
 max_log_bytes = 256 * 1024
 env = {
@@ -376,38 +379,89 @@ def railpack_secrets_hash(entries, scope=''):
     return digest.hexdigest()
 
 
-def buildctl_build_command(context, frontend, secret_args, *, use_cache_in=False, export_cache=False):
+def railpack_cache_key(scope=''):
+    """Deterministic per-service cache-key prefix for Railpack frontend `build-arg:cache-key`."""
+    digest = hashlib.sha256()
+    digest.update(b'corevelos-railpack-cache-key-v1\0')
+    digest.update((scope or 'default').encode('utf-8'))
+    return 'corevelos-' + digest.hexdigest()[:16]
+
+
+def buildkit_config_toml(cpu_count=None):
+    """BuildKit daemon configuration tuned for single-shot disposable MicroVMs."""
+    cpus = cpu_count if cpu_count is not None else (os.cpu_count() or 2)
+    parallelism = min(4, max(2, int(cpus)))
+    return (
+        '[worker.oci]\n'
+        '  enabled = true\n'
+        '  snapshotter = "overlayfs"\n'
+        '  gc = false\n'
+        f'  max-parallelism = {parallelism}\n'
+        '\n'
+        '[worker.containerd]\n'
+        '  enabled = false\n'
+    )
+
+
+def buildctl_build_command(context, frontend, secret_args, *, use_cache_in=False, export_cache=False, cache_mode='min'):
     cmd = [*buildctl, 'build', '--progress=plain', '--local', 'context=' + str(context), *frontend, *secret_args]
     if use_cache_in:
         cmd += ['--import-cache', 'type=local,src=' + str(cache_in)]
     if export_cache:
-        # Use mode=min + fast level-1 gzip + ignore-error so cache export only writes final-image
-        # layers (zero intermediate builder-stage secret exposure, 100% registry blob deduplication
-        # with the pushed app image, ~3-5s export instead of re-compressing 500MB+ builder bases).
-        cmd += ['--export-cache', 'type=local,dest=' + str(cache_out) + ',mode=min,compression=gzip,compression-level=1,ignore-error=true']
+        mode = 'max' if cache_mode == 'max' else 'min'
+        # Dockerfile builds keep mode=min so intermediate build stages never leak into the
+        # cache tag; Railpack mounts secrets strictly via ephemeral env= mounts and benefits
+        # from mode=max so mise runtimes and dependency install layers survive across rebuilds.
+        cmd += ['--export-cache', f'type=local,dest={cache_out},mode={mode},compression=gzip,compression-level=1,ignore-error=true']
     cmd += ['--output', 'type=oci,name=corevelos-build:local,dest=' + str(archive) + ',compression=gzip,compression-level=1']
     return cmd
+
+
+def _write_cache_prefetch_state(hit, *, bytes_count=0, reason=None):
+    try:
+        cache_prefetch_state.write_text(json.dumps({'hit': hit, 'bytes': bytes_count, 'reason': reason}))
+    except OSError:
+        pass
 
 
 def prefetch_cache():
     """Best-effort pull of previous BuildKit OCI layer cache before untrusted build steps run."""
     cache_ref = spec.get('cacheRef')
     shutil.rmtree(cache_in, ignore_errors=True)
+    cache_prefetch_state.unlink(missing_ok=True)
     if not cache_ref:
         shutil.rmtree(temp_auth, ignore_errors=True)
         return
     cache_in.mkdir(exist_ok=True)
     try:
         result = subprocess.run(
-            ['skopeo', '--command-timeout=40s', 'copy',
+            ['skopeo', '--command-timeout=55s', 'copy',
              '--authfile', str(temp_auth / 'config.json'),
              'docker://' + cache_ref, 'oci:' + str(cache_in) + ':latest'],
-            env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=45,
+            env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=60,
         )
-        if result.returncode != 0 or not has_valid_local_cache(cache_in) or dir_size(cache_in) > max_cache_bytes:
+        if result.returncode != 0:
             shutil.rmtree(cache_in, ignore_errors=True)
+            stderr = (result.stderr or b'').decode(errors='replace').lower()
+            reason = 'miss' if ('manifest unknown' in stderr or 'not found' in stderr) else 'unavailable'
+            _write_cache_prefetch_state(False, reason=reason)
+            return
+        if not has_valid_local_cache(cache_in):
+            shutil.rmtree(cache_in, ignore_errors=True)
+            _write_cache_prefetch_state(False, reason='invalid')
+            return
+        size = dir_size(cache_in)
+        if size > max_cache_bytes:
+            shutil.rmtree(cache_in, ignore_errors=True)
+            _write_cache_prefetch_state(False, bytes_count=size, reason='too_large')
+            return
+        _write_cache_prefetch_state(True, bytes_count=size)
+    except subprocess.TimeoutExpired:
+        shutil.rmtree(cache_in, ignore_errors=True)
+        _write_cache_prefetch_state(False, reason='timeout')
     except (OSError, subprocess.SubprocessError):
         shutil.rmtree(cache_in, ignore_errors=True)
+        _write_cache_prefetch_state(False, reason='error')
     finally:
         shutil.rmtree(temp_auth, ignore_errors=True)
 
@@ -522,13 +576,22 @@ def prepare_buildkit_root(buildkit_root):
     """Mount a sparse ext4 loop volume so BuildKit can use overlayfs on an overlay rootfs."""
     buildkit_root.mkdir(exist_ok=True)
     image = root / 'buildkit.img'
+    # Virtual size exceeds the VM's physical disk so sparse overlayfs layers never hit false ENOSPC;
+    # discard reclaims freed intermediate blocks back to the backing writable layer.
+    try:
+        disk_total = shutil.disk_usage(root).total
+    except OSError:
+        disk_total = 10 * 1024**3
+    size_bytes = max(10 * 1024**3, min(32 * 1024**3, disk_total * 2))
     with open(image, 'wb') as handle:
-        handle.truncate(6 * 1024 * 1024 * 1024)
+        handle.truncate(size_bytes)
     subprocess.run(['mkfs.ext4', '-F', '-m', '0', '-i', '8192', '-q', str(image)],
                    env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=60)
-    subprocess.run(['mount', '-o', 'loop', str(image), str(buildkit_root)],
-                   env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=15)
-    return image
+    for opts in ('loop,discard', 'loop'):
+        if subprocess.run(['mount', '-o', opts, str(image), str(buildkit_root)],
+                          env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15).returncode == 0:
+            return image
+    raise RuntimeError('Could not mount BuildKit overlay storage.')
 
 
 def note(message):
@@ -620,7 +683,6 @@ def prepare_build_swap():
         swap_command(['mkswap', '-q', loop_dev], 30)
         swap_command(['swapon', loop_dev], 15)
     except (OSError, subprocess.SubprocessError):
-        note('Build swap is unavailable. Continuing with the builder RAM allocation.')
         remove_build_swap(swap_image, loop_dev, False)
         return None
 
@@ -632,7 +694,7 @@ def prepare_build_swap():
             if current.isdecimal() and int(current) < swap_bytes:
                 swap_max.write_text(f'{swap_bytes}\n')
     except OSError:
-        note('The builder could not adjust the guest cgroup swap limit.')
+        pass
     return swap_image, loop_dev
 
 
@@ -668,28 +730,53 @@ def build(entries):
             details['railpack'] = info
         frontend = ['--frontend', 'gateway.v0', '--local', 'dockerfile=' + str(plan),
                     '--opt', 'source=' + spec['frontend']]
-        secrets_scope = str(spec.get('target', '')).rsplit(':', 1)[0]
-        secrets_hash = railpack_secrets_hash(entries, secrets_scope)
+        repo_scope = str(spec.get('target', '')).rsplit(':', 1)[0]
+        frontend += ['--opt', 'build-arg:cache-key=' + railpack_cache_key(repo_scope)]
+        secrets_hash = railpack_secrets_hash(entries, repo_scope)
         if secrets_hash:
             frontend += ['--opt', 'build-arg:secrets-hash=' + secrets_hash]
     secret_args, secret_env = buildctl_secret_args(entries)
 
     use_cache = bool(spec.get('cacheRef')) and has_valid_local_cache(cache_in)
     export_cache = bool(spec.get('cacheRef'))
+    cache_mode = 'max' if builder == 'railpack' else 'min'
+    prefetch_info = None
+    if cache_prefetch_state.is_file():
+        try:
+            prefetch_info = json.loads(cache_prefetch_state.read_text())
+        except (OSError, ValueError):
+            prefetch_info = None
+        cache_prefetch_state.unlink(missing_ok=True)
     if use_cache:
-        note('Loaded previous build layer cache.')
+        mib = max(1, round(((prefetch_info or {}).get('bytes') or 0) / (1024 * 1024)))
+        note(f'Loaded previous build layer cache ({mib} MiB).')
+    elif export_cache and prefetch_info is not None:
+        reason = prefetch_info.get('reason')
+        if reason == 'miss':
+            note('No previous build layer cache found; running cold build.')
+        elif reason in ('timeout', 'too_large'):
+            note(f'Skipped previous build layer cache ({reason}); running cold build.')
     shutil.rmtree(cache_out, ignore_errors=True)
     buildkit_root = root / 'buildkit'
     buildkit_image = prepare_buildkit_root(buildkit_root)
     swap = None
     daemon = None
+    daemon_log_handle = None
     try:
         swap = prepare_build_swap()
-        daemon = subprocess.Popen(['buildkitd', '--addr', socket, '--root', str(buildkit_root),
-                                   '--oci-worker-snapshotter=overlayfs', '--oci-worker-net=host', '--containerd-worker=false'],
-                                  env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        buildkit_config_path.parent.mkdir(parents=True, exist_ok=True)
+        buildkit_config_path.write_text(buildkit_config_toml())
+        daemon_log_handle = buildkit_log_path.open('wb')
+        daemon = subprocess.Popen(['buildkitd', '--config', str(buildkit_config_path),
+                                   '--addr', socket, '--root', str(buildkit_root),
+                                   '--oci-worker-net=host'],
+                                  env=env, stdout=daemon_log_handle, stderr=subprocess.STDOUT, start_new_session=True)
         for _ in range(30):
             if daemon.poll() is not None or time.monotonic() >= deadline:
+                if buildkit_log_path.is_file():
+                    tail = buildkit_log_path.read_text(errors='replace')[-2048:].strip()
+                    if tail:
+                        note('BuildKit daemon log:\n' + tail)
                 raise RuntimeError('BuildKit could not start in the builder template.')
             if Path(socket.removeprefix('unix://')).exists() and subprocess.run(
                 [*buildctl, 'debug', 'workers'], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5,
@@ -699,7 +786,8 @@ def build(entries):
         else:
             raise RuntimeError('BuildKit did not become ready.')
         previous_kills = oom_kills()
-        code = run(buildctl_build_command(context, frontend, secret_args, use_cache_in=use_cache, export_cache=export_cache),
+        code = run(buildctl_build_command(context, frontend, secret_args,
+                                          use_cache_in=use_cache, export_cache=export_cache, cache_mode=cache_mode),
                    secret_env, check=False, exporting=True)
         if code:
             current_kills = oom_kills()
@@ -709,6 +797,13 @@ def build(entries):
     finally:
         if daemon is not None:
             stop(daemon)
+        if daemon_log_handle is not None:
+            try:
+                daemon_log_handle.close()
+            except OSError:
+                pass
+        buildkit_log_path.unlink(missing_ok=True)
+        buildkit_config_path.unlink(missing_ok=True)
         kill_descendants()
         if swap:
             remove_build_swap(*swap, active=True)
@@ -740,9 +835,9 @@ def publish():
         if cache_ref and has_valid_local_cache(cache_out) and dir_size(cache_out) <= max_cache_bytes:
             try:
                 subprocess.run(
-                    ['skopeo', '--command-timeout=45s', 'copy', '--authfile', str(temp_auth / 'config.json'),
+                    ['skopeo', '--command-timeout=60s', 'copy', '--authfile', str(temp_auth / 'config.json'),
                      'oci:' + str(cache_out) + ':latest', 'docker://' + cache_ref],
-                    env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=50,
+                    env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=65,
                 )
             except (OSError, subprocess.SubprocessError):
                 pass

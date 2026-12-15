@@ -25,12 +25,16 @@ const registryPath = '/dev/shm/corevelos-hosted-registry'
 const environmentPath = '/dev/shm/corevelos-hosted-environment'
 const guestStartupTimeoutMs = 30_000
 const guestStartupFailure = 'The release sandbox guest agent did not become reachable before the startup deadline.'
-const imageStartupTimeoutMs = 270_000
+const imageStartupTimeoutMs = 330_000
 const guestPorts = z.object({ ports: z.array(HostedAppPortSchema).max(8), readyPort: HostedAppPortSchema.nullable() })
 const imageStartupFailures: Readonly<Record<string, string>> = {
   disk: 'The runtime disk ran out of space while unpacking or starting the image. Reduce image size or contact support.',
   daemon: 'The runtime VM could not start its container engine.',
   pull: 'The runtime VM could not pull the pinned image. Check registry access and image availability.',
+  unsupported_media: 'The runtime VM container engine does not support this image layer compression format (for example OCI zstd). Upgrade the Hosted Docker Runtime template to Docker Engine 24+.',
+  auth: 'The runtime VM was denied access while pulling the image. Check registry credentials and repository permissions.',
+  not_found: 'The pinned image digest was not found in the container registry.',
+  bootstrap: 'The runtime VM could not initialize the application database on persistent storage.',
   launch: 'The runtime VM could not start the image. Check the entrypoint, command, and platform.',
   storage: 'The dedicated app volume could not be mounted or made writable. Check the JuiceFS volume.',
   timeout: 'The runtime VM timed out while pulling or starting the image.',
@@ -50,120 +54,7 @@ function releaseFailureMessage(error: unknown, fallback: string, expired: boolea
   return fallback
 }
 
-const supervisor = String.raw`import json, os, pathlib, resource, signal, subprocess, time
-root = pathlib.Path('/var/lib/corevelos-hosted')
-spec = json.loads((root / 'spec.json').read_text())
-resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-def prepare_data_mount(spec):
-    storage = spec.get('storage')
-    if not storage:
-        target = spec.get('dataTarget')
-        if target:
-            os.makedirs(target, exist_ok=True)
-            os.chmod(target, spec.get('dataMode', 0o755))
-        return
-    source, target = storage['source'], storage['target']
-    mounted = False
-    for line in pathlib.Path('/proc/mounts').read_text().splitlines():
-        fields = line.split()
-        if len(fields) >= 3 and fields[1] == source and fields[2] == 'virtiofs':
-            mounted = True
-            break
-    if not mounted:
-        raise RuntimeError('Persistent app volume is not mounted')
-    base = os.open(source, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    try:
-        try: os.mkdir(storage['directory'], 0o755, dir_fd=base)
-        except FileExistsError: pass
-        fd = os.open(storage['directory'], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=base)
-        try:
-            os.fchown(fd, storage['uid'], storage['gid'])
-            os.fchmod(fd, storage.get('mode', 0o700))
-        finally:
-            os.close(fd)
-    finally:
-        os.close(base)
-    os.makedirs(target, exist_ok=True)
-    if not os.path.ismount(target):
-        subprocess.run(['mount', '--bind', os.path.join(source, storage['directory']), target], check=True)
-env = {}
-pid1_env = pathlib.Path('/proc/1/environ')
-if pid1_env.exists():
-    for entry in pid1_env.read_bytes().split(b'\x00'):
-        if b'=' in entry:
-            name, value = entry.split(b'=', 1)
-            env[os.fsdecode(name)] = os.fsdecode(value)
-for key, value in os.environ.items():
-    if key == 'PATH' and key in env:
-        continue
-    env[key] = value
-projection = pathlib.Path('/dev/shm/corevelos-hosted-environment/entries')
-if projection.exists():
-    for entry in projection.read_bytes().split(b'\x00'):
-        if entry:
-            name, value = entry.split(b'=', 1)
-            env[os.fsdecode(name)] = os.fsdecode(value)
-if spec['port'] is not None: env['PORT'] = str(spec['port'])
-env.pop('COREVELOS_RELEASE_SPEC', None)
-delay = 1
-process = None
-log = root / 'application.log'
-pid_file = root / 'application.pid'
-sup_file = root / 'supervisor.pid'
-sup_file.write_text(str(os.getpid()))
-def log_chunk(data):
-    if log.exists() and log.stat().st_size + len(data) > 1024 * 1024:
-        log.replace(root / 'application.previous.log')
-    with log.open('ab') as output: output.write(data)
-try:
-    prepare_data_mount(spec)
-except Exception as error:
-    log_chunk((str(error) + '\n').encode())
-    sup_file.unlink(missing_ok=True)
-    raise SystemExit(1)
-
-def stop_nginx():
-    nginx_pid = pathlib.Path('/run/nginx.pid')
-    if nginx_pid.is_file():
-        try:
-            os.kill(int(nginx_pid.read_text().strip()), signal.SIGTERM)
-        except (OSError, ValueError):
-            pass
-
-def stop(signum, frame):
-    if process and process.poll() is None:
-        try: os.killpg(process.pid, signal.SIGTERM)
-        except ProcessLookupError: pass
-        try: process.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            try: os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError: pass
-    stop_nginx()
-    sup_file.unlink(missing_ok=True)
-    raise SystemExit(0)
-signal.signal(signal.SIGTERM, stop)
-attempt = 0
-while True:
-    if attempt > 0:
-        stop_nginx()
-        time.sleep(0.2)
-    attempt += 1
-    started = time.monotonic()
-    try:
-        process = subprocess.Popen(spec['command'], env=env, stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
-        pid_file.write_text(str(process.pid))
-        with process.stdout:
-            while data := process.stdout.read1(8192): log_chunk(data)
-        process.wait()
-    except OSError as error:
-        log_chunk((str(error) + '\n').encode())
-    finally:
-        pid_file.unlink(missing_ok=True)
-    if time.monotonic() - started >= 60: delay = 1
-    time.sleep(delay)
-    delay = min(delay * 2, 30)
-`
+const supervisorAsset = new URL('../../deploy/corevelos-hosted-supervisor.py', import.meta.url)
 
 export async function readHostedReleaseLogs(sandboxes: CubeSandboxService, actor: AuthActor,
   sandboxId: string, kind: 'template' | 'image', secrets: string[]) {
@@ -179,7 +70,7 @@ if i.returncode == 0:
     sys.stdout.buffer.write(p.stdout[-${captureBytes}:])
 elif s.is_file():
     d = json.loads(s.read_text())
-    m = {"daemon": "Starting container runtime...", "pull": "Pulling application image...", "storage": "Preparing application storage...", "launch": "Starting application container..."}
+    m = {"daemon": "Starting container runtime...", "pull": "Pulling application image...", "storage": "Preparing application storage...", "bootstrap": "Initializing application database...", "launch": "Starting application container..."}
     phase = d.get("phase")
     if phase in m: print(m[phase])
     else: raise SystemExit(1)
@@ -434,7 +325,7 @@ export class HostedReleaseRunner {
       }
       failure = 'The release runtime could not start. Check the image digest, registry access, or executable.'
       await this.startApplication(runtime, actor, sandboxId, environment,
-        catalog && volumeId ? catalogMount(catalog) : undefined, catalog?.id === 'n8n', catalog)
+        catalog && volumeId ? catalogMount(catalog) : undefined, catalog)
       if (release.spec.readinessTimeoutSeconds > 120) {
         await this.hosting.releases.extendLease(release, release.spec.readinessTimeoutSeconds + 60)
       }
@@ -510,8 +401,10 @@ export class HostedReleaseRunner {
   }
 
   private async startApplication(release: RuntimeRelease, actor: ReturnType<typeof releaseActor>, sandboxId: string,
-    environment: { name: string, value: string }[], storage?: ReturnType<typeof catalogMount>, initializeN8n = false,
+    environment: { name: string, value: string }[], storage?: ReturnType<typeof catalogMount>,
     catalog?: ReturnType<typeof catalogApp>) {
+    const initializeN8n = catalog?.id === 'n8n'
+    const catalogInitialization = catalog?.id === 'n8n' ? 'n8n' : catalog?.id === 'grafana' ? 'grafana' : undefined
     const run = (command: string, timeoutMs: number) =>
       this.sandboxes.runCommand(actor, sandboxId, { command, timeoutMs, background: false, stdin: false }, this.stopSignal.signal)
     if (environment.length) {
@@ -531,10 +424,11 @@ export class HostedReleaseRunner {
     }
     const spec = { ...release.spec, port: typeof release.spec.targetPort === 'number' ? release.spec.targetPort : release.port,
       ...(storage ? { storage } : catalog ? { dataTarget: catalog.dataPath, ...(catalog.dataMode !== undefined ? { dataMode: catalog.dataMode } : {}) } : {}),
-      ...(initializeN8n ? { catalogInitialization: 'n8n' } : {}) }
+      ...(catalogInitialization ? { catalogInitialization } : {}) }
     await this.sandboxes.uploadFile(actor, sandboxId, `${runtimePath}/spec.json`, Buffer.from(JSON.stringify(spec)))
     if (release.spec.source.kind === 'template') {
-      await this.sandboxes.uploadFile(actor, sandboxId, `${runtimePath}/supervisor.py`, Buffer.from(supervisor))
+      const supervisor = await readFile(supervisorAsset)
+      await this.sandboxes.uploadFile(actor, sandboxId, `${runtimePath}/supervisor.py`, supervisor)
       const started = await run(`nohup python3 ${runtimePath}/supervisor.py </dev/null >/dev/null 2>&1 &`, 15_000)
       if (started.exitCode !== 0) throw conflict('Could not start the release supervisor.')
       return
@@ -668,11 +562,11 @@ export class HostedReleaseRunner {
       // Give applications and databases a chance to handle SIGTERM cleanly before
       // VM termination. Normal release cleanup still proves the VM is gone.
       const command = release.spec.source.kind === 'template'
-        ? `spid=$(cat ${runtimePath}/supervisor.pid 2>/dev/null || true); if [ -n "$spid" ]; then kill -TERM "$spid" 2>/dev/null || true; for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$spid" 2>/dev/null || break; sleep 1; done; fi`
+        ? `spid=$(cat ${runtimePath}/supervisor.pid 2>/dev/null || true); if [ -n "$spid" ]; then kill -TERM "$spid" 2>/dev/null || true; for _ in $(seq 1 25); do kill -0 "$spid" 2>/dev/null || break; sleep 1; done; fi`
         : 'docker --host unix:///run/corevelos-image/docker.sock stop --time 10 corevelos-hosted'
       await this.sandboxes.runCommand(releaseActor(release), sandboxId, {
         command,
-        timeoutMs: 12_000, background: false, stdin: false,
+        timeoutMs: 28_000, background: false, stdin: false,
       }, this.stopSignal.signal).catch(() => undefined)
     }
     try {

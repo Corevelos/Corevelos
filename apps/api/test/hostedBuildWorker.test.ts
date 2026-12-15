@@ -275,11 +275,17 @@ invalid_dir.mkdir()
 
 cmd_cold = worker.buildctl_build_command(Path('/src'), ['--frontend', 'dockerfile.v0'], [], use_cache_in=False, export_cache=False)
 cmd_warm = worker.buildctl_build_command(Path('/src'), ['--frontend', 'dockerfile.v0'], [], use_cache_in=True, export_cache=True)
+cmd_railpack = worker.buildctl_build_command(Path('/src'), ['--frontend', 'gateway.v0'], [], use_cache_in=True, export_cache=True, cache_mode='max')
 h_empty = worker.railpack_secrets_hash([], 'repo/a')
 h1 = worker.railpack_secrets_hash([('B', '2'), ('A', '1')], 'repo/a')
 h2 = worker.railpack_secrets_hash([('A', '1'), ('B', '2')], 'repo/a')
 h3 = worker.railpack_secrets_hash([('A', '1'), ('B', '3')], 'repo/a')
 h4 = worker.railpack_secrets_hash([('A', '1'), ('B', '2')], 'repo/b')
+ck1 = worker.railpack_cache_key('repo/a')
+ck2 = worker.railpack_cache_key('repo/a')
+ck3 = worker.railpack_cache_key('repo/b')
+bk_toml_2 = worker.buildkit_config_toml(1)
+bk_toml_8 = worker.buildkit_config_toml(8)
 emit({
   'auth_wiped_when_empty': auth_wiped_when_empty,
   'valid': worker.has_valid_local_cache(valid_dir),
@@ -287,11 +293,17 @@ emit({
   'dir_size': worker.dir_size(valid_dir),
   'cmd_cold': cmd_cold,
   'cmd_warm': cmd_warm,
+  'cmd_railpack': cmd_railpack,
   'h_empty': h_empty,
   'h1': h1,
   'h2': h2,
   'h3': h3,
   'h4': h4,
+  'ck1': ck1,
+  'ck2': ck2,
+  'ck3': ck3,
+  'bk_toml_2': bk_toml_2,
+  'bk_toml_8': bk_toml_8,
 })
 `) as {
       auth_wiped_when_empty: boolean
@@ -300,11 +312,17 @@ emit({
       dir_size: number
       cmd_cold: string[]
       cmd_warm: string[]
+      cmd_railpack: string[]
       h_empty: string | null
       h1: string
       h2: string
       h3: string
       h4: string
+      ck1: string
+      ck2: string
+      ck3: string
+      bk_toml_2: string
+      bk_toml_8: string
     }
     assert.equal(result.auth_wiped_when_empty, true)
     assert.equal(result.valid, true)
@@ -315,12 +333,21 @@ emit({
     assert.notEqual(result.h1, result.h3)
     assert.notEqual(result.h1, result.h4)
     assert.match(result.h1, /^[a-f0-9]{64}$/)
+    assert.equal(result.ck1, result.ck2)
+    assert.notEqual(result.ck1, result.ck3)
+    assert.match(result.ck1, /^corevelos-[a-f0-9]{16}$/)
+    assert.match(result.bk_toml_2, /snapshotter = "overlayfs"/)
+    assert.match(result.bk_toml_2, /gc = false/)
+    assert.match(result.bk_toml_2, /max-parallelism = 2/)
+    assert.match(result.bk_toml_8, /max-parallelism = 4/)
+    assert.match(result.bk_toml_2, /\[worker\.containerd\]\n  enabled = false/)
     assert.ok(result.cmd_cold.some(arg => arg.startsWith('type=oci,name=corevelos-build:local,') && arg.endsWith(',compression=gzip,compression-level=1')))
     assert.equal(result.cmd_cold.includes('--import-cache'), false)
     assert.equal(result.cmd_cold.includes('--export-cache'), false)
     assert.ok(result.cmd_warm.includes('--import-cache'))
     assert.ok(result.cmd_warm.includes('--export-cache'))
     assert.ok(result.cmd_warm.some(arg => arg.startsWith('type=local,dest=') && arg.endsWith(',mode=min,compression=gzip,compression-level=1,ignore-error=true')))
+    assert.ok(result.cmd_railpack.some(arg => arg.startsWith('type=local,dest=') && arg.endsWith(',mode=max,compression=gzip,compression-level=1,ignore-error=true')))
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

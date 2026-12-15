@@ -29,7 +29,7 @@ Point a wildcard DNS `A` / `AAAA` record (`*.apps.yourdomain.com`) to your rever
 
 Each GitHub source build runs in its own disposable MicroVM, created from the builder template in
 [`hosted-builder.Dockerfile`](../packages/control-plane/deploy/hosted-builder.Dockerfile). That template pins
-**BuildKit v0.35.1** and **Railpack v0.46.1** by SHA-256. Pin the matching Railpack BuildKit frontend by its
+**BuildKit v0.35.2** and **Railpack v0.46.1** by SHA-256. Pin the matching Railpack BuildKit frontend by its
 multi-arch index digest:
 
 ```env

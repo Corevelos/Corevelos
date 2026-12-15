@@ -27,10 +27,12 @@ const progress = z.object({
 
 export class SourceBuildError extends Error {}
 
+const defaultBuilderUnreachableMs = 90_000
+
 export async function buildHostedSource(settings: HostingConfig, hosting: HostingService, sandboxes: CubeSandboxService,
   release: ReleaseWork, actor: AuthActor, signal: AbortSignal,
   destroy: (id: string) => Promise<void>, buildPolicy?: BuildEntitlementsPolicy | null,
-  maxSandboxTimeoutSeconds = 86_400): Promise<HostedBuiltImage | undefined> {
+  maxSandboxTimeoutSeconds = 86_400, options?: { unreachableTimeoutMs?: number; pollIntervalMs?: number }): Promise<HostedBuiltImage | undefined> {
   const { HOSTING_BUILD_TEMPLATE: template, HOSTING_BUILD_REGISTRY_NAMESPACE: namespace,
     HOSTING_BUILD_RAILPACK_FRONTEND: frontend } = settings
   if (!template || !namespace || !frontend || release.spec.source.kind !== 'github') {
@@ -133,7 +135,7 @@ export async function buildHostedSource(settings: HostingConfig, hosting: Hostin
           const memCacheAuth = await run(`test "$(stat -f -c %T /dev/shm)" = tmpfs && umask 077 && mkdir -p ${auth} && touch ${auth}/config.json`)
           if (memCacheAuth.exitCode === 0) {
             await write(`${auth}/config.json`, Buffer.from(JSON.stringify(prefetchCredentials)))
-            await run(`python3 ${root}/worker.py prefetch-cache`, 48_000).catch(() => undefined)
+            await run(`python3 ${root}/worker.py prefetch-cache`, 68_000).catch(() => undefined)
           }
         } finally {
           const wiped = await run(`rm -rf ${auth} && test ! -e ${auth}`)
@@ -164,9 +166,12 @@ export async function buildHostedSource(settings: HostingConfig, hosting: Hostin
     if (start.exitCode !== 0) throw conflict('The source build worker failed to start.')
 
     const until = performance.now() + Math.max(0, deadline - Date.now() - 10_000)
+    const unreachableLimitMs = options?.unreachableTimeoutMs ?? defaultBuilderUnreachableMs
+    const pollDelayMs = options?.pollIntervalMs ?? 2000
     let lastPhase = 'checkout'
     let lastLog = ''
     let publishing = false
+    let unreachableSince: number | undefined
     while (performance.now() < until) {
       signal.throwIfAborted()
       const result = await run(`cd ${root} && (cat status.json 2>/dev/null || echo '{}') && (tail -c 65536 build.log 2>/dev/null || true)`)
@@ -176,10 +181,15 @@ export async function buildHostedSource(settings: HostingConfig, hosting: Hostin
           return undefined
         })
       if (result === undefined) {
+        unreachableSince ??= performance.now()
+        if (performance.now() - unreachableSince >= unreachableLimitMs) {
+          throw new SourceBuildError('The build sandbox became unreachable during the build. Check builder capacity and retry.')
+        }
         if (!await hosting.releases.ownsDeployment(release)) return
-        await delay(1000, undefined, { signal })
+        await delay(Math.min(1000, pollDelayMs), undefined, { signal })
         continue
       }
+      unreachableSince = undefined
       if (result.exitCode !== 0) throw conflict('Could not read progress from the build sandbox.')
       const separator = result.stdout.indexOf('\n')
       if (separator < 0) throw conflict('The build sandbox returned an invalid status.')
@@ -214,7 +224,7 @@ export async function buildHostedSource(settings: HostingConfig, hosting: Hostin
         if (publish.exitCode !== 0) throw conflict('The image publisher failed to start.')
         publishing = true
       }
-      await delay(2000, undefined, { signal })
+      await delay(pollDelayMs, undefined, { signal })
     }
     throw new SourceBuildError('The source build timed out.')
   } finally {

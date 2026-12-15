@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.7
 # Corevelos Hosted Source Builder MicroVM (`corevelos-hosted-builder`)
 #
-# Disposable BuildKit v0.35.1 + Railpack v0.46.1 + Skopeo MicroVM used for
+# Disposable BuildKit v0.35.2 + Railpack v0.46.1 + Skopeo MicroVM used for
 # hosted GitHub source builds (`HOSTING_BUILD_TEMPLATE`).
 #
 # Built directly on top of official CubeSandbox base (`2026.16`, Ubuntu 22.04,
@@ -14,7 +14,8 @@ ARG TARGETARCH
 USER root
 ENV DEBIAN_FRONTEND=noninteractive \
     LANG=C.UTF-8 \
-    LC_ALL=C.UTF-8
+    LC_ALL=C.UTF-8 \
+    ENVD_REF=2026.16
 
 RUN apt-get update -qq \
  && apt-get install -y --no-install-recommends \
@@ -32,12 +33,12 @@ RUN set -eu; \
     arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \
     case "$arch" in \
       amd64) railpack_arch=x86_64; railpack_sum=3430e5a918f53b8a55aa3a9ee7f8265c1438947ecc587bc7491397cf1d372a60; \
-             buildkit_sum=b248c2b91698aafef11818fe8b681dc5e341581f7d5676709ff45ca1f29b0408 ;; \
+             buildkit_sum=4c4f173e211d644cc02b04f6af5701d570888edcc28509e2b2835fa1cff49b67 ;; \
       arm64) railpack_arch=arm64; railpack_sum=caec7d54b001862d87df480fe6b1d27991bc91910c16dfbc4cb4e65179d355ba; \
-             buildkit_sum=46c7d1799250bd8b31266ed718715ab9d3464bad0455d5bfbe48e2eeb92ca965 ;; \
+             buildkit_sum=57def7822b3159b49843bcce41adde80f5622d0f28352acd5779a082b6ab9eb1 ;; \
       *) echo "Unsupported builder architecture: $arch" >&2; exit 1 ;; \
     esac; \
-    curl -fsSL --retry 3 --connect-timeout 15 --max-time 180 "https://github.com/moby/buildkit/releases/download/v0.35.1/buildkit-v0.35.1.linux-${arch}.tar.gz" -o /tmp/buildkit.tar.gz; \
+    curl -fsSL --retry 3 --connect-timeout 15 --max-time 180 "https://github.com/moby/buildkit/releases/download/v0.35.2/buildkit-v0.35.2.linux-${arch}.tar.gz" -o /tmp/buildkit.tar.gz; \
     echo "$buildkit_sum  /tmp/buildkit.tar.gz" | sha256sum -c -; \
     tar -xzf /tmp/buildkit.tar.gz -C /usr/local bin/buildctl bin/buildkitd bin/buildkit-runc; \
     curl -fsSL --retry 3 --connect-timeout 15 --max-time 180 "https://github.com/railwayapp/railpack/releases/download/v0.46.1/railpack-v0.46.1-${railpack_arch}-unknown-linux-musl.tar.gz" -o /tmp/railpack.tar.gz; \
