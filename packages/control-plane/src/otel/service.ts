@@ -31,6 +31,18 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { FastifyBaseLogger } from 'fastify'
 
+/** One OTLP `AnyValue` in protobuf-JSON mapping. */
+export type OtlpAnyValue =
+  | { stringValue: string }
+  | { intValue: string }
+  | { doubleValue: number }
+  | { boolValue: boolean }
+
+export interface OtlpAttribute {
+  key: string
+  value: OtlpAnyValue
+}
+
 /** What a span carries on the wire (OTLP JSON, `resourceSpans[].scopeSpans[].spans[]`). */
 export interface RecordedSpan {
   traceId: string
@@ -41,15 +53,94 @@ export interface RecordedSpan {
   kind: 1 | 2
   startTimeUnixNano: string
   endTimeUnixNano: string
-  attributes: { key: string; value: { stringValue: string | number | boolean } }[]
+  attributes: { key: string; value: OtlpAnyValue | { stringValue: string | number | boolean } }[]
   status: { code: 0 | 1 | 2; message?: string }
 }
 
-type AttributeValue = string | number | boolean
+/** One OTLP log record (shipped to `/v1/logs`). */
+export interface RecordedLog {
+  timeUnixNano: string
+  observedTimeUnixNano: string
+  severityNumber: number
+  severityText: string
+  body: string
+  traceId?: string
+  spanId?: string
+  attributes: OtlpAttribute[]
+}
+
+export interface LogRecordInput {
+  /** OTLP severity numbers: 9=INFO, 13=WARN, 17=ERROR, 21=FATAL. */
+  severityNumber: number
+  severityText: string
+  body: string
+  attributes?: Record<string, AttributeValue>
+  timestampMs?: number
+}
+
+export type AttributeValue = string | number | boolean
+
+/**
+ * Encodes a JS primitive into a strict OTLP protobuf-JSON `AnyValue`.
+ * Strict receivers (OTel Collector, Grafana Cloud, etc.) reject numbers/booleans
+ * inside `stringValue` with HTTP 400.
+ */
+export function encodeOtlpValue(value: AttributeValue): OtlpAnyValue {
+  if (typeof value === 'boolean') return { boolValue: value }
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) return { stringValue: String(value) }
+    return Number.isInteger(value) ? { intValue: String(value) } : { doubleValue: value }
+  }
+  return { stringValue: value }
+}
+
+function normalizeAttribute(attr: {
+  key: string
+  value: OtlpAnyValue | { stringValue: string | number | boolean }
+}): OtlpAttribute {
+  const v = attr.value as Record<string, unknown>
+  if ('stringValue' in v && typeof v.stringValue !== 'string') {
+    const raw = v.stringValue
+    if (typeof raw === 'number' || typeof raw === 'boolean') {
+      return { key: attr.key, value: encodeOtlpValue(raw) }
+    }
+    return { key: attr.key, value: { stringValue: String(raw) } }
+  }
+  return attr as OtlpAttribute
+}
+
+/**
+ * Parses standard `OTEL_EXPORTER_OTLP_HEADERS` (`key1=val1,key2=val2`).
+ * Splits each pair on the first `=` so Base64 padding (`==`) in `Authorization=Basic ...`
+ * is preserved verbatim, and percent-decodes values per the OTel specification.
+ */
+export function parseOtlpHeaders(raw: string | undefined): Record<string, string> {
+  if (!raw || raw.trim().length === 0) return {}
+  const headers: Record<string, string> = {}
+  for (const part of raw.split(',')) {
+    const eq = part.indexOf('=')
+    if (eq <= 0) continue
+    const key = part.slice(0, eq).trim()
+    const rawVal = part.slice(eq + 1).trim()
+    if (!key || !rawVal) continue
+    let val = rawVal
+    try {
+      val = decodeURIComponent(rawVal)
+    } catch {
+      val = rawVal
+    }
+    headers[key] = val
+  }
+  return headers
+}
 
 export interface OtelOptions {
   /** OTLP/HTTP base URL (e.g. `http://collector:4318`). Empty or absent = disabled. */
   endpoint?: string
+  /** Optional HTTP headers (e.g. `{ Authorization: 'Basic ...' }`) sent on every OTLP POST. */
+  headers?: Record<string, string>
+  /** Optional extra OTLP resource attributes (e.g. `deployment.environment`). */
+  resourceAttributes?: Record<string, AttributeValue>
   serviceName: string
   /** Batch flush cadence. The close path always flushes once more. */
   exportIntervalMs: number
@@ -66,6 +157,7 @@ export interface SpanHandle {
 }
 
 const MAX_SPANS = 2048
+const MAX_LOGS = 1024
 const MAX_SERIES = 512
 const EXPORT_TIMEOUT_MS = 10_000
 const TRACE_ID_BITS = 128
@@ -81,13 +173,15 @@ function randomHex(bits: number): string {
 /** One metric series' cumulative state — OTLP CUMULATIVE temporality from boot. */
 interface Series {
   kind: 'counter' | 'gauge' | 'histogram'
-  attributes: { key: string; value: { stringValue: string | number | boolean } }[]
+  attributes: OtlpAttribute[]
   value: number
   /** Histogram-only, parallel to `bounds`. */
   buckets: number[]
   bounds: number[]
   count: number
   sum: number
+  /** Boot / series-creation timestamp, required for OTLP cumulative temporality. */
+  startTimeUnixNano: string
   /** Last-touch clock, so a collector can see liveness. */
   timeUnixNano: string
 }
@@ -101,21 +195,32 @@ const HISTOGRAM_BOUNDS = [50, 100, 250, 500, 1000, 2500, 5000, 10_000]
 export class OtelService {
   readonly enabled: boolean
   private readonly endpoint: string
+  private readonly extraHeaders: Record<string, string>
+  private readonly resourceAttributes: OtlpAttribute[]
   private readonly serviceName: string
   private readonly exportIntervalMs: number
   private readonly log: FastifyBaseLogger
   private readonly nowMs: () => number
   private readonly spans: RecordedSpan[] = []
+  private readonly logs: RecordedLog[] = []
   private readonly series = new Map<string, Series>()
   private readonly storage = new AsyncLocalStorage<{ traceId: string; spanId: string }>()
   private timer: NodeJS.Timeout | undefined
   private droppedSpans = 0
+  private droppedLogs = 0
   private closed = false
 
   constructor(options: OtelOptions) {
     this.enabled = options.endpoint !== undefined && options.endpoint.length > 0
     this.endpoint = this.enabled ? (options.endpoint as string).replace(/\/+$/, '') : ''
+    this.extraHeaders = { ...(options.headers ?? {}) }
     this.serviceName = options.serviceName
+    this.resourceAttributes = [
+      { key: 'service.name', value: { stringValue: options.serviceName } },
+      ...Object.entries(options.resourceAttributes ?? {})
+        .filter(([key]) => key !== 'service.name')
+        .map(([key, value]) => ({ key, value: encodeOtlpValue(value) })),
+    ]
     this.exportIntervalMs = options.exportIntervalMs
     this.log = options.logger
     this.nowMs = options.now ?? Date.now
@@ -128,6 +233,11 @@ export class OtelService {
       void this.flush()
     }, Math.max(500, this.exportIntervalMs))
     this.timer.unref()
+  }
+
+  /** Current ambient trace/span ids when called inside a traced request or span. */
+  currentContext(): { traceId: string; spanId: string } | undefined {
+    return this.storage.getStore()
   }
 
   // ── spans ─────────────────────────────────────────────────────────────────
@@ -152,11 +262,11 @@ export class OtelService {
       ...(parent === undefined ? {} : { parentSpanId: parent.spanId }),
       name,
       kind,
-      startTimeUnixNano: String(BigInt(Math.round(this.nowMs() * 1e6))),
+      startTimeUnixNano: this.nowNanos(),
       endTimeUnixNano: '0',
       attributes: Object.entries(attributes).map(([key, value]) => ({
         key,
-        value: { stringValue: value },
+        value: encodeOtlpValue(value),
       })),
       status: { code: 0 },
     }
@@ -179,7 +289,7 @@ export class OtelService {
       span.status = { code: 2, message: error instanceof Error ? error.message : String(error) }
       throw error
     } finally {
-      span.endTimeUnixNano = String(BigInt(Math.round(this.nowMs() * 1e6)))
+      span.endTimeUnixNano = this.nowNanos()
       if (pending.message !== undefined && span.status.code === 0) {
         span.status = { code: 2, message: pending.message }
       }
@@ -187,7 +297,7 @@ export class OtelService {
         span.attributes.push(
           ...Object.entries(pending.late).map(([key, value]) => ({
             key,
-            value: { stringValue: value },
+            value: encodeOtlpValue(value),
           })),
         )
       }
@@ -207,7 +317,10 @@ export class OtelService {
   /** A completed span, recorded outside `withSpan` (the HTTP response path). */
   recordSpan(span: RecordedSpan): void {
     if (!this.enabled) return
-    this.pushSpan(span)
+    this.pushSpan({
+      ...span,
+      attributes: span.attributes.map(normalizeAttribute),
+    })
   }
 
   private pushSpan(span: RecordedSpan): void {
@@ -216,6 +329,38 @@ export class OtelService {
       this.spans.shift()
     }
     this.spans.push(span)
+  }
+
+  // ── logs ──────────────────────────────────────────────────────────────────
+
+  /**
+   * Queues a structured OTLP log record (shipped to `/v1/logs`), automatically
+   * attaching the active `traceId`/`spanId` when called inside a traced request.
+   */
+  recordLog(input: LogRecordInput): void {
+    if (!this.enabled || this.closed) return
+    const ctx = this.storage.getStore()
+    const timeUnixNano =
+      input.timestampMs !== undefined
+        ? String(BigInt(Math.round(input.timestampMs * 1e6)))
+        : this.nowNanos()
+    const record: RecordedLog = {
+      timeUnixNano,
+      observedTimeUnixNano: this.nowNanos(),
+      severityNumber: input.severityNumber,
+      severityText: input.severityText,
+      body: input.body,
+      ...(ctx ? { traceId: ctx.traceId, spanId: ctx.spanId } : {}),
+      attributes: Object.entries(input.attributes ?? {}).map(([key, value]) => ({
+        key,
+        value: encodeOtlpValue(value),
+      })),
+    }
+    if (this.logs.length >= MAX_LOGS) {
+      this.droppedLogs += 1
+      this.logs.shift()
+    }
+    this.logs.push(record)
   }
 
   // ── metrics ───────────────────────────────────────────────────────────────
@@ -260,18 +405,20 @@ export class OtelService {
       const oldest = this.series.keys().next().value
       if (oldest !== undefined) this.series.delete(oldest)
     }
+    const now = this.nowNanos()
     const fresh: Series = {
       kind,
       attributes: Object.entries(attributes).map(([k, v]) => ({
         key: k,
-        value: { stringValue: v },
+        value: encodeOtlpValue(v),
       })),
       value: 0,
       buckets: new Array(HISTOGRAM_BOUNDS.length + 1).fill(0),
       bounds: HISTOGRAM_BOUNDS,
       count: 0,
       sum: 0,
-      timeUnixNano: this.nowNanos(),
+      startTimeUnixNano: now,
+      timeUnixNano: now,
     }
     this.series.set(key, fresh)
     return fresh
@@ -291,26 +438,47 @@ export class OtelService {
    */
   async flush(): Promise<void> {
     if (!this.enabled || this.closed) return
+    await this.flushInternal()
+  }
+
+  private async flushInternal(): Promise<void> {
+    if (!this.enabled) return
     const spans = this.spans.splice(0)
+    const logs = this.logs.splice(0)
     const series = [...this.series.entries()]
     const failure = (where: string, error: unknown): void => {
       this.log.warn(
-        { endpoint: this.endpoint, where, err: error, spans: spans.length },
+        {
+          endpoint: this.endpoint,
+          where,
+          err: error,
+          spans: spans.length,
+          logs: logs.length,
+          droppedSpans: this.droppedSpans,
+          droppedLogs: this.droppedLogs,
+        },
         'OTLP export failed; this batch is dropped',
       )
     }
     if (spans.length > 0) {
       try {
-        await this.post('/v1/traces', encodeTraces(this.serviceName, spans))
+        await this.post('/v1/traces', encodeTraces(this.resourceAttributes, spans))
       } catch (error) {
         failure('traces', error)
       }
     }
     if (series.length > 0) {
       try {
-        await this.post('/v1/metrics', encodeMetrics(this.serviceName, series))
+        await this.post('/v1/metrics', encodeMetrics(this.resourceAttributes, series))
       } catch (error) {
         failure('metrics', error)
+      }
+    }
+    if (logs.length > 0) {
+      try {
+        await this.post('/v1/logs', encodeLogs(this.resourceAttributes, logs))
+      } catch (error) {
+        failure('logs', error)
       }
     }
   }
@@ -318,7 +486,7 @@ export class OtelService {
   private async post(path: string, body: string): Promise<void> {
     const response = await fetch(`${this.endpoint}${path}`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { ...this.extraHeaders, 'content-type': 'application/json' },
       body,
       signal: AbortSignal.timeout(EXPORT_TIMEOUT_MS),
     })
@@ -332,7 +500,7 @@ export class OtelService {
     if (this.closed) return
     this.closed = true
     if (this.timer !== undefined) clearInterval(this.timer)
-    await this.flush().catch(() => undefined)
+    await this.flushInternal().catch(() => undefined)
   }
 }
 
@@ -343,17 +511,15 @@ const noopSpan: SpanHandle = {
 
 // ── OTLP/HTTP-JSON encoding (the stable protocol's JSON mapping) ────────────
 
-function resource(serviceName: string): {
-  attributes: { key: string; value: { stringValue: string } }[]
-} {
-  return { attributes: [{ key: 'service.name', value: { stringValue: serviceName } }] }
+function resource(attributes: OtlpAttribute[]): { attributes: OtlpAttribute[] } {
+  return { attributes }
 }
 
-function encodeTraces(serviceName: string, spans: RecordedSpan[]): string {
+function encodeTraces(resourceAttributes: OtlpAttribute[], spans: RecordedSpan[]): string {
   return JSON.stringify({
     resourceSpans: [
       {
-        resource: resource(serviceName),
+        resource: resource(resourceAttributes),
         scopeSpans: [
           {
             scope: { name: 'corevelos.api', version: '1' },
@@ -365,7 +531,7 @@ function encodeTraces(serviceName: string, spans: RecordedSpan[]): string {
               kind: span.kind,
               startTimeUnixNano: span.startTimeUnixNano,
               endTimeUnixNano: span.endTimeUnixNano,
-              attributes: span.attributes,
+              attributes: span.attributes.map(normalizeAttribute),
               status: span.status,
             })),
           },
@@ -375,8 +541,33 @@ function encodeTraces(serviceName: string, spans: RecordedSpan[]): string {
   })
 }
 
+function encodeLogs(resourceAttributes: OtlpAttribute[], logs: RecordedLog[]): string {
+  return JSON.stringify({
+    resourceLogs: [
+      {
+        resource: resource(resourceAttributes),
+        scopeLogs: [
+          {
+            scope: { name: 'corevelos.api', version: '1' },
+            logRecords: logs.map((record) => ({
+              timeUnixNano: record.timeUnixNano,
+              observedTimeUnixNano: record.observedTimeUnixNano,
+              severityNumber: record.severityNumber,
+              severityText: record.severityText,
+              body: { stringValue: record.body },
+              ...(record.traceId ? { traceId: record.traceId } : {}),
+              ...(record.spanId ? { spanId: record.spanId } : {}),
+              attributes: record.attributes,
+            })),
+          },
+        ],
+      },
+    ],
+  })
+}
+
 function encodeMetrics(
-  serviceName: string,
+  resourceAttributes: OtlpAttribute[],
   series: [string, Series][],
 ): string {
   const metrics = series.map(([composite, s]) => {
@@ -388,6 +579,7 @@ function encodeMetrics(
           dataPoints: [
             {
               attributes: s.attributes,
+              startTimeUnixNano: s.startTimeUnixNano,
               timeUnixNano: s.timeUnixNano,
               count: String(s.count),
               sum: s.sum,
@@ -413,7 +605,12 @@ function encodeMetrics(
       name,
       sum: {
         dataPoints: [
-          { attributes: s.attributes, timeUnixNano: s.timeUnixNano, asInt: s.value },
+          {
+            attributes: s.attributes,
+            startTimeUnixNano: s.startTimeUnixNano,
+            timeUnixNano: s.timeUnixNano,
+            asInt: s.value,
+          },
         ],
         aggregationTemporality: 2,
         isMonotonic: true,
@@ -423,7 +620,7 @@ function encodeMetrics(
   return JSON.stringify({
     resourceMetrics: [
       {
-        resource: resource(serviceName),
+        resource: resource(resourceAttributes),
         scopeMetrics: [{ scope: { name: 'corevelos.api', version: '1' }, metrics }],
       },
     ],

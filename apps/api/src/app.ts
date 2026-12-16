@@ -50,6 +50,7 @@ import {
   OnboardingService,
   OpencodeClient,
   OtelService,
+  parseOtlpHeaders,
   PgAuditStore,
   PgIdempotencyStore,
   PgKeyStore,
@@ -439,6 +440,7 @@ export async function createOssApp(opts: CreateOssAppOptions = {}) {
   })
   const otel = new OtelService({
     ...(config.OTEL_EXPORTER_OTLP_ENDPOINT ? { endpoint: config.OTEL_EXPORTER_OTLP_ENDPOINT } : {}),
+    ...(config.OTEL_EXPORTER_OTLP_HEADERS ? { headers: parseOtlpHeaders(config.OTEL_EXPORTER_OTLP_HEADERS) } : {}),
     serviceName: `${SERVICE_NAME}-oss`,
     exportIntervalMs: 10_000,
     logger: app.log,
