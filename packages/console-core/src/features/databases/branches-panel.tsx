@@ -26,12 +26,14 @@ import {
   TableHeader,
   TableRow,
 } from '../../components/ui/table'
+import { useUsageGuard } from '../../runtime/console-context'
 import { useConsoleNavigate } from '../../runtime/console-link'
 import { branchDatabase, databaseKeys, useDatabases } from './api'
 import { DatabaseStateBadge, formatComputeLabel } from './database-state'
 
 export function BranchesPanel({ database }: { database: ManagedDatabaseDetail }) {
   const navigate = useConsoleNavigate()
+  const guardUsage = useUsageGuard()
   const queryClient = useQueryClient()
   const [open, setOpen] = useState(false)
   const [name, setName] = useState('')
@@ -84,7 +86,14 @@ export function BranchesPanel({ database }: { database: ManagedDatabaseDetail })
               Clone this database in seconds with copy-on-write snapshots (CubeCoW) or branch from a point-in-time timestamp for safe preview and migration testing.
             </CardDescription>
           </div>
-          <Button size="sm" variant="primary" onClick={() => setOpen(true)}>
+          <Button
+            size="sm"
+            variant="primary"
+            onClick={() => {
+              if (!guardUsage('branch-database')) return
+              setOpen(true)
+            }}
+          >
             <Plus className="size-3.5" aria-hidden />
             New branch
           </Button>

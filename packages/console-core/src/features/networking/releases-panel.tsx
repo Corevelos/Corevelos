@@ -29,7 +29,7 @@ import { Switch } from '../../components/ui/switch'
 import { useHostedCatalog, type CatalogApp } from '../catalog/hosted-apps'
 import { apiRequest } from '../../lib/api/client'
 import { describeError } from '../../lib/api/errors'
-import { useConsoleFeatures } from '../../runtime/console-context'
+import { useConsoleFeatures, useUsageGuard } from '../../runtime/console-context'
 import { ConsoleLink } from '../../runtime/console-link'
 import { useConsoleSessionStore } from '../../runtime/session-bridge'
 import { formatAbsolute, formatRelative, truncateId } from '../../lib/format'
@@ -111,6 +111,7 @@ export function ReleasesPanel({
     : undefined
 
   const client = useQueryClient()
+  const guardUsage = useUsageGuard()
   const user = useConsoleSessionStore((state) => state.userId ?? undefined)
   const organization = useConsoleSessionStore((state) => state.organizationId)
   const path = `${hostingPath}/${service.id}/releases`
@@ -276,13 +277,24 @@ export function ReleasesPanel({
                 variant={!catalogAppFlag && onNewDeployment ? 'secondary' : 'primary'}
                 disabled={rolling || redeploy.isPending}
                 loading={redeploy.isPending}
-                onClick={() => redeploy.mutate(crypto.randomUUID())}
+                onClick={() => {
+                  if (!guardUsage('deploy-app')) return
+                  redeploy.mutate(crypto.randomUUID())
+                }}
               >
                 <RefreshCw className="size-3.5" aria-hidden /> Redeploy
               </Button>
             ) : null}
             {!catalogAppFlag && onNewDeployment ? (
-              <Button size="sm" variant="primary" disabled={rolling} onClick={onNewDeployment}>
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={rolling}
+                onClick={() => {
+                  if (!guardUsage('deploy-app')) return
+                  onNewDeployment()
+                }}
+              >
                 <Rocket className="size-3.5" aria-hidden /> New deployment
               </Button>
             ) : null}

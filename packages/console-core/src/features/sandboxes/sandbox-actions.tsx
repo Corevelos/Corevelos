@@ -1,6 +1,6 @@
 import { DEFAULT_LIMITS, NEVER_TIMEOUT } from '@corevelos/contract'
 import type { SandboxDto } from '@corevelos/contract'
-import { useConsoleFeatures } from '../../runtime/console-context'
+import { useConsoleFeatures, useUsageGuard } from '../../runtime/console-context'
 import { ConsoleLink } from '../../runtime/console-link'
 import {
   Camera,
@@ -72,6 +72,7 @@ export function SandboxActionsMenu({
   onDeleted?: () => void
   triggerClassName?: string
 }) {
+  const guardUsage = useUsageGuard()
   const [dialog, setDialog] = useState<'none' | 'extend' | 'fork' | 'snapshot' | 'delete'>('none')
 
   const pause = useAction('sandbox.pause')
@@ -98,7 +99,12 @@ export function SandboxActionsMenu({
 
         <DropdownMenuContent align="end" className="min-w-52">
           {paused ? (
-            <DropdownMenuItem onSelect={() => resume.mutate({ sandboxId: sandbox.sandboxId })}>
+            <DropdownMenuItem
+              onSelect={() => {
+                if (!guardUsage('resume-sandbox')) return
+                resume.mutate({ sandboxId: sandbox.sandboxId })
+              }}
+            >
               <CirclePlay />
               Resume
             </DropdownMenuItem>
@@ -119,7 +125,12 @@ export function SandboxActionsMenu({
             Set runtime…
           </DropdownMenuItem>
 
-          <DropdownMenuItem onSelect={() => setDialog('fork')}>
+          <DropdownMenuItem
+            onSelect={() => {
+              if (!guardUsage('fork-sandbox')) return
+              setDialog('fork')
+            }}
+          >
 
             <GitFork />
 
@@ -128,7 +139,12 @@ export function SandboxActionsMenu({
           </DropdownMenuItem>
 
 
-          <DropdownMenuItem onSelect={() => setDialog('snapshot')}>
+          <DropdownMenuItem
+            onSelect={() => {
+              if (!guardUsage('create-snapshot')) return
+              setDialog('snapshot')
+            }}
+          >
             <Camera />
             Take snapshot…
           </DropdownMenuItem>

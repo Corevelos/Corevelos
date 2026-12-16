@@ -53,6 +53,7 @@ import {
 import { SegmentedControl } from '../features/sandboxes/create-vm/form-primitives'
 import { useActiveProject } from '../features/workspace/workspace-state'
 import { cn } from '../lib/utils'
+import { useUsageGuard } from '../runtime/console-context'
 import { useConsoleNavigate } from '../runtime/console-link'
 
 type StateFilter = 'all' | 'running' | 'paused' | 'archived'
@@ -72,6 +73,7 @@ export function DatabasesPage({
   initialCreate?: boolean
 }) {
   const navigate = useConsoleNavigate()
+  const guardUsage = useUsageGuard()
   const queryClient = useQueryClient()
   const active = useActiveProject()
   const effectiveProjectId = suppliedProjectId ?? active.activeProjectId ?? undefined
@@ -173,7 +175,14 @@ export function DatabasesPage({
           >
             <RefreshCw className={cn('size-4', query.isFetching && 'motion-safe:animate-spin')} aria-hidden />
           </Button>
-          <Button size="sm" variant="primary" onClick={() => setCreateStarter('app')}>
+          <Button
+            size="sm"
+            variant="primary"
+            onClick={() => {
+              if (!guardUsage('create-database')) return
+              setCreateStarter('app')
+            }}
+          >
             <Plus className="size-3.5" aria-hidden />
             New database
           </Button>
@@ -212,7 +221,10 @@ export function DatabasesPage({
                     <button
                       key={starter.id}
                       type="button"
-                      onClick={() => setCreateStarter(starter.id)}
+                      onClick={() => {
+                        if (!guardUsage('create-database')) return
+                        setCreateStarter(starter.id)
+                      }}
                       className="group flex cursor-pointer flex-col items-start rounded-lg border border-border-default bg-surface-sunken/50 p-4 text-left transition-colors hover:border-border-brand hover:bg-surface-hover"
                     >
                       <div className="flex w-full items-center justify-between gap-2">
@@ -441,7 +453,10 @@ export function DatabasesPage({
                                   size="sm"
                                   variant="ghost"
                                   disabled={resumeMutation.isPending}
-                                  onClick={() => resumeMutation.mutate(db.id)}
+                                  onClick={() => {
+                                    if (!guardUsage('wake-database')) return
+                                    resumeMutation.mutate(db.id)
+                                  }}
                                 >
                                   <Play className="size-3.5" aria-hidden />
                                   Wake

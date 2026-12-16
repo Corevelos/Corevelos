@@ -13,7 +13,10 @@ import { templateGuide } from '@corevelos/console-core/lib/template-guides'
 import {
   ConsoleProvider,
   DEFAULT_OSS_FEATURES,
+  useUsageGuard,
+  type ConsoleUsageAction,
 } from '@corevelos/console-core/runtime/console-context'
+import { apiRequestVoid, configureApiClient } from '@corevelos/console-core/lib/api/client'
 import { consoleEnv } from '@corevelos/console-core/runtime/env'
 import { LocalAccountMenuView } from '../src/components/local-account-menu'
 import { OssRuntimeBannerView } from '../src/components/oss-runtime-banner'
@@ -269,4 +272,77 @@ test('templateGuide resolves OpenAI Codex CLI and Linux Desktop (Computer-Use) p
   assert.ok(rlvr.start.includes('/run_code'))
   assert.ok(rlvr.start.includes('8080'))
   assert.ok(rlvr.start.includes('verl#4074'))
+})
+
+test('useUsageGuard allows by default and delegates to host guardUsageAction when configured', () => {
+  const seen: ConsoleUsageAction[] = []
+  function Probe() {
+    const guard = useUsageGuard()
+    const allowed = guard('create-vm')
+    return createElement('span', null, allowed ? 'allowed' : 'blocked')
+  }
+
+  const defaultHtml = renderToStaticMarkup(
+    createElement(
+      ConsoleProvider,
+      { value: { edition: 'oss', features: DEFAULT_OSS_FEATURES } },
+      createElement(Probe),
+    ),
+  )
+  assert.equal(defaultHtml, '<span>allowed</span>')
+
+  const guardedHtml = renderToStaticMarkup(
+    createElement(
+      ConsoleProvider,
+      {
+        value: {
+          edition: 'oss',
+          features: DEFAULT_OSS_FEATURES,
+          guardUsageAction: (action) => {
+            seen.push(action)
+            return false
+          },
+        },
+      },
+      createElement(Probe),
+    ),
+  )
+  assert.equal(guardedHtml, '<span>blocked</span>')
+  assert.deepEqual(seen, ['create-vm'])
+})
+
+test('configureApiClient notifies onApiError observer on non-2xx API responses', async () => {
+  const originalFetch = globalThis.fetch
+  const observed: ApiError[] = []
+  try {
+    globalThis.fetch = async () =>
+      new Response(
+        JSON.stringify({
+          error: {
+            code: 'payment_required',
+            message: 'Action requires workspace verification.',
+            details: { reason: 'verification_required' },
+          },
+        }),
+        { status: 402, headers: { 'content-type': 'application/json' } },
+      )
+    configureApiClient({
+      getToken: () => 'test-token',
+      onUnauthorized: async () => false,
+      onApiError: (error) => {
+        observed.push(error)
+      },
+    })
+
+    await assert.rejects(
+      () => apiRequestVoid({ method: 'POST', path: '/api/v1/sandboxes' }),
+      (err: unknown) => err instanceof ApiError && err.status === 402,
+    )
+    assert.equal(observed.length, 1)
+    assert.equal(observed[0]?.status, 402)
+    assert.equal(observed[0]?.code, 'payment_required')
+  } finally {
+    configureApiClient({ getToken: () => null, onUnauthorized: async () => false })
+    globalThis.fetch = originalFetch
+  }
 })

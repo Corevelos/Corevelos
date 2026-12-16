@@ -52,6 +52,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   useHotkey('mod+shift+n', () => {
     setPaletteOpen(false)
     setNavOpen(false)
+    if (runtime.guardUsageAction && !runtime.guardUsageAction('create-vm')) return
     navigate({ to: '/machines', search: { create: 'vm' } })
   })
   useLeaderSequence('g', {

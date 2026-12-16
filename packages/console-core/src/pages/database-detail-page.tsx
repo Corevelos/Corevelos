@@ -71,7 +71,7 @@ import { TableExplorerPanel } from '../features/databases/table-explorer-panel'
 import { FormSection, SettingRow } from '../features/sandboxes/create-vm/form-primitives'
 import { formatBytes } from '../lib/format'
 import { cn } from '../lib/utils'
-import { useConsoleFeatures, useConsoleSlots } from '../runtime/console-context'
+import { useConsoleFeatures, useConsoleSlots, useUsageGuard } from '../runtime/console-context'
 import { useConsoleNavigate } from '../runtime/console-link'
 
 const SqlEditorPanel = lazy(() =>
@@ -105,6 +105,7 @@ export function DatabaseDetailPage({
   const queryClient = useQueryClient()
   const features = useConsoleFeatures()
   const slots = useConsoleSlots()
+  const guardUsage = useUsageGuard()
 
   const dbQuery = useDatabase(databaseId)
   const db = dbQuery.data
@@ -336,7 +337,10 @@ export function DatabaseDetailPage({
               size="sm"
               variant="primary"
               loading={resumeMutation.isPending}
-              onClick={() => resumeMutation.mutate()}
+              onClick={() => {
+                if (!guardUsage('wake-database')) return
+                resumeMutation.mutate()
+              }}
             >
               <Play className="size-3.5" aria-hidden />
               {resumeMutation.isPending ? 'Waking…' : 'Resume'}

@@ -22,7 +22,7 @@ import { Button } from '../../components/ui/button'
 import { coreApi as api } from '../../lib/api/core-endpoints'
 import { describeBillingNoticeText, describeError } from '../../lib/api/errors'
 import { cn } from '../../lib/utils'
-import { useConsoleFeatures } from '../../runtime/console-context'
+import { useConsoleFeatures, useUsageGuard } from '../../runtime/console-context'
 import { ConsoleLink } from '../../runtime/console-link'
 import {
   useRefreshMessages,
@@ -98,7 +98,7 @@ function Composer({
   disabled: boolean
   streaming: boolean
   stopping: boolean
-  onSend: (text: string) => void
+  onSend: (text: string) => boolean | void
   onStop: () => void
   modelPicker: React.ReactNode
 }): React.ReactNode {
@@ -117,7 +117,7 @@ function Composer({
   const submit = (): void => {
     const value = draft.trim()
     if (value === '' || disabled || streaming) return
-    onSend(value)
+    if (onSend(value) === false) return
     setDraft(conversationId, '')
   }
 
@@ -184,6 +184,7 @@ function Composer({
  */
 function ChatPanel({ conversationId }: { conversationId: string }): React.ReactNode {
   const features = useConsoleFeatures()
+  const guardUsage = useUsageGuard()
   const conversationQuery = useVelosConversation(conversationId)
   const conversation = conversationQuery.data
   const active = conversation?.state === 'active'
@@ -234,8 +235,9 @@ function ChatPanel({ conversationId }: { conversationId: string }): React.ReactN
   const stopped = turn && turn.requestId !== 0 ? turn.interrupted : latest.data?.turns?.some(summary => summary.isLatest && summary.outcome === 'stopped')
   const streaming = inFlight || conversation.state === 'starting' || (active && latest.isFetchedAfterMount && !latest.isError && ['busy', 'retry'].includes(latest.data?.runtime?.status ?? ''))
 
-  const handleSend = (text: string): void => {
-    if (!canSend || restoration.checking || restoration.runtimeBusy || stopping || update.isPending || isTurnRunning(useVelosStore.getState().turns[conversationId])) return
+  const handleSend = (text: string): boolean => {
+    if (!guardUsage('velos-agent')) return false
+    if (!canSend || restoration.checking || restoration.runtimeBusy || stopping || update.isPending || isTurnRunning(useVelosStore.getState().turns[conversationId])) return false
     history.scroll.returnToLive()
     const requestId = beginTurn(conversationId, text, [...latestMirrored.map(m => m.opencodeMessageId), ...(turn?.order ?? [])])
     void send.mutateAsync({ text }).then(result => {
@@ -250,6 +252,7 @@ function ChatPanel({ conversationId }: { conversationId: string }): React.ReactN
       else toast.error(desc.title, toastOpts)
       useVelosStore.getState().setError(conversationId, desc.hint ? `${desc.title} — ${desc.hint}` : desc.title, requestId)
     })
+    return true
   }
 
   const handleInterrupt = (): void => {

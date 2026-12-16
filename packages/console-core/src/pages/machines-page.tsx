@@ -1,4 +1,5 @@
 import { ConsoleLink as Link, useConsoleNavigate } from '../runtime/console-link'
+import { useUsageGuard } from '../runtime/console-context'
 import { useConsoleSessionStore } from '../runtime/session-bridge'
 import { ArrowLeft, ArrowRight, ChevronLeft, ChevronRight, Layers, RefreshCw, SearchX, Server, Terminal } from 'lucide-react'
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
@@ -56,6 +57,7 @@ const GITHUB_DEPLOY_PRESET: DeployApplicationInitialPreset = {
 
 function ProjectResources({ search }: { search: MachinesPageSearch }) {
   const navigate = useConsoleNavigate()
+  const guardUsage = useUsageGuard()
   const [machinePreset, setMachinePreset] = useState<CreateSandboxInitialPreset | undefined>(undefined)
   const [deployPreset, setDeployPreset] = useState<DeployApplicationInitialPreset | undefined>(() =>
     search.deploy === 'github' || search.deployGitHub ? GITHUB_DEPLOY_PRESET : undefined,
@@ -472,6 +474,7 @@ function ProjectResources({ search }: { search: MachinesPageSearch }) {
             <CreateResourceMenu
               availability={createMenuAvailability}
               onCreateVm={() => {
+                if (!guardUsage('create-vm')) return
                 setMachinePreset(undefined)
                 void navigate({
                   search: previous => ({ ...previous, create: 'vm', deploy: undefined, deployGitHub: undefined, quickstart: undefined }),
@@ -487,6 +490,7 @@ function ProjectResources({ search }: { search: MachinesPageSearch }) {
                 })
               }}
               onDeployAppFromGithub={() => {
+                if (!guardUsage('deploy-app')) return
                 setDeployPreset(GITHUB_DEPLOY_PRESET)
                 void navigate({ search: previous => ({ ...previous, deploy: 'github', quickstart: undefined }) })
               }}
@@ -528,10 +532,12 @@ function ProjectResources({ search }: { search: MachinesPageSearch }) {
               apiKeysError={apiKeys.isError}
               onSkipOnboarding={handleExitQuickstart}
               onDeployPreset={(preset) => {
+                if (!guardUsage('deploy-app')) return
                 setDeployPreset(preset)
                 void navigate({ search: previous => ({ ...previous, deploy: 'app' }) })
               }}
               onMachinePreset={(preset, templateId) => {
+                if (!guardUsage('create-vm')) return
                 setMachinePreset({
                   id: preset.id,
                   title: preset.title,

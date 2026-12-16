@@ -1,4 +1,5 @@
 import type { SandboxDto, SnapshotListItem } from '@corevelos/contract'
+import { useUsageGuard } from '../../runtime/console-context'
 import { ConsoleLink } from '../../runtime/console-link'
 import { Camera, ExternalLink, RotateCcw, Trash2 } from 'lucide-react'
 import { useState } from 'react'
@@ -162,6 +163,7 @@ function SnapshotCard({
 }
 
 export function SnapshotsPanel({ sandbox }: { sandbox: SandboxDto }) {
+  const guardUsage = useUsageGuard()
   const [mode, setMode] = useState<'full' | 'fs-only'>('full')
   const [target, setTarget] = useState<SnapshotListItem | null>(null)
   const [reclaiming, setReclaiming] = useState<string | null>(null)
@@ -190,7 +192,10 @@ export function SnapshotsPanel({ sandbox }: { sandbox: SandboxDto }) {
           size="xs"
           className="ml-auto"
           loading={snapshot.isPending}
-          onClick={() => snapshot.mutate({ sandboxId: sandbox.sandboxId, mode })}
+          onClick={() => {
+            if (!guardUsage('create-snapshot')) return
+            snapshot.mutate({ sandboxId: sandbox.sandboxId, mode })
+          }}
         >
           <Camera />
           Take snapshot

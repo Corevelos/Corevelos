@@ -1,5 +1,6 @@
 import type { TemplateSummary } from '@corevelos/contract'
 import { PageBody, PageHeader, PageShell } from '../components/layout/page'
+import { useUsageGuard } from '../runtime/console-context'
 import { useConsoleNavigate } from '../runtime/console-link'
 import { ArrowLeft, Layers, Plus, RefreshCw, Search, SlidersHorizontal } from 'lucide-react'
 import { useMemo, useState } from 'react'
@@ -99,6 +100,7 @@ export type TemplatesPageSearch = ReturnType<typeof TemplatesSearchSchema.parse>
 export function TemplatesPage({ search: routeSearch }: { search: TemplatesPageSearch }) {
   const { type, kind, source, create, template, build, app: selectedAppId, vm: selectedVmId } = routeSearch
   const navigate = useConsoleNavigate()
+  const guardUsage = useUsageGuard()
   const [search, setSearch] = useState('')
 
   const project = useActiveProject().activeProject
@@ -220,6 +222,7 @@ export function TemplatesPage({ search: routeSearch }: { search: TemplatesPageSe
     void navigate({ search: (prev) => ({ ...prev, vm: undefined }) })
   }
   const openBuildImage = () => {
+    if (!guardUsage('build-template')) return
     void navigate({ search: (prev) => ({ ...prev, create: 'image' }) })
   }
   const closeBuildImage = () => {
@@ -240,7 +243,8 @@ export function TemplatesPage({ search: routeSearch }: { search: TemplatesPageSe
             }),
           })
         }
-        onCreateVm={(templateId) =>
+        onCreateVm={(templateId) => {
+          if (!guardUsage('create-vm')) return
           void navigate({
             search: (prev) => ({
               ...prev,
@@ -252,7 +256,7 @@ export function TemplatesPage({ search: routeSearch }: { search: TemplatesPageSe
               vm: templateId,
             }),
           })
-        }
+        }}
       />
     )
   }
@@ -624,7 +628,8 @@ export function TemplatesPage({ search: routeSearch }: { search: TemplatesPageSe
                 replace: true,
               })
             }
-            onCreateVm={(readyTemplateId) =>
+            onCreateVm={(readyTemplateId) => {
+              if (!guardUsage('create-vm')) return
               void navigate({
                 search: (prev) => ({
                   ...prev,
@@ -635,7 +640,7 @@ export function TemplatesPage({ search: routeSearch }: { search: TemplatesPageSe
                   vm: readyTemplateId,
                 }),
               })
-            }
+            }}
           />
         ) : activeBuilds.length > 0 ? (
           <section
@@ -766,8 +771,14 @@ export function TemplatesPage({ search: routeSearch }: { search: TemplatesPageSe
             items={unified.items}
             canDeployApps={canDeployApps}
             canCreateVm={canCreateVm}
-            onDeployApp={(app) => void navigate({ search: (prev) => ({ ...prev, type: 'apps', app: app.id }) })}
-            onCreateVm={(tpl) => void navigate({ search: (prev) => ({ ...prev, vm: tpl.templateId }) })}
+            onDeployApp={(app) => {
+              if (!guardUsage('deploy-app')) return
+              void navigate({ search: (prev) => ({ ...prev, type: 'apps', app: app.id }) })
+            }}
+            onCreateVm={(tpl) => {
+              if (!guardUsage('create-vm')) return
+              void navigate({ search: (prev) => ({ ...prev, vm: tpl.templateId }) })
+            }}
             onBuildStarted={watch}
           />
         )}

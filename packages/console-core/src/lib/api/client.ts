@@ -50,10 +50,13 @@ type RequestTimingHook = (path: string) =>
   | null
   | undefined
 
+type ApiErrorObserver = (error: ApiError) => void
+
 let getToken: TokenGetter = () => null
 let onUnauthorized: UnauthorizedHandler | undefined
 let useCookieAuth: CookieAuth = false
 let onRequestTiming: RequestTimingHook | undefined
+let onApiError: ApiErrorObserver | undefined
 
 /**
  * Wires the client to the session. Called once during app bootstrap, before the
@@ -64,11 +67,13 @@ export function configureApiClient(options: {
   onUnauthorized: UnauthorizedHandler
   useCookieAuth?: CookieAuth
   onRequestTiming?: RequestTimingHook
+  onApiError?: ApiErrorObserver
 }): void {
   getToken = options.getToken
   onUnauthorized = options.onUnauthorized
   useCookieAuth = options.useCookieAuth ?? false
   onRequestTiming = options.onRequestTiming
+  onApiError = options.onApiError
 }
 
 function csrfToken(): string | undefined {
@@ -312,6 +317,7 @@ async function send(
     if (response.status === 401 && !options.anonymous && allowRenewal && onUnauthorized) {
       if (await onUnauthorized()) return send(options, false)
     }
+    onApiError?.(error)
     throw error
   }
 
@@ -441,6 +447,7 @@ export async function apiStream(options: StreamRequestOptions, allowRenewal = tr
     if (response.status === 401 && allowRenewal && onUnauthorized) {
       if (await onUnauthorized()) return apiStream(options, false)
     }
+    onApiError?.(error)
     throw error
   }
 

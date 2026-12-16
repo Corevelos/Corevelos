@@ -103,6 +103,25 @@ export interface ConsoleNavigateOptions {
   replace?: boolean
 }
 
+/**
+ * Named resource-creation or metered workload actions that a host console shell
+ * may intercept before opening a creation flow or dispatching a mutation.
+ */
+export type ConsoleUsageAction =
+  | 'create-vm'
+  | 'deploy-app'
+  | 'build-template'
+  | 'create-database'
+  | 'wake-database'
+  | 'branch-database'
+  | 'backup-database'
+  | 'velos-agent'
+  | 'create-volume'
+  | 'create-snapshot'
+  | 'create-schedule'
+  | 'resume-sandbox'
+  | 'fork-sandbox'
+
 export interface ConsoleRuntimeConfig {
   edition: 'oss' | 'cloud'
   features: ConsoleFeatureFlags
@@ -115,6 +134,12 @@ export interface ConsoleRuntimeConfig {
   slots?: ConsoleSlots
   /** Optional router navigation override (defaults to TanStack Router's `useNavigate`). */
   navigate?: (options: ConsoleNavigateOptions) => void
+  /**
+   * Optional host-supplied pre-flight check invoked before opening a creation
+   * workflow or triggering resource usage. Returning `false` cancels the default
+   * handler so the host shell can present its own prompt or upgrade flow.
+   */
+  guardUsageAction?: (action: ConsoleUsageAction) => boolean
 }
 
 export const DEFAULT_CLOUD_FEATURES: ConsoleFeatureFlags = {
@@ -162,4 +187,10 @@ export function useConsoleFeatures(): ConsoleFeatureFlags {
 
 export function useConsoleSlots(): ConsoleSlots {
   return useContext(ConsoleRuntimeContext).slots ?? {}
+}
+
+const allowAllUsageActions = (): boolean => true
+
+export function useUsageGuard(): (action: ConsoleUsageAction) => boolean {
+  return useContext(ConsoleRuntimeContext).guardUsageAction ?? allowAllUsageActions
 }

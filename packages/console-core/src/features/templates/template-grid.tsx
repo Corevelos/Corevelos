@@ -41,6 +41,7 @@ import {
 import { isTemplateBuilding, templateName, templateSourceLabel, templateUpdateTime } from '../../lib/templates'
 import { formatAppResources, type HostedCatalogApp, type UnifiedTemplateItem } from '../../lib/unified-templates'
 import { cn } from '../../lib/utils'
+import { useUsageGuard } from '../../runtime/console-context'
 import { TemplateIconTile } from './template-icons'
 
 /** Failure details live outside the grid so even very long errors cannot resize a card. */
@@ -349,6 +350,7 @@ export function TemplateGrid({
   onCreateVm?: (template: TemplateSummary) => void
   onBuildStarted: (templateId: string, buildId: string) => void
 }) {
+  const guardUsage = useUsageGuard()
   const [aliasTarget, setAliasTarget] = useState<TemplateSummary | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<TemplateSummary | null>(null)
   const [deleteError, setDeleteError] = useState<{ title: string; hint?: string }>()
@@ -586,7 +588,13 @@ export function TemplateGrid({
                               <RotateCw className="size-3.5" aria-hidden /> View build status
                             </DropdownMenuItem>
                           ) : null}
-                          <DropdownMenuItem disabled={capabilities.data?.ociImport !== true || template.canManage !== true || active || rebuild.isPending} onSelect={() => rebuild.mutate({ templateId: template.templateId })}>
+                          <DropdownMenuItem
+                            disabled={capabilities.data?.ociImport !== true || template.canManage !== true || active || rebuild.isPending}
+                            onSelect={() => {
+                              if (!guardUsage('build-template')) return
+                              rebuild.mutate({ templateId: template.templateId })
+                            }}
+                          >
                             <RotateCw className="size-3.5" aria-hidden /> Rebuild from the same spec
                           </DropdownMenuItem>
                           <DropdownMenuItem disabled={template.canManage !== true || template.status.toUpperCase() !== 'READY'} onSelect={() => setAliasTarget(template)}>

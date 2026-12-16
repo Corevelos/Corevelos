@@ -29,6 +29,7 @@ import {
   TableRow,
 } from '../../components/ui/table'
 import { formatBytes } from '../../lib/format'
+import { useUsageGuard } from '../../runtime/console-context'
 import { useConsoleNavigate } from '../../runtime/console-link'
 import {
   createDatabaseBackup,
@@ -39,6 +40,7 @@ import {
 
 export function BackupsPanel({ database }: { database: ManagedDatabaseDetail }) {
   const navigate = useConsoleNavigate()
+  const guardUsage = useUsageGuard()
   const queryClient = useQueryClient()
   const backupsQuery = useDatabaseBackups(database.id)
   const [restoreOpen, setRestoreOpen] = useState(false)
@@ -104,7 +106,10 @@ export function BackupsPanel({ database }: { database: ManagedDatabaseDetail }) 
               size="sm"
               variant="ghost"
               disabled={!database.pitrEnabled || backupMutation.isPending}
-              onClick={() => backupMutation.mutate('incr')}
+              onClick={() => {
+                if (!guardUsage('backup-database')) return
+                backupMutation.mutate('incr')
+              }}
             >
               <HardDriveDownload className="size-3.5" aria-hidden />
               Incremental backup
@@ -113,7 +118,10 @@ export function BackupsPanel({ database }: { database: ManagedDatabaseDetail }) 
               size="sm"
               variant="primary"
               disabled={!database.pitrEnabled || backupMutation.isPending}
-              onClick={() => backupMutation.mutate('full')}
+              onClick={() => {
+                if (!guardUsage('backup-database')) return
+                backupMutation.mutate('full')
+              }}
             >
               {backupMutation.isPending ? 'Backing up...' : 'Full backup now'}
             </Button>
@@ -148,6 +156,7 @@ export function BackupsPanel({ database }: { database: ManagedDatabaseDetail }) 
                 size="sm"
                 variant="outline"
                 onClick={() => {
+                  if (!guardUsage('create-database')) return
                   setRestoreBackupId('')
                   setRestoreOpen(true)
                 }}
@@ -212,6 +221,7 @@ export function BackupsPanel({ database }: { database: ManagedDatabaseDetail }) 
                           variant="ghost"
                           disabled={b.status !== 'completed'}
                           onClick={() => {
+                            if (!guardUsage('create-database')) return
                             setRestoreBackupId(b.id)
                             setRestorePitr('')
                             setRestoreOpen(true)

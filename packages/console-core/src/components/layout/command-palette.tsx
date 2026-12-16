@@ -40,7 +40,7 @@ import { usePreferences } from '../../lib/preferences'
 import type { ThemePreference } from '../../lib/preferences'
 import { useQueryClient } from '@tanstack/react-query'
 import { useUiStore } from '../../lib/ui-store'
-import { useConsoleFeatures } from '../../runtime/console-context'
+import { useConsoleFeatures, useUsageGuard } from '../../runtime/console-context'
 
 import { KeySequence } from './shortcuts-dialog'
 
@@ -58,6 +58,7 @@ import { KeySequence } from './shortcuts-dialog'
  */
 export function CommandPalette() {
   const features = useConsoleFeatures()
+  const guardUsage = useUsageGuard()
   const open = useUiStore((state) => state.paletteOpen)
   const setPaletteOpen = useUiStore((state) => state.setPaletteOpen)
   const setShortcutsOpen = useUiStore((state) => state.setShortcutsOpen)
@@ -229,7 +230,10 @@ export function CommandPalette() {
         keywords: ['start', 'boot', 'run', 'create', 'vm', 'machine'],
         icon: Plus,
         hint: <KeySequence keys={['mod', 'Shift', 'N']} />,
-        run: () => void navigate({ to: '/machines', search: { create: 'vm' } }),
+        run: () => {
+          if (!guardUsage('create-vm')) return
+          void navigate({ to: '/machines', search: { create: 'vm' } })
+        },
       },
       {
         id: 'build-template',
@@ -237,7 +241,10 @@ export function CommandPalette() {
         group: 'Create',
         keywords: ['image', 'dockerfile', 'create'],
         icon: Layers,
-        run: () => openDialog('build-template'),
+        run: () => {
+          if (!guardUsage('build-template')) return
+          openDialog('build-template')
+        },
       },
       {
         id: 'new-volume',
@@ -245,7 +252,10 @@ export function CommandPalette() {
         group: 'Create',
         keywords: ['storage', 'disk', 'create'],
         icon: HardDrive,
-        run: () => openDialog('create-volume'),
+        run: () => {
+          if (!guardUsage('create-volume')) return
+          openDialog('create-volume')
+        },
       },
       {
         id: 'new-key',
@@ -344,7 +354,10 @@ export function CommandPalette() {
       ...session,
     ]
   }, [
+    features.billing,
+    features.multiWorkspace,
     fleet.data,
+    guardUsage,
     navigate,
     openDialog,
     queryClient,

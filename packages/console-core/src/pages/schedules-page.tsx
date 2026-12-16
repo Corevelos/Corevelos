@@ -1,4 +1,5 @@
 import { PageBody, PageHeader, PageShell } from '../components/layout/page'
+import { useUsageGuard } from '../runtime/console-context'
 import { useConsoleNavigate } from '../runtime/console-link'
 import { useState } from 'react'
 import { z } from 'zod'
@@ -46,6 +47,7 @@ export const SchedulesSearchSchema = z.object({
 
 export function SchedulesPage({ selected }: { selected?: string }) {
   const navigate = useConsoleNavigate()
+  const guardUsage = useUsageGuard()
   const [createOpen, setCreateOpen] = useState(false)
   const [editing, setEditing] = useState<Schedule | null>(null)
   const [deleting, setDeleting] = useState<Schedule | null>(null)
@@ -89,7 +91,14 @@ export function SchedulesPage({ selected }: { selected?: string }) {
               ? 'Loading...'
               : `${schedules.length} schedule${schedules.length === 1 ? '' : 's'}`}
           </span>
-          <Button variant="primary" size="sm" onClick={() => setCreateOpen(true)}>
+          <Button
+            variant="primary"
+            size="sm"
+            onClick={() => {
+              if (!guardUsage('create-schedule')) return
+              setCreateOpen(true)
+            }}
+          >
             <Plus className="size-3.5" aria-hidden />
             New schedule
           </Button>
@@ -207,12 +216,13 @@ export function SchedulesPage({ selected }: { selected?: string }) {
                               toggle.isPending &&
                               toggle.variables?.scheduleId === schedule.scheduleId
                             }
-                            onClick={() =>
+                            onClick={() => {
+                              if (!schedule.enabled && !guardUsage('create-schedule')) return
                               toggle.mutate({
                                 scheduleId: schedule.scheduleId,
                                 enabled: !schedule.enabled,
                               })
-                            }
+                            }}
                           >
                             {schedule.enabled ? 'Disable' : 'Enable'}
                           </Button>

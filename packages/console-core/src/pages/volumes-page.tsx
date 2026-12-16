@@ -1,4 +1,5 @@
 import { PageBody, PageHeader, PageShell } from '../components/layout/page'
+import { useUsageGuard } from '../runtime/console-context'
 import { useConsoleNavigate } from '../runtime/console-link'
 import { FolderOpen, HardDrive, Layers, Plus, ShieldCheck } from 'lucide-react'
 import { useState } from 'react'
@@ -45,6 +46,7 @@ export const VolumesSearchSchema = z.object({
 
 export function VolumesPage({ inspected }: { inspected?: string }) {
   const navigate = useConsoleNavigate()
+  const guardUsage = useUsageGuard()
   const [createOpen, setCreateOpen] = useState(false)
   const query = useVolumes()
   const volumes = query.data ?? []
@@ -70,7 +72,14 @@ export function VolumesPage({ inspected }: { inspected?: string }) {
                 ? 'Unavailable'
                 : `${volumes.length} volume${volumes.length === 1 ? '' : 's'}`}
           </span>
-          <Button variant="primary" size="sm" onClick={() => setCreateOpen(true)}>
+          <Button
+            variant="primary"
+            size="sm"
+            onClick={() => {
+              if (!guardUsage('create-volume')) return
+              setCreateOpen(true)
+            }}
+          >
             <Plus className="size-3.5" aria-hidden />
             New volume
           </Button>
