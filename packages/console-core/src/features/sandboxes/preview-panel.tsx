@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery } from '@tanstack/react-query'
 import { Eye, EyeOff, ExternalLink, Globe, KeyRound, Lock } from 'lucide-react'
 import { useEffect, useState } from 'react'
 
@@ -105,9 +105,25 @@ export function PreviewPanel({ sandboxId, paused }: { sandboxId: string; paused:
   const [portText, setPortText] = useState(DEFAULT_PORT_TEXT)
   const [pathText, setPathText] = useState('')
   const [tokenRevealed, setTokenRevealed] = useState(false)
+  const [signedError, setSignedError] = useState<string | null>(null)
+
+  const openSigned = useMutation({
+    mutationFn: (targetPort: number) =>
+      api.createPreviewToken(sandboxId, { port: targetPort, ttlSeconds: 1800 }),
+    onSuccess: (minted) => {
+      setSignedError(null)
+      const suffix = pathText.trim() ? normalizePreviewPath(pathText).replace(/^\/+/, '') : ''
+      const finalUrl = suffix ? minted.url.replace('/?cv_token=', `/${suffix}?cv_token=`) : minted.url
+      window.open(finalUrl, '_blank', 'noopener,noreferrer')
+    },
+    onError: (error) => {
+      setSignedError(describeError(error).title)
+    },
+  })
 
   useEffect(() => {
     setTokenRevealed(false)
+    setSignedError(null)
   }, [sandboxId])
 
   if (query.isPending) {
@@ -205,13 +221,15 @@ export function PreviewPanel({ sandboxId, paused }: { sandboxId: string; paused:
             <CopyButton value={url} label="preview URL" />
             {restricted ? (
               <Button
-                variant="ghost"
+                type="button"
+                variant="secondary"
                 size="sm"
-                disabled
-                title="A browser navigation cannot carry the traffic token header, so a restricted preview answers 403 when opened directly. Use the curl command below."
+                disabled={port === undefined || openSigned.isPending}
+                onClick={() => port !== undefined && openSigned.mutate(port)}
+                title="Mint a short-lived signed preview URL scoped to this port and open it in a new tab."
               >
                 <ExternalLink aria-hidden />
-                Open
+                {openSigned.isPending ? 'Opening…' : 'Open signed'}
               </Button>
             ) : (
               <Button variant="secondary" size="sm" asChild>
@@ -222,6 +240,7 @@ export function PreviewPanel({ sandboxId, paused }: { sandboxId: string; paused:
               </Button>
             )}
           </div>
+          {signedError ? <p className="text-xs text-state-error" role="alert">{signedError}</p> : null}
         </div>
       )}
 

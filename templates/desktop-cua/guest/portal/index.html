@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Corevelos Desktop Studio</title>
+  <script>
+    if (!location.pathname.endsWith('/') && !location.pathname.endsWith('.html')) {
+      location.replace(location.pathname + '/' + location.search + location.hash);
+    }
+  </script>
+  <link rel="stylesheet" href="studio/studio.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-dot" id="conn-dot" aria-hidden="true"></span>
+      <span class="brand-name">Corevelos Desktop</span>
+      <span class="badge" id="mode-badge">standard</span>
+    </div>
+
+    <div role="toolbar" focusgroup="toolbar wrap" aria-label="Desktop and Opensky controls" aria-controls="desktop-stage" class="toolbar">
+      <div role="group" aria-label="Opensky controls" class="tool-group">
+        <button type="button" id="btn-opensky" class="btn btn-primary" title="Start or summon Opensky bar">
+          <svg aria-hidden="true" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5 16 8l-1.5 6.5L8 16l1.5-6.5Z"/></svg>
+          <span id="opensky-label">Opensky</span>
+        </button>
+        <button type="button" id="btn-opensky-stop" class="btn btn-danger-ghost" title="Stop Opensky action (Esc)">
+          <svg aria-hidden="true" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
+          <span>Stop</span>
+        </button>
+        <button type="button" id="btn-opensky-task" class="btn" title="Send a text task to Opensky">
+          <svg aria-hidden="true" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+          <span>Task</span>
+        </button>
+      </div>
+
+      <span role="separator" aria-orientation="vertical" class="sep"></span>
+
+      <div role="group" aria-label="Voice microphone" class="tool-group">
+        <button type="button" id="btn-mic" class="btn" aria-pressed="false" title="Stream browser microphone into Linux desktop for Opensky voice">
+          <svg aria-hidden="true" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
+          <span id="mic-label">Mic</span>
+          <span class="vu-wrap" aria-hidden="true"><span class="vu-fill" id="mic-vu"></span></span>
+        </button>
+      </div>
+
+      <span role="separator" aria-orientation="vertical" class="sep"></span>
+
+      <div role="group" aria-label="Display and workspace" class="tool-group">
+        <select id="res-select" class="select" aria-label="Desktop resolution" title="Change virtual display resolution">
+          <option value="1280x720">1280×720</option>
+          <option value="1440x900">1440×900</option>
+          <option value="1600x900">1600×900</option>
+          <option value="1920x1080" selected>1920×1080</option>
+        </select>
+        <button type="button" id="btn-clipboard" class="btn" title="Sync clipboard with Linux desktop">
+          <svg aria-hidden="true" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="2" width="6" height="4" rx="1"/><path d="M8 4H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-2"/></svg>
+          <span>Clipboard</span>
+        </button>
+        <button type="button" id="btn-screenshot" class="btn" title="Download PNG screenshot">
+          <svg aria-hidden="true" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg>
+          <span>Shot</span>
+        </button>
+      </div>
+
+      <span role="separator" aria-orientation="vertical" class="sep"></span>
+
+      <div role="group" aria-label="Safety and audit" class="tool-group">
+        <button type="button" id="btn-drawer" class="btn" aria-pressed="false" title="Open Approvals, Policy & Audit Trail">
+          <svg aria-hidden="true" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+          <span>Safety</span>
+          <span class="pill-count" id="approval-count" hidden>0</span>
+        </button>
+        <button type="button" id="btn-reset" class="btn" title="Close apps and soft-reset desktop">
+          <svg aria-hidden="true" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>
+          <span>Reset</span>
+        </button>
+        <button type="button" id="btn-fullscreen" class="btn" aria-label="Toggle fullscreen" title="Toggle fullscreen">
+          <svg aria-hidden="true" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <p role="status" id="live-status" class="status-banner" hidden></p>
+
+  <main class="workspace" id="desktop-stage">
+    <div class="vnc-container">
+      <iframe
+        id="vnc-frame"
+        title="Live Linux Desktop"
+        allow="clipboard-read; clipboard-write; fullscreen"
+      ></iframe>
+    </div>
+
+    <aside class="drawer" id="safety-drawer" aria-label="Safety approvals and audit log" hidden>
+      <div class="drawer-head">
+        <h2>Safety &amp; Audit</h2>
+        <button type="button" id="btn-drawer-close" class="btn btn-sm" aria-label="Close safety drawer">Close</button>
+      </div>
+
+      <section class="drawer-section">
+        <label class="field-label" for="policy-select">Approval policy for CUA API</label>
+        <select id="policy-select" class="select select-full">
+          <option value="off">Off (fast evals / trusted agents)</option>
+          <option value="risky">Risky actions only (back-office mode)</option>
+          <option value="all">Every mutating action</option>
+        </select>
+        <p class="hint">Opensky also enforces its own local approval dialog inside the desktop.</p>
+      </section>
+
+      <section class="drawer-section">
+        <h3>Pending Approvals</h3>
+        <div id="approvals-list" class="stack">
+          <p class="muted">No pending actions waiting for review.</p>
+        </div>
+      </section>
+
+      <section class="drawer-section drawer-audit">
+        <div class="section-row">
+          <h3>Action Audit Log</h3>
+          <a id="audit-download" class="link-btn" href="cua/audit?format=jsonl&limit=500" download="corevelos-desktop-audit.jsonl">Export JSONL</a>
+        </div>
+        <div id="audit-list" class="audit-list">
+          <p class="muted">No actions recorded yet.</p>
+        </div>
+      </section>
+    </aside>
+  </main>
+
+  <!-- Native Modal Dialog: Opensky Quick Task -->
+  <dialog id="task-dialog" aria-labelledby="task-dialog-title">
+    <h1 id="task-dialog-title">Run Opensky Command</h1>
+    <p class="hint" id="task-provider-status">Built-in commands (e.g. <code>open calculator</code>, <code>scroll down</code>) run locally with no key. Model requests use the active gateway or your BYOK key in Opensky Settings.</p>
+    <form method="dialog" id="task-form" class="dialog-form">
+      <label class="field-label" for="task-input">Instruction</label>
+      <input id="task-input" class="input" type="text" placeholder="e.g. open calculator" autocomplete="off" autofocus />
+      <pre id="task-output" class="output-pre" hidden></pre>
+      <div class="dialog-actions">
+        <button type="button" id="btn-opensky-settings" class="btn">Opensky Settings (BYOK)</button>
+        <button type="submit" value="cancel" class="btn">Close</button>
+        <button type="button" id="btn-task-run" class="btn btn-primary">Run via opensky-cli</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Native Modal Dialog: Clipboard Sync -->
+  <dialog id="clipboard-dialog" aria-labelledby="clipboard-dialog-title">
+    <h1 id="clipboard-dialog-title">Desktop Clipboard</h1>
+    <form method="dialog" class="dialog-form">
+      <label class="field-label" for="clipboard-text">X11 Clipboard Content</label>
+      <textarea id="clipboard-text" class="textarea" rows="5" placeholder="Paste text to push to Linux desktop..." autofocus></textarea>
+      <div class="dialog-actions">
+        <button type="submit" value="cancel" class="btn">Close</button>
+        <button type="button" id="btn-clip-pull" class="btn">Pull from VM</button>
+        <button type="button" id="btn-clip-push" class="btn btn-primary">Push to VM</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script type="module" src="studio/studio.js"></script>
+</body>
+</html>

@@ -48,6 +48,38 @@ interface CoreToolDef {
   ) => Promise<unknown>
 }
 
+interface McpRichResult {
+  readonly __mcpContent: CallToolResult['content']
+}
+
+function isMcpRichResult(value: unknown): value is McpRichResult {
+  return Boolean(value && typeof value === 'object' && Array.isArray((value as McpRichResult).__mcpContent))
+}
+
+async function callDesktopGateway(
+  sandboxId: string,
+  method: string,
+  cuaPath: string,
+  body: unknown,
+  callApi: (method: string, path: string, body?: unknown, headers?: Record<string, string>) => Promise<unknown>,
+  port = 6080,
+): Promise<unknown> {
+  const minted = (await callApi(
+    'POST',
+    `/api/v1/sandboxes/${encodeURIComponent(sandboxId)}/preview-token`,
+    { port, ttlSeconds: 300 },
+  )) as { token?: string }
+  if (!minted?.token) {
+    throw new Error('Failed to mint signed preview token for desktop port.')
+  }
+  return callApi(
+    method,
+    `/api/v1/preview/${encodeURIComponent(sandboxId)}/${port}${cuaPath}`,
+    body,
+    { 'x-corevelos-preview-token': minted.token },
+  )
+}
+
 const CORE_TOOLS: readonly CoreToolDef[] = [
   // ── Agent Skills fallback tools (for clients without SEP-2640) ───────────
   {
@@ -1339,6 +1371,297 @@ const CORE_TOOLS: readonly CoreToolDef[] = [
     run: (args, callApi) =>
       callApi('DELETE', `/api/v1/databases/${encodeURIComponent(String(args.databaseId))}`),
   },
+
+  // ── Desktop Computer-Use & Opensky (`corevelos-desktop-cua` port 6080) ───
+  {
+    name: 'desktop_get_url',
+    description:
+      'Mint an expiring signed browser URL for the live Linux Desktop Studio (noVNC, browser microphone bridge, Opensky controls, approvals, and audit log on port 6080). Works safely with private/restricted sandboxes.',
+    readOnly: false,
+    profiles: ['agent', 'sandbox', 'full'],
+    inputSchema: {
+      sandboxId: z.string().min(1),
+      ttlSeconds: z.number().int().min(60).max(86_400).optional(),
+      port: z.number().int().min(1).max(65_535).optional(),
+    },
+    run: (args, callApi) =>
+      callApi('POST', `/api/v1/sandboxes/${encodeURIComponent(String(args.sandboxId))}/preview-token`, {
+        port: typeof args.port === 'number' ? args.port : 6080,
+        ttlSeconds: typeof args.ttlSeconds === 'number' ? args.ttlSeconds : 1800,
+      }),
+  },
+  {
+    name: 'desktop_health',
+    description:
+      'Inspect desktop readiness, active resolution, approval policy, microphone bridge state, and running desktop services (Xvnc, XFCE, PulseAudio, Whisper, Opensky, Chrome CDP).',
+    readOnly: true,
+    profiles: ['agent', 'sandbox', 'full'],
+    inputSchema: { sandboxId: z.string().min(1) },
+    run: (args, callApi) =>
+      callDesktopGateway(String(args.sandboxId), 'GET', '/cua/health', undefined, callApi),
+  },
+  {
+    name: 'desktop_screenshot',
+    description:
+      'Capture a screenshot of the Linux desktop and return it directly as an image block alongside screen dimensions and capture latency.',
+    readOnly: true,
+    profiles: ['agent', 'sandbox', 'full'],
+    inputSchema: {
+      sandboxId: z.string().min(1),
+      quality: z.number().int().min(20).max(100).optional(),
+      maxEdge: z.number().int().min(0).max(3840).optional(),
+      region: z.string().min(3).max(64).optional().describe('Optional crop rectangle "x,y,w,h" in pixels.'),
+    },
+    run: async (args, callApi) => {
+      const qs = new URLSearchParams({ format: 'json' })
+      if (typeof args.quality === 'number') qs.set('quality', String(args.quality))
+      if (typeof args.maxEdge === 'number') qs.set('maxEdge', String(args.maxEdge))
+      if (typeof args.region === 'string') qs.set('region', args.region)
+      const shot = (await callDesktopGateway(
+        String(args.sandboxId),
+        'GET',
+        `/cua/screenshot?${qs.toString()}`,
+        undefined,
+        callApi,
+      )) as {
+        width: number
+        height: number
+        mimeType: string
+        captureMs?: number
+        sha256?: string
+        capturedAt?: string
+        base64: string
+      }
+      return {
+        __mcpContent: [
+          { type: 'image', data: shot.base64, mimeType: shot.mimeType || 'image/jpeg' },
+          {
+            type: 'text',
+            text: JSON.stringify({
+              data: {
+                width: shot.width,
+                height: shot.height,
+                mimeType: shot.mimeType,
+                captureMs: shot.captureMs,
+                sha256: shot.sha256,
+                capturedAt: shot.capturedAt,
+              },
+              truncated: false,
+            }),
+          },
+        ],
+      } satisfies McpRichResult
+    },
+  },
+  {
+    name: 'desktop_action',
+    description:
+      'Drive the Linux desktop GUI via mouse, keyboard, scroll, drag, clipboard, window focus, app launch, resolution resize, or soft reset. Supports pixel or 0..1000 normalized coordinates, risky-action approval gating, and optional post-action screenshot capture.',
+    readOnly: false,
+    profiles: ['agent', 'sandbox', 'full'],
+    inputSchema: {
+      sandboxId: z.string().min(1),
+      type: z
+        .enum([
+          'click',
+          'double_click',
+          'right_click',
+          'middle_click',
+          'move',
+          'mouse_down',
+          'mouse_up',
+          'drag',
+          'scroll',
+          'type',
+          'press',
+          'hotkey',
+          'key_down',
+          'key_up',
+          'wait',
+          'cursor',
+          'windows',
+          'focus_window',
+          'clipboard_get',
+          'clipboard_set',
+          'launch',
+          'resolution',
+          'reset',
+        ])
+        .optional(),
+      actions: z.array(z.record(z.string(), z.unknown())).max(16).optional(),
+      x: z.number().optional(),
+      y: z.number().optional(),
+      startX: z.number().optional(),
+      startY: z.number().optional(),
+      endX: z.number().optional(),
+      endY: z.number().optional(),
+      dx: z.number().optional(),
+      dy: z.number().optional(),
+      button: z.enum(['left', 'right', 'middle']).optional(),
+      text: z.string().max(10_000).optional(),
+      keys: z.union([z.string(), z.array(z.string())]).optional(),
+      app: z.string().max(64).optional(),
+      command: z.string().max(256).optional(),
+      args: z.array(z.string()).max(32).optional(),
+      windowId: z.string().max(64).optional(),
+      title: z.string().max(256).optional(),
+      width: z.number().int().min(640).max(3840).optional(),
+      height: z.number().int().min(480).max(2160).optional(),
+      ms: z.number().int().min(0).max(30_000).optional(),
+      coordSpace: z.enum(['pixels', 'normalized']).optional(),
+      risky: z.boolean().optional(),
+      reason: z.string().max(256).optional(),
+      sensitive: z.boolean().optional(),
+      captureAfter: z.boolean().optional(),
+      saveArtifact: z.boolean().optional(),
+      approvalTimeoutMs: z.number().int().min(2000).max(300_000).optional(),
+    },
+    run: async (args, callApi) => {
+      const sandboxId = String(args.sandboxId)
+      if (args.type === 'resolution') {
+        return callDesktopGateway(
+          sandboxId,
+          'POST',
+          '/cua/resolution',
+          { width: args.width ?? 1920, height: args.height ?? 1080 },
+          callApi,
+        )
+      }
+      if (args.type === 'reset') {
+        return callDesktopGateway(sandboxId, 'POST', '/cua/reset', {}, callApi)
+      }
+      const { sandboxId: _sid, ...payload } = args
+      const res = (await callDesktopGateway(
+        sandboxId,
+        'POST',
+        '/cua/action',
+        { source: 'mcp', ...payload },
+        callApi,
+      )) as Record<string, unknown>
+      const shot = res.screenshot as { base64?: string; mimeType?: string; width?: number; height?: number } | undefined
+      if (shot?.base64) {
+        const { screenshot: _img, ...rest } = res
+        return {
+          __mcpContent: [
+            { type: 'image', data: shot.base64, mimeType: shot.mimeType || 'image/jpeg' },
+            {
+              type: 'text',
+              text: JSON.stringify({
+                data: { ...rest, screenshot: { width: shot.width, height: shot.height, mimeType: shot.mimeType } },
+                truncated: false,
+              }),
+            },
+          ],
+        } satisfies McpRichResult
+      }
+      return res
+    },
+  },
+  {
+    name: 'desktop_a11y_tree',
+    description:
+      'Read the live AT-SPI2 accessibility tree (interactive buttons, links, inputs, bounding boxes, and open windows) from the Linux desktop.',
+    readOnly: true,
+    profiles: ['agent', 'sandbox', 'full'],
+    inputSchema: {
+      sandboxId: z.string().min(1),
+      maxNodes: z.number().int().min(10).max(200).optional(),
+    },
+    run: (args, callApi) => {
+      const maxNodes = typeof args.maxNodes === 'number' ? args.maxNodes : 80
+      return callDesktopGateway(String(args.sandboxId), 'GET', `/cua/a11y?maxNodes=${maxNodes}`, undefined, callApi)
+    },
+  },
+  {
+    name: 'desktop_opensky',
+    description:
+      'Control Opensky v0.9.0 inside the desktop sandbox (check status, launch/summon bar, stop active task, open settings, or run a headless opensky-cli request).',
+    readOnly: false,
+    profiles: ['agent', 'sandbox', 'full'],
+    inputSchema: {
+      sandboxId: z.string().min(1),
+      action: z.enum(['status', 'start', 'stop', 'show', 'settings', 'task']),
+      quit: z.boolean().optional(),
+      prompt: z.string().min(1).max(2000).optional(),
+      provider: z.enum(['openrouter', 'vercel', 'custom', 'ollama', 'chatgpt']).optional(),
+      model: z.string().min(1).max(160).optional(),
+      slow: z.boolean().optional(),
+    },
+    run: (args, callApi) => {
+      const sandboxId = String(args.sandboxId)
+      const action = String(args.action)
+      if (action === 'status') {
+        return callDesktopGateway(sandboxId, 'GET', '/cua/opensky/status', undefined, callApi)
+      }
+      if (action === 'task') {
+        return callDesktopGateway(
+          sandboxId,
+          'POST',
+          '/cua/opensky/task',
+          { prompt: args.prompt, provider: args.provider, model: args.model, slow: args.slow },
+          callApi,
+        )
+      }
+      return callDesktopGateway(
+        sandboxId,
+        'POST',
+        `/cua/opensky/${action}`,
+        action === 'stop' ? { quit: Boolean(args.quit) } : {},
+        callApi,
+      )
+    },
+  },
+  {
+    name: 'desktop_safety',
+    description:
+      'Configure back-office risky-action approval policy ("off" | "risky" | "all"), list or resolve pending human approvals, or inspect the structured desktop action audit log.',
+    readOnly: false,
+    profiles: ['agent', 'sandbox', 'full'],
+    inputSchema: {
+      sandboxId: z.string().min(1),
+      operation: z.enum(['get_policy', 'set_policy', 'list_approvals', 'resolve_approval', 'audit_log']),
+      approvalPolicy: z.enum(['off', 'risky', 'all']).optional(),
+      auditScreenshots: z.boolean().optional(),
+      approvalId: z.string().min(1).optional(),
+      decision: z.enum(['approve', 'deny']).optional(),
+      note: z.string().max(256).optional(),
+      limit: z.number().int().min(1).max(500).optional(),
+    },
+    run: (args, callApi) => {
+      const sandboxId = String(args.sandboxId)
+      switch (args.operation) {
+        case 'get_policy':
+          return callDesktopGateway(sandboxId, 'GET', '/cua/policy', undefined, callApi)
+        case 'set_policy':
+          return callDesktopGateway(
+            sandboxId,
+            'POST',
+            '/cua/policy',
+            { approvalPolicy: args.approvalPolicy, auditScreenshots: args.auditScreenshots },
+            callApi,
+          )
+        case 'list_approvals':
+          return callDesktopGateway(sandboxId, 'GET', '/cua/approvals', undefined, callApi)
+        case 'resolve_approval':
+          return callDesktopGateway(
+            sandboxId,
+            'POST',
+            `/cua/approvals/${encodeURIComponent(String(args.approvalId || ''))}/resolve`,
+            { decision: args.decision || 'deny', resolvedBy: 'mcp', note: args.note },
+            callApi,
+          )
+        case 'audit_log':
+          return callDesktopGateway(
+            sandboxId,
+            'GET',
+            `/cua/audit?limit=${typeof args.limit === 'number' ? args.limit : 50}`,
+            undefined,
+            callApi,
+          )
+      }
+      throw new Error(`Unsupported desktop_safety operation: ${String(args.operation)}`)
+    },
+  },
 ]
 
 function redact(text: string, credentials: readonly string[]): string {
@@ -1444,6 +1767,9 @@ export function createCoreMcpServerFactory(): McpServerFactory {
           async (args: Record<string, unknown>): Promise<CallToolResult> => {
             try {
               const data = await tool.run(args ?? {}, callApi)
+              if (isMcpRichResult(data)) {
+                return { content: data.__mcpContent }
+              }
               const raw = redact(JSON.stringify({ data, truncated: false }), credentials)
               const serialized =
                 Buffer.byteLength(raw, 'utf8') <= MAX_RESULT_BYTES

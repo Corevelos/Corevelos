@@ -7,7 +7,7 @@ Official open-source OCI definitions for Corevelos MicroVM templates, automatica
 | Slug | GHCR Image | Default Alias | Disk | Exposed Ports |
 | --- | --- | --- | --- | --- |
 | `codex-cli` | `ghcr.io/corevelos/templates/codex-cli:v1` | `corevelos-codex-cli` | `4G` | `49983` |
-| `desktop-cua` | `ghcr.io/corevelos/templates/desktop-cua:v1` | `corevelos-desktop-cua` | `8G` | `49983, 5900, 6080, 9222` |
+| `desktop-cua` | `ghcr.io/corevelos/templates/desktop-cua:v1` | `corevelos-desktop-cua` | `10G` | `49983, 5900, 6080, 9222` |
 | `docker` | `ghcr.io/corevelos/templates/docker:v1` | `corevelos-docker` | `6G` | `49983` |
 | `hosted-builder` | `ghcr.io/corevelos/templates/hosted-builder:v1` | `corevelos-hosted-builder` | `10G` | `49983` |
 | `opencode` | `ghcr.io/corevelos/templates/opencode:v1` | `corevelos-opencode` | `4G` | `3000, 4096, 4173, 5000, 5173, 8000, 8080, 8888, 49983` |

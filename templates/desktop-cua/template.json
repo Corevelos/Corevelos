@@ -1,18 +1,23 @@
 {
   "slug": "desktop-cua",
   "alias": "corevelos-desktop-cua",
-  "title": "Linux Desktop (Computer-Use)",
-  "description": "CPU-only Xvfb + XFCE + AT-SPI2 + noVNC/x11vnc + Chrome CDP + LibreOffice/VS Code/GIMP/VLC/Thunderbird desktop MicroVM for CUA and OSWorld evals",
+  "title": "Linux Desktop (Computer-Use & Opensky)",
+  "description": "Unified CPU-only X11 Linux desktop MicroVM (TigerVNC Xvnc + XFCE4 + AT-SPI2 + PulseAudio virtual mic + Opensky v0.9.0 + local Whisper + Browser Studio + /cua API + Chrome CDP + LibreOffice/VS Code) for Opensky, CUA evals/RL, MCP agents, back-office automation, and parallel GUI testing",
   "tag": "v1",
   "platforms": "linux/amd64",
-  "disk": "8G",
+  "cpu": 1000,
+  "memory": 2048,
+  "maxCpu": 16000,
+  "maxMemory": 32768,
+  "disk": "10G",
   "ports": [49983, 5900, 6080, 9222],
   "probePort": 49983,
   "probePath": "/health",
   "prePullImages": [],
   "readyHttpChecks": [
     { "port": 49983, "path": "/health", "status": 204 },
-    { "port": 6080, "path": "/vnc.html", "status": 200 }
+    { "port": 6080, "path": "/vnc.html", "status": 200 },
+    { "port": 6080, "path": "/cua/health", "status": 200 }
   ],
   "verifyCmd": "python3 /opt/corevelos/desktop-cua/verify-desktop.py"
 }

@@ -1,13 +1,29 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "architecture": "linux-x86_64",
   "baseImage": "ghcr.io/tencentcloud/cubesandbox-base:2026.16@sha256:a1dd972a4eef85448f967daed3bda42c6be2b7f42bf64c1f4d38e63b3e935472",
   "envdRef": "2026.16",
+  "displayServer": "tigervnc-xvnc",
   "desktopEnvironment": "xfce4",
+  "theme": {
+    "gtk": "Arc-Dark",
+    "icons": "Papirus-Dark",
+    "compositing": true
+  },
   "display": ":99",
   "resolution": "1920x1080x24",
+  "nodeVersion": "24.20.0",
+  "codexRelease": "rust-v0.175.0",
+  "openskyVersion": "0.9.0",
+  "openskyCommit": "d0571d411e81f38fad90f5b14ab87dc937f5f214",
+  "whisperCppCommit": "96ec4d9823e9d0211944172da35f9f29134af990",
+  "whisperModel": "ggml-base-q5_1.bin",
   "pyautoguiVersion": "0.9.54",
   "apps": [
+    "opensky",
+    "opensky-cli",
+    "whisper-server",
+    "codex",
     "google-chrome-stable",
     "libreoffice-calc",
     "libreoffice-writer",
@@ -15,19 +31,31 @@
     "code",
     "gimp",
     "vlc",
-    "thunderbird"
+    "thunderbird",
+    "gnome-calculator",
+    "mousepad",
+    "ffmpeg"
+  ],
+  "modes": [
+    "standard",
+    "opensky",
+    "eval",
+    "headless"
   ],
   "ports": {
     "envd": 49983,
     "vnc": 5900,
-    "novnc": 6080,
-    "chromeCdp": 9222
+    "studioAndCua": 6080,
+    "chromeCdp": 9222,
+    "whisperLocal": 8178
   },
   "resources": {
     "cpu": 1000,
     "memory": 2048,
+    "recommendedOpenskyCpu": 2000,
+    "recommendedOpenskyMemory": 4096,
     "maxCpu": 16000,
     "maxMemory": 32768,
-    "writableLayerSize": "8G"
+    "writableLayerSize": "10G"
   }
 }

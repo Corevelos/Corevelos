@@ -22,9 +22,13 @@ run_chrome() {
     --remote-debugging-address=0.0.0.0 \
     --remote-debugging-port="${CHROME_PORT}" \
     --user-data-dir="${CHROME_PROFILE}" \
-    --window-size=1600,960 \
+    --window-size=1200,700 \
     "$@"
 }
+
+if [ "$#" -eq 0 ]; then
+  set -- "about:blank"
+fi
 
 export DISPLAY="${DISPLAY:-:99}"
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/1000}"
@@ -57,7 +61,7 @@ if [ "$(id -u)" -eq 0 ]; then
       --remote-debugging-address=0.0.0.0 \
       --remote-debugging-port='${CHROME_PORT}' \
       --user-data-dir='${CHROME_PROFILE}' \
-      --window-size=1600,960 \"\$@\"
+      --window-size=1200,700 \"\$@\"
   " -- "$@"
 else
   run_chrome "$@"

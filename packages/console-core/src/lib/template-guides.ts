@@ -56,10 +56,10 @@ export const templateGuides: Readonly<Record<string, TemplateGuide>> = {
   },
   'corevelos-desktop-cua': {
     title: 'Linux Desktop (Computer-Use)',
-    description: 'CPU-only 1920x1080 Linux desktop MicroVM (XFCE4, Xvfb, x11vnc, noVNC, AT-SPI2) with Chrome, LibreOffice, VS Code, GIMP, VLC, Thunderbird, and GUI automation tools.',
-    start: 'Create a machine and connect to the live desktop through a restricted preview on port 6080 (noVNC) or port 5900 (VNC). Keep exposure restricted.\n\nGUI automation runs on DISPLAY=:99 (1920x1080x24, software rendering) with pyautogui, xdotool, scrot, maim, wmctrl, xclip, and AT-SPI2 (pyatspi).\n\nPreinstalled apps: Google Chrome, LibreOffice (Calc, Writer, Impress), VS Code (code-cua), GIMP, VLC, and Thunderbird. Start Chrome with remote debugging on port 9222 using:\nchrome-cdp about:blank\n(or supervisorctl start chrome-cdp)\n\nWorkspace: /workspace; desktop user: user.',
-    source: 'https://github.com/xlang-ai/OSWorld-V2',
-    sourceLabel: 'OSWorld benchmark reference',
+    description: 'Unified CPU-only Linux desktop MicroVM (TigerVNC Xvnc, Arc-Dark XFCE4, AT-SPI2, PulseAudio virtual mic, Opensky v0.9.0 + local Whisper, Browser Studio, /cua API, and Chrome CDP/LibreOffice/VS Code).',
+    start: 'Create a machine (recommended 2 vCPU / 4 GiB for Opensky, or 1 vCPU / 2 GiB for parallel evals) and open the Desktop tab — or mint a signed preview URL for port 6080 (Studio/noVNC) or port 9222 (Chrome CDP).\n\nOpensky voice & text demo: set COREVELOS_DESKTOP_MODE=opensky to auto-launch Opensky v0.9.0 and warm local Whisper (127.0.0.1:8178), or click Opensky in the Desktop Studio toolbar. Toggle Mic in the browser toolbar to stream live voice into Opensky. Zero API keys or credentials are baked into the image — enter your own key in Opensky Setup, sign in with ChatGPT (Codex CLI is preinstalled), or pass runtime env vars.\n\nProgrammatic CUA, MCP & Back-Office Safety: drive screenshots, click/type/scroll/drag, AT-SPI2 accessibility trees, Chrome CDP (chrome-cdp on port 9222), and Opensky via /cua/* on port 6080 or the built-in Corevelos MCP desktop_* tools. Set COREVELOS_APPROVAL_POLICY=risky to require human approval in Browser Studio before risky actions and record a JSONL audit trail.\n\nWorkspace: /workspace; desktop user: user.',
+    source: 'https://github.com/saadkamal/opensky',
+    sourceLabel: 'Opensky documentation',
   },
   'corevelos-openhands': {
     title: 'OpenHands',

@@ -3856,7 +3856,7 @@ export class CubeSandboxService {
     })
     const configuredBase = this.previewPublicUrl.trim() || this.publicApiUrl.trim()
     const base = (configuredBase && configuredBase.length > 0 ? configuredBase : requestOrigin).replace(/\/$/, '')
-    const url = `${base}/api/v1/preview/${encodeURIComponent(sandboxId)}/${body.port}?cv_token=${encodeURIComponent(token)}`
+    const url = `${base}/api/v1/preview/${encodeURIComponent(sandboxId)}/${body.port}/?cv_token=${encodeURIComponent(token)}`
     this.audit.record(user, {
       action: 'sandbox.preview_token.minted',
       resourceType: 'sandbox',

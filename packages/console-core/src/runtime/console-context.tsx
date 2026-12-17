@@ -93,6 +93,8 @@ export interface ConsoleSlots {
   projectUsageRow?: (projectId: string) => ReactNode
   /** Optional project members access tab in Settings -> Projects -> Detail. */
   projectMembersTab?: (project: Project) => ReactNode
+  /** Optional extra controls rendered inside the live Desktop Studio header bar. */
+  desktopHeaderExtra?: (props: { sandboxId: string; paused: boolean; onConfigured?: () => void }) => ReactNode
 }
 
 export interface ConsoleNavigateOptions {

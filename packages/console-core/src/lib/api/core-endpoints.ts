@@ -2,6 +2,7 @@ import {
   BulkKillSandboxesResponseSchema,
   CodeLanguagesResponseSchema,
   CreateApiKeyResponseSchema,
+  CreatePreviewTokenResponseSchema,
   CreateSnapshotResponseSchema,
   CreateWebhookResponseSchema,
   DeleteSnapshotResponseSchema,
@@ -81,6 +82,7 @@ import {
   type BulkKillSandboxesBodyInput,
   type CreateApiKeyBody,
   type CreateConversationBody,
+  type CreatePreviewTokenBodyInput,
   type CreateProjectBody,
   type CreateSandboxBodyInput,
   type CreateScheduleBody,
@@ -487,6 +489,14 @@ export const coreApi = {
    */
   getPreviewUrls: (sandboxId: string, signal?: AbortSignal) =>
     apiRequest(PreviewUrlsResponseSchema, { path: sandboxPath(sandboxId, '/preview-urls'), signal }),
+
+  createPreviewToken: (sandboxId: string, body: CreatePreviewTokenBodyInput, signal?: AbortSignal) =>
+    apiRequest(CreatePreviewTokenResponseSchema, {
+      method: 'POST',
+      path: sandboxPath(sandboxId, '/preview-token'),
+      body,
+      signal,
+    }),
 
   getExposedPort: (sandboxId: string, port: number, signal?: AbortSignal) =>
     apiRequest(ExposedPortEndpointSchema, { path: sandboxPath(sandboxId, `/exposed-ports/${port}`), signal }),

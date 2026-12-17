@@ -98,6 +98,7 @@ export const WorkspaceSearchSchema = z.object({
   tab: z
     .enum([
       'overview',
+      'desktop',
       'networking',
       'terminal',
       'files',

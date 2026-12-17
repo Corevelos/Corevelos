@@ -10,6 +10,7 @@ import {
   Globe,
   Info,
   ListTree,
+  Monitor,
   PackageX,
   Terminal as TerminalIcon,
 } from 'lucide-react'
@@ -79,6 +80,9 @@ const MetricsPanel = lazy(() =>
 const PreviewPanel = lazy(() =>
   import('../features/sandboxes/preview-panel').then((m) => ({ default: m.PreviewPanel })),
 )
+const DesktopPanel = lazy(() =>
+  import('../features/sandboxes/desktop-panel').then((m) => ({ default: m.DesktopPanel })),
+)
 const MachineOverview = lazy(() => import('../features/sandboxes/machine-overview').then(m => ({ default: m.MachineOverview })))
 const TerminalPanel = lazy(() => import('../features/sandboxes/terminal-panel').then(m => ({ default: m.TerminalPanel })))
 
@@ -96,6 +100,7 @@ type WorkspaceTab = z.infer<typeof WorkspaceSearchSchema>['tab']
 
 const TABS: readonly { value: WorkspaceTab; label: string; icon: typeof Info }[] = [
   { value: 'overview', label: 'Overview', icon: Info },
+  { value: 'desktop', label: 'Desktop', icon: Monitor },
   { value: 'metrics', label: 'Metrics', icon: Activity },
   { value: 'terminal', label: 'Terminal', icon: TerminalIcon },
   { value: 'files', label: 'Files', icon: FileCode },
@@ -324,6 +329,11 @@ export function SandboxDetailPage({
         <div className="flex min-h-0 flex-1 flex-col bg-surface-base">
           <TabsContent value="overview" className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-5">
             <Suspense fallback={<PanelLoading />}><MachineOverview sandbox={sandbox} /></Suspense>
+          </TabsContent>
+          <TabsContent value="desktop" className="flex min-h-0 flex-1 flex-col">
+            <Suspense fallback={<PanelLoading />}>
+              <DesktopPanel sandboxId={sandbox.sandboxId} paused={paused} autoResume={sandbox.autoResume} />
+            </Suspense>
           </TabsContent>
           {/*
            * After the first Terminal visit, force-mounted and hidden by `data-[state=inactive]`.
