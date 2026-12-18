@@ -124,6 +124,8 @@ test('Built-in MCP desktop_* tools proxy cleanly through signed preview routes a
     E2B_API_KEY: 'oss-test-cube-key',
     CUBE_TEMPLATE_ID: 'tpl-desktop',
     MCP_ENABLED: 'true',
+    PUBLIC_API_URL: 'https://api.example.com',
+    PREVIEW_PUBLIC_URL: 'https://preview.example.com',
   }
 
   const config = parseOssConfig(env)
@@ -177,11 +179,24 @@ test('Built-in MCP desktop_* tools proxy cleanly through signed preview routes a
       return parsed.result.content as Array<{ type: string; text?: string; data?: string; mimeType?: string }>
     }
 
-    // 1. Signed browser preview URL
+    // 1. Signed browser preview URL on dedicated preview host with trailing slash
     const urlContent = await callTool('desktop_get_url', { sandboxId, ttlSeconds: 900 })
     const urlData = JSON.parse(urlContent[0]!.text!).data as { url: string; port: number; token: string }
     assert.equal(urlData.port, 6080)
-    assert.ok(urlData.url.includes(`/api/v1/preview/${sandboxId}/6080/?cv_token=`))
+    assert.ok(urlData.url.startsWith(`https://preview.example.com/api/v1/preview/${sandboxId}/6080/?cv_token=`))
+
+    // External non-preview host POST must still be rejected with 421 even though internal MCP bypasses it
+    const externalWrongHost = await app.inject({
+      method: 'POST',
+      url: `/api/v1/preview/${encodeURIComponent(sandboxId)}/6080/cua/action`,
+      headers: {
+        host: 'api.example.com',
+        'x-corevelos-preview-token': urlData.token,
+        'content-type': 'application/json',
+      },
+      payload: JSON.stringify({ type: 'click', x: 1, y: 1 }),
+    })
+    assert.equal(externalWrongHost.statusCode, 421, externalWrongHost.body)
 
     // 2. Health check proxied through signed preview route (traffic token injected server-side)
     const healthContent = await callTool('desktop_health', { sandboxId })

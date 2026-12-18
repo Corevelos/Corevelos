@@ -12,6 +12,9 @@ export function createMcpDispatch() {
     { authenticate: () => Promise<AuthenticatedUser>; subject: string }
   >()
   return {
+    isInternalRequest(request: FastifyRequest): boolean {
+      return principals.has(request.raw)
+    },
     internalUser(request: FastifyRequest) {
       return principals.get(request.raw)?.authenticate()
     },

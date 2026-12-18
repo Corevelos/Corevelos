@@ -802,6 +802,7 @@ export async function createOssApp(opts: CreateOssAppOptions = {}) {
     publicApiUrl: config.PUBLIC_API_URL,
     previewPublicUrl: config.PREVIEW_PUBLIC_URL,
     authCookieSecure: config.AUTH_COOKIE_SECURE,
+    isInternalRequest: mcpDispatch.isInternalRequest,
     ...(opts.previewUpstreamResolver ? { upstreamResolver: opts.previewUpstreamResolver } : {}),
   })
 

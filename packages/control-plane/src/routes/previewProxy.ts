@@ -265,6 +265,13 @@ export interface PreviewProxyPluginOptions {
   previewPublicUrl?: string
   /** Explicit HTTPS cookie flag (overrides protocol inference when true). */
   authCookieSecure?: boolean
+  /**
+   * Optional predicate identifying trusted in-process internal dispatch requests
+   * (such as MCP `light-my-request` calls identified by unspoofable `WeakMap`
+   * object identity) that should bypass external dedicated preview-host redirects
+   * while still enforcing preview-token verification and port/sandbox checks.
+   */
+  isInternalRequest?: (request: FastifyRequest) => boolean
 }
 
 const previewProxyRoutes: FastifyPluginAsyncZod<PreviewProxyPluginOptions> = async (fastify, opts) => {
@@ -281,6 +288,7 @@ const previewProxyRoutes: FastifyPluginAsyncZod<PreviewProxyPluginOptions> = asy
 
   if (enforceDedicatedPreviewHost && previewTarget) {
     fastify.addHook('onRequest', async (request, reply) => {
+      if (opts.isInternalRequest?.(request)) return
       const incomingHost = normalizeRequestHost(request)
       if (!incomingHost || incomingHost === previewTarget.host) return
       const isWebSocket =
