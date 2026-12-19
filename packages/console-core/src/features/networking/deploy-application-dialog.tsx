@@ -45,7 +45,7 @@ import { Input } from '../../components/ui/input'
 import { Skeleton } from '../../components/ui/skeleton'
 import { Switch } from '../../components/ui/switch'
 import { Tabs } from '../../components/ui/tabs'
-import { useConsoleFeatures, useConsoleSlots } from '../../runtime/console-context'
+import { useConsoleSlots } from '../../runtime/console-context'
 import { DeployCatalogView } from '../catalog/hosted-apps'
 import { apiRequest, apiRequestVoid } from '../../lib/api/client'
 import { useTemplate } from '../../lib/api/core-hooks'
@@ -217,10 +217,9 @@ export function DeployApplicationView(props: DeployApplicationViewProps) {
               <h1>{title}</h1>
               {projectName ? <Badge variant="outline">{projectName}</Badge> : null}
             </div>
-            <p className="mt-0.5 text-xs text-text-muted">
-              {(!service && initialPreset?.description) ||
-                'Import a repository and we’ll detect how to build it, run a container image, or launch a pre-configured app.'}
-            </p>
+            {!service && initialPreset?.description ? (
+              <p className="mt-0.5 text-xs text-text-muted">{initialPreset.description}</p>
+            ) : null}
           </div>
         </PageHeader>
         {activeTab && activeTabMeta ? (
@@ -460,7 +459,6 @@ function ConfigureDeployment({
 }) {
   const formId = useId()
   const ids = { name: useId(), access: useId(), size: useId(), env: useId(), build: useId() }
-  const features = useConsoleFeatures()
   const slots = useConsoleSlots()
   const formRef = useRef<HTMLFormElement>(null)
   const client = useQueryClient()
@@ -848,9 +846,6 @@ function ConfigureDeployment({
             <h1>{title}</h1>
             {projectName ? <Badge variant="outline">{projectName}</Badge> : null}
           </div>
-          <p className="mt-0.5 text-xs text-text-muted">
-            We filled in what we could detect. Review, add any environment variables, and deploy.
-          </p>
         </div>
       </PageHeader>
 
@@ -991,8 +986,14 @@ function ConfigureDeployment({
                 ) : null}
               </div>
 
-              <FormSection step={1} labelledBy={ids.access} title="Name and access" description="How your app is identified and who can reach it.">
-                <div className="space-y-4">
+              <FormSection
+                step={1}
+                labelledBy={ids.access}
+                title="Name and access"
+                description="Choose an app name and how people or services reach it."
+                className="py-4"
+              >
+                <div className="space-y-3.5">
                   {!service ? (
                     <Field id={ids.name} label="App name" hint="Lowercase letters, numbers and hyphens. Used in its URL." required className="max-w-sm">
                       {(control) => (
@@ -1023,7 +1024,7 @@ function ConfigureDeployment({
                           icon={ACCESS_ICONS[item]}
                           title={SERVICE_ACCESS[item].label}
                           badge={item === 'https' ? <Badge variant="brand">Most apps</Badge> : undefined}
-                          description={SERVICE_ACCESS[item].description}
+                          tooltip={SERVICE_ACCESS[item].description}
                         />
                       ))}
                     </div>
@@ -1035,11 +1036,8 @@ function ConfigureDeployment({
                 step={2}
                 labelledBy={ids.size}
                 title="How much power does it need?"
-                description={
-                  kind === 'github'
-                    ? 'CPU, memory, and root disk reserved for running your app. Builds run separately on the managed builder.'
-                    : 'CPU, memory, and root disk reserved for running your app.'
-                }
+                description="CPU, memory, and root disk reserved for running your app."
+                className="py-4"
                 action={
                   sizing.known && sizing.supportsHotplug && effectiveSizeChoice !== 'template' ? (
                     <button
@@ -1075,46 +1073,45 @@ function ConfigureDeployment({
                   baseDiskMib={sizing.baseDiskMib}
                   isCustom={isCustomDisk}
                   disabled={busy}
-                  note={
-                    features.billing
-                      ? 'Thin-provisioned NVMe root disk — billed only on actual space used. Ephemeral across redeploys; use a database or external store for durable app state.'
-                      : 'Thin-provisioned root disk. Ephemeral across redeploys; use a database or external store for durable app state.'
-                  }
                   onChange={setCustomDiskMib}
                   onDraftErrorChange={setDiskDraftError}
                 />
-                <p className="mt-3 text-xs leading-relaxed text-text-muted">
-                  {selectedSize ? (
-                    <>
-                      {sizing.known && sizing.supportedCount < 5 && !fixedTemplate
-                        ? 'Some sizes aren’t available for this runtime; hover one to see why. '
-                        : null}
-                      {kind === 'github' && automationAvailable && prPreviews
-                        ? 'Pull request previews always use the base size to keep preview costs low.'
-                        : 'You can resize CPU, memory, and disk later from Settings without rebuilding code.'}
-                    </>
-                  ) : fixedTemplate && sizing.supportedCount === 0 ? (
-                    <>
-                      <span className="font-medium text-text-primary">
-                        Fixed size{templateBaseSpec ? ` · ${templateBaseSpec}` : ''}
-                      </span>{' '}
-                      — this template always runs at the size it was built with.
-                    </>
-                  ) : (
-                    <>
-                      <span className="font-medium text-text-primary">
-                        Template default{templateBaseSpec ? ` · ${templateBaseSpec}` : ''}
-                      </span>{' '}
-                      — uses the CPU, memory, and disk built into the runtime template.
-                    </>
-                  )}
-                </p>
+                {!selectedSize ? (
+                  <p className="mt-2.5 text-xs leading-relaxed text-text-muted">
+                    {fixedTemplate && sizing.supportedCount === 0 ? (
+                      <>
+                        <span className="font-medium text-text-primary">
+                          Fixed size{templateBaseSpec ? ` · ${templateBaseSpec}` : ''}
+                        </span>{' '}
+                        — this template always runs at the size it was built with.
+                      </>
+                    ) : (
+                      <>
+                        <span className="font-medium text-text-primary">
+                          Template default{templateBaseSpec ? ` · ${templateBaseSpec}` : ''}
+                        </span>{' '}
+                        — uses the CPU, memory, and disk built into the runtime template.
+                      </>
+                    )}
+                  </p>
+                ) : (sizing.known && sizing.supportedCount < 5 && !fixedTemplate) ||
+                  (kind === 'github' && automationAvailable && prPreviews) ? (
+                  <p className="mt-2.5 text-xs leading-relaxed text-text-muted">
+                    {sizing.known && sizing.supportedCount < 5 && !fixedTemplate
+                      ? 'Some sizes aren’t available for this runtime; hover one to see why. '
+                      : null}
+                    {kind === 'github' && automationAvailable && prPreviews
+                      ? 'Pull request previews use the base size to keep preview costs low.'
+                      : null}
+                  </p>
+                ) : null}
               </FormSection>
 
               <FormSection
                 step={3}
                 labelledBy={ids.env}
                 title="Environment variables"
+                className="py-4"
                 description={
                   !environmentAvailable
                     ? 'Encrypted environment storage is not enabled on this deployment.'
@@ -1408,9 +1405,9 @@ function ConfigureDeployment({
           </div>
 
           {/* Summary rail */}
-          <aside aria-label="Deployment summary" className="space-y-4 lg:sticky lg:top-4">
+          <aside aria-label="Deployment summary" className="space-y-3 lg:sticky lg:top-4">
             <div className="rounded-xl border border-border-default bg-secondary-bg">
-              <div className="flex items-center justify-between gap-2 border-b border-border-subtle p-4">
+              <div className="flex items-center justify-between gap-2 border-b border-border-subtle px-3.5 py-2.5">
                 <h2 className="text-sm font-semibold text-text-primary">What happens next</h2>
                 <span
                   role="status"
@@ -1420,22 +1417,22 @@ function ConfigureDeployment({
                   {issues.length === 0 ? 'Ready to deploy' : `Check ${issues.join(', ')}`}
                 </span>
               </div>
-              <ol className="space-y-0 p-4">
+              <ol className="space-y-0 px-3.5 py-2.5">
                 {steps.map((step, index) => (
-                  <li key={step.label} className="relative flex gap-3 pb-4 last:pb-0">
-                    {index < steps.length - 1 ? <span aria-hidden className="absolute top-7 bottom-0 left-[0.8125rem] w-px bg-border-default" /> : null}
-                    <span aria-hidden className="relative flex size-6.5 shrink-0 items-center justify-center rounded-full bg-surface-base ring-1 ring-border-default ring-inset">
-                      <step.icon className="size-3.5 text-text-secondary" />
+                  <li key={step.label} className="relative flex gap-2.5 pb-2.5 last:pb-0">
+                    {index < steps.length - 1 ? <span aria-hidden className="absolute top-5 bottom-0 left-[0.625rem] w-px bg-border-default" /> : null}
+                    <span aria-hidden className="relative flex size-5 shrink-0 items-center justify-center rounded-full bg-surface-base ring-1 ring-border-default ring-inset">
+                      <step.icon className="size-3 text-text-secondary" />
                     </span>
-                    <span className="min-w-0 pt-0.5">
-                      <span className="block text-sm font-medium text-text-primary">{step.label}</span>
-                      <span className="block text-xs break-words text-text-muted">{step.detail}</span>
+                    <span className="min-w-0">
+                      <span className="block text-xs font-medium leading-tight text-text-primary">{step.label}</span>
+                      <span className="mt-0.5 block text-[0.72rem] leading-snug break-words text-text-muted">{step.detail}</span>
                     </span>
                   </li>
                 ))}
               </ol>
 
-              <dl className="divide-y divide-border-subtle border-t border-border-subtle px-4 text-xs">
+              <dl className="space-y-1.5 border-t border-border-subtle px-3.5 py-2.5 text-xs">
                 {[
                   { label: 'App', value: service?.name ?? (name.trim() || '—'), mono: true },
                   ...(projectName ? [{ label: 'Project', value: projectName }] : []),
@@ -1449,7 +1446,7 @@ function ConfigureDeployment({
                   ...(!service ? [{ label: 'Environment', value: environment.length ? `${environment.length} ${environment.length === 1 ? 'variable' : 'variables'}` : 'None' }] : []),
                   ...(kind === 'github' ? [{ label: 'Updates', value: automationAvailable ? `${autoDeploy ? 'On every push' : 'Manual'}${prPreviews ? ' · PR previews' : ''}` : 'Manual' }] : []),
                 ].map((row) => (
-                  <div key={row.label} className="flex items-start justify-between gap-3 py-2.5">
+                  <div key={row.label} className="flex items-baseline justify-between gap-3 leading-snug">
                     <dt className="shrink-0 text-text-muted">{row.label}</dt>
                     <dd className={cn('min-w-0 text-right text-text-primary [overflow-wrap:anywhere]', row.mono && 'font-mono')}>{row.value}</dd>
                   </div>
@@ -1463,7 +1460,7 @@ function ConfigureDeployment({
                 isGitHub: kind === 'github',
               })}
 
-              <div className="space-y-3 border-t border-border-subtle p-4">
+              <div className="space-y-2 border-t border-border-subtle px-3.5 py-3">
                 {error ? (
                   <Alert variant="danger" role="alert">
                     {error}
@@ -1474,22 +1471,22 @@ function ConfigureDeployment({
                     {!service && created.current ? 'The app was created. Deploy again, or open it to review.' : null}
                   </ErrorAlert>
                 ) : null}
-                <Button type="submit" variant="primary" size="lg" className="w-full justify-center" loading={busy}>
+                <Button type="submit" variant="primary" size="md" className="w-full justify-center" loading={busy}>
                   {busy ? 'Deploying…' : 'Deploy'}
                 </Button>
                 <Button
                   type="button"
                   variant="ghost"
-                  size="sm"
-                  className="w-full justify-center"
+                  size="xs"
+                  className="w-full justify-center text-text-muted hover:text-text-primary"
                   disabled={busy}
                   onClick={() => onClose(service ? undefined : created.current)}
                 >
                   {!service && created.current ? 'Open app' : 'Cancel'}
                 </Button>
-                <p className="flex items-start gap-1.5 text-xs leading-relaxed text-text-muted">
-                  <CircleDashed className="mt-0.5 size-3 shrink-0" aria-hidden />
-                  You can watch the build live and roll back to any previous release.
+                <p className="flex items-center justify-center gap-1.5 text-[0.7rem] leading-snug text-text-faint">
+                  <CircleDashed className="size-3 shrink-0" aria-hidden />
+                  Watch builds live and roll back anytime.
                 </p>
               </div>
             </div>

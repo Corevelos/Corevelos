@@ -5,6 +5,11 @@ import { createElement, type ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 
 import { ConsoleProvider, DEFAULT_OSS_FEATURES } from '@corevelos/console-core/runtime/console-context'
+import {
+  CreateResourceMenu,
+  CreateResourceMenuItems,
+  resolveCreateMenuAvailability,
+} from '@corevelos/console-core/features/machines/create-resource-menu'
 import { CreateVmMethodsPanel } from '@corevelos/console-core/features/machines/create-vm-methods'
 import {
   CREATE_VM_METHODS,
@@ -294,4 +299,150 @@ test('CreateVmMethodsPanel renders balanced table-like UI with white row labels,
   assert.doesNotMatch(dialogHtml, /<h2[^>]*>Other ways to create VMs<\/h2>/)
   assert.match(dialogHtml, /<button[^>]*>Copy prompt<\/button>/)
   assert.match(dialogHtml, /text-accent-300[^>]*>npm</)
+})
+
+test('resolveCreateMenuAvailability enforces project, hosting, and GitHub edge cases', () => {
+  const ready = resolveCreateMenuAvailability({
+    hasProject: true,
+    projectArchived: false,
+    hostingPending: false,
+    hostingError: false,
+    managedReleasesAvailable: true,
+    githubReleasesAvailable: true,
+  })
+  assert.deepEqual(ready, {
+    createVm: { disabled: false },
+    deployAppFromGithub: { disabled: false },
+  })
+
+  const noGithub = resolveCreateMenuAvailability({
+    hasProject: true,
+    projectArchived: false,
+    hostingPending: false,
+    hostingError: false,
+    managedReleasesAvailable: true,
+    githubReleasesAvailable: false,
+  })
+  assert.equal(noGithub.createVm.disabled, false)
+  assert.deepEqual(noGithub.deployAppFromGithub, {
+    disabled: true,
+    reason: 'GitHub deployments are disabled',
+  })
+
+  const noManagedReleases = resolveCreateMenuAvailability({
+    hasProject: true,
+    projectArchived: false,
+    hostingPending: false,
+    hostingError: false,
+    managedReleasesAvailable: false,
+    githubReleasesAvailable: false,
+  })
+  assert.equal(noManagedReleases.createVm.disabled, false)
+  assert.deepEqual(noManagedReleases.deployAppFromGithub, {
+    disabled: true,
+    reason: 'Managed deployments are disabled',
+  })
+
+  const noProject = resolveCreateMenuAvailability({
+    hasProject: false,
+    projectArchived: false,
+    hostingPending: false,
+    hostingError: false,
+  })
+  assert.equal(noProject.createVm.disabled, false)
+  assert.deepEqual(noProject.deployAppFromGithub, {
+    disabled: true,
+    reason: 'Select an active project first',
+  })
+
+  const loading = resolveCreateMenuAvailability({
+    hasProject: true,
+    projectArchived: false,
+    hostingPending: true,
+    hostingError: false,
+  })
+  assert.equal(loading.createVm.disabled, false)
+  assert.deepEqual(loading.deployAppFromGithub, {
+    disabled: true,
+    reason: 'Checking deployment availability…',
+  })
+
+  const failedHosting = resolveCreateMenuAvailability({
+    hasProject: true,
+    projectArchived: false,
+    hostingPending: false,
+    hostingError: true,
+  })
+  assert.deepEqual(failedHosting.deployAppFromGithub, {
+    disabled: true,
+    reason: 'Could not check deployment availability',
+  })
+
+  const archived = resolveCreateMenuAvailability({
+    hasProject: true,
+    projectArchived: true,
+    hostingPending: false,
+    hostingError: false,
+    managedReleasesAvailable: true,
+    githubReleasesAvailable: true,
+  })
+  assert.deepEqual(archived.createVm, { disabled: true, reason: 'Project is archived' })
+  assert.deepEqual(archived.deployAppFromGithub, { disabled: true, reason: 'Project is archived' })
+})
+
+test('CreateResourceMenu renders compact single-line + Create new menu without headings, divider, or subtitles', async () => {
+  const DropdownMenuPrimitive = await import('@radix-ui/react-dropdown-menu')
+  const triggerHtml = renderToStaticMarkup(
+    createElement(CreateResourceMenu, {
+      availability: resolveCreateMenuAvailability({
+        hasProject: true,
+        projectArchived: false,
+        hostingPending: false,
+        hostingError: false,
+        managedReleasesAvailable: true,
+        githubReleasesAvailable: true,
+      }),
+      onCreateVm: () => {},
+      onDeployAppFromGithub: () => {},
+    }),
+  )
+  assert.match(triggerHtml, />Create new</)
+  assert.match(triggerHtml, /aria-label="Create new resource"/)
+  assert.match(triggerHtml, /focus-visible:outline-none/)
+  assert.match(triggerHtml, /group-data-\[state=open\]\/create-trigger:rotate-180/)
+
+  // Render menu items directly inside Radix Root + Content (skipping Portal in Node SSR).
+  const lockedHtml = renderToStaticMarkup(
+    createElement(
+      DropdownMenuPrimitive.Root,
+      { open: true },
+      createElement(
+        DropdownMenuPrimitive.Content,
+        null,
+        createElement(CreateResourceMenuItems, {
+          availability: resolveCreateMenuAvailability({
+            hasProject: true,
+            projectArchived: false,
+            hostingPending: false,
+            hostingError: false,
+            managedReleasesAvailable: false,
+            githubReleasesAvailable: false,
+          }),
+          onCreateVm: () => {},
+          onDeployAppFromGithub: () => {},
+        }),
+      ),
+    ),
+  )
+  assert.match(lockedHtml, /Create a VM/)
+  assert.match(lockedHtml, /Deploy app from GitHub/)
+  assert.match(lockedHtml, /title="Managed deployments are disabled"/)
+  assert.match(lockedHtml, /class="sr-only"[^>]*> — Managed deployments are disabled</)
+  assert.doesNotMatch(lockedHtml, /Virtual machines/)
+  assert.doesNotMatch(lockedHtml, /Applications/)
+  assert.doesNotMatch(lockedHtml, /role="separator"/)
+  assert.doesNotMatch(lockedHtml, /Launch a blank microVM/)
+  assert.doesNotMatch(lockedHtml, /Build and host from a GitHub repository/)
+  assert.doesNotMatch(lockedHtml, /Create a VM from templates/)
+  assert.doesNotMatch(lockedHtml, /Deploy app from templates/)
 })

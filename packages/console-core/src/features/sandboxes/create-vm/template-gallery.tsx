@@ -1,9 +1,8 @@
 import type { TemplateSummary } from '@corevelos/contract'
-import { Check, ChevronDown, Info, Search, X } from 'lucide-react'
+import { Check, ChevronDown, Info, Search } from 'lucide-react'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 
 import { Button } from '../../../components/ui/button'
-import { Field } from '../../../components/ui/field'
 import { Input } from '../../../components/ui/input'
 import { Popover, PopoverContent, PopoverTrigger } from '../../../components/ui/popover'
 import { Skeleton } from '../../../components/ui/skeleton'
@@ -195,8 +194,6 @@ export function TemplateGallery({
   const templates = useTemplates({ kind: 'template' })
   const [query, setQuery] = useState('')
   const [expanded, setExpanded] = useState(false)
-  const [customRequested, setCustomRequested] = useState(false)
-  const customRef = useRef<HTMLInputElement>(null)
   const groupName = useId()
 
   const all = templates.data ?? []
@@ -212,7 +209,6 @@ export function TemplateGallery({
   const selected = value === ''
     ? defaultTemplate
     : all.find((template) => template.templateId === value || template.aliases.includes(value))
-  const customActive = customRequested || (value !== '' && templates.isSuccess && selected === undefined)
 
   const searching = query.trim() !== ''
   let visible = ready
@@ -225,6 +221,7 @@ export function TemplateGallery({
   }
   const hiddenCount = ready.length - visible.length
   const showSearch = totalReady > COLLAPSED_COUNT
+  const showCollapseToggle = expanded && !searching && ready.length > COLLAPSED_COUNT
 
   return (
     <div className="space-y-3">
@@ -257,7 +254,7 @@ export function TemplateGallery({
       ) : templates.isError ? (
         <div className="flex items-center justify-between gap-3 rounded-lg border border-border-subtle px-3.5 py-3">
           <p role="status" className="text-xs text-text-muted">
-            Templates could not load. The deployment default will be used unless you enter an ID.
+            Templates could not load. The deployment default will be used.
           </p>
           <Button size="xs" variant="outline" loading={templates.isFetching} onClick={() => void templates.refetch()}>
             Retry
@@ -273,7 +270,7 @@ export function TemplateGallery({
         <div role="radiogroup" aria-label="Template" className="grid gap-2 sm:grid-cols-2 md:grid-cols-3">
           {visible.map((template) => {
             const card = templateCardModel(template, defaultTemplate?.templateId)
-            const checked = !customActive && selected?.templateId === template.templateId
+            const checked = selected?.templateId === template.templateId
             return (
               <div
                 key={card.id}
@@ -290,10 +287,7 @@ export function TemplateGallery({
                     value={card.id}
                     checked={checked}
                     disabled={disabled}
-                    onChange={() => {
-                      setCustomRequested(false)
-                      onChange(card.id)
-                    }}
+                    onChange={() => onChange(card.id)}
                     className="sr-only"
                   />
                   <span className="relative shrink-0">
@@ -324,83 +318,29 @@ export function TemplateGallery({
         </div>
       )}
 
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        {hiddenCount > 0 ? (
-          <Button
-            type="button"
-            size="xs"
-            variant="ghost"
-            className="-ml-2.5"
-            onClick={() => setExpanded(true)}
-          >
-            <ChevronDown className="size-3.5" aria-hidden />
-            Show all {ready.length} templates
-          </Button>
-        ) : expanded && !searching && ready.length > COLLAPSED_COUNT ? (
-          <Button type="button" size="xs" variant="ghost" className="-ml-2.5" onClick={() => setExpanded(false)}>
-            <ChevronDown className="size-3.5 rotate-180" aria-hidden />
-            Show fewer
-          </Button>
-        ) : (
-          <span />
-        )}
-        {!customActive ? (
-          <Button
-            type="button"
-            size="xs"
-            variant="ghost"
-            className="-mr-2.5 text-text-muted"
-            disabled={disabled}
-            onClick={() => {
-              setCustomRequested(true)
-              // Start from the current choice so its exact ID is visible and editable.
-              if (selected) onChange(selected.templateId)
-              requestAnimationFrame(() => customRef.current?.select())
-            }}
-          >
-            Use a template ID or alias
-          </Button>
-        ) : null}
-      </div>
-
-      {customActive ? (
-        <div className="space-y-1.5">
-          <Field
-            label="Template ID or alias"
-            hint="Any ready template ID, snapshot ID, or workspace alias you can access."
-            error={error}
-            required
-          >
-            {(control) => (
-              <Input
-                {...control}
-                ref={customRef}
-                value={value}
-                disabled={disabled}
-                onChange={(event) => onChange(event.target.value)}
-                placeholder="tpl-…, snap-…, or alias"
-                spellCheck={false}
-                autoComplete="off"
-                autoCapitalize="off"
-                className="h-9 font-mono text-xs"
-              />
-            )}
-          </Field>
-          <Button
-            type="button"
-            size="xs"
-            variant="ghost"
-            className="-ml-2.5 text-text-muted"
-            onClick={() => {
-              setCustomRequested(false)
-              if (selected === undefined) onChange('')
-            }}
-          >
-            <X className="size-3.5" aria-hidden />
-            Choose from the list instead
-          </Button>
+      {hiddenCount > 0 || showCollapseToggle ? (
+        <div className="flex flex-wrap items-center">
+          {hiddenCount > 0 ? (
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              className="-ml-2.5"
+              onClick={() => setExpanded(true)}
+            >
+              <ChevronDown className="size-3.5" aria-hidden />
+              Show all {ready.length} templates
+            </Button>
+          ) : (
+            <Button type="button" size="xs" variant="ghost" className="-ml-2.5" onClick={() => setExpanded(false)}>
+              <ChevronDown className="size-3.5 rotate-180" aria-hidden />
+              Show fewer
+            </Button>
+          )}
         </div>
-      ) : error ? (
+      ) : null}
+
+      {error ? (
         <p role="alert" className="text-xs text-state-error">{error}</p>
       ) : null}
     </div>

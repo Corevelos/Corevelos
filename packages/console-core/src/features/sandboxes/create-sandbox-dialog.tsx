@@ -522,7 +522,7 @@ export function CreateSandboxView({
     { label: 'Name', value: name.trim() || '—', mono: true },
     ...(projectName ? [{ label: 'Project', value: projectName }] : []),
     { label: 'Lifetime', value: lifetimeText },
-    { label: 'Access', value: publicExposure ? 'Public preview links' : 'Private, token required' },
+    { label: 'Access', value: publicExposure ? 'Public preview URL' : 'Private, token required' },
     { label: 'Restarts', value: `${restartOption.summary}${probeSummary ? ` · ${probeSummary}` : ''}` },
     {
       label: 'Storage',
@@ -583,10 +583,9 @@ export function CreateSandboxView({
             <h1>{initialPreset?.title ?? 'Create a VM'}</h1>
             {projectName ? <Badge variant="outline">{projectName}</Badge> : null}
           </div>
-          <p className="mt-0.5 text-xs text-text-muted">
-            {initialPreset?.description ??
-              'An isolated microVM, ready in seconds. Everything is pre-filled — create it now or adjust anything below.'}
-          </p>
+          {initialPreset?.description ? (
+            <p className="mt-0.5 text-xs text-text-muted">{initialPreset.description}</p>
+          ) : null}
         </div>
       </PageHeader>
 
@@ -662,6 +661,7 @@ export function CreateSandboxView({
                 labelledBy={ids.template}
                 title="What should it run?"
                 description="Pick a ready-made environment. You can install anything else once it’s running."
+                className="py-4"
               >
                 <TemplateGallery
                   value={template}
@@ -682,6 +682,7 @@ export function CreateSandboxView({
                 labelledBy={ids.size}
                 title="How much power does it need?"
                 description="CPU, memory, and root disk reserved for this machine."
+                className="py-4"
                 action={
                   sizing.known && sizing.supportsHotplug && effectiveSizeChoice !== 'template' ? (
                     <button
@@ -720,11 +721,6 @@ export function CreateSandboxView({
                   isCustom={isCustomDisk}
                   disabled={pending}
                   error={errors.rootfsSize}
-                  note={
-                    features.billing
-                      ? 'Thin-provisioned NVMe root disk — billed only on actual space used. Files persist across pauses; attach a persistent volume under Advanced settings to keep data after deletion.'
-                      : 'Thin-provisioned root disk. Files persist across pauses; attach a persistent volume under Advanced settings to keep data after deletion.'
-                  }
                   onChange={(diskMib) => {
                     setCustomDiskMib(diskMib)
                     clearFieldError('rootfsSize')
@@ -753,7 +749,8 @@ export function CreateSandboxView({
                 step={3}
                 labelledBy={ids.lifetime}
                 title="How long should it run?"
-                description="Machines that stop on their own never keep running forgotten."
+                description="Run until you stop it, or set an automatic time limit."
+                className="py-4"
               >
                 <div role="radiogroup" aria-label="VM duration mode" className="grid gap-2.5 sm:grid-cols-2">
                   <ChoiceCard
@@ -776,13 +773,6 @@ export function CreateSandboxView({
                     }}
                     icon={InfinityIcon}
                     title="Keep running"
-                    description={
-                      !allowUnlimited
-                        ? features.billing
-                          ? `Requires paid credits. Your current plan caps machines at ${formatCompactDuration(maxTimeoutSeconds)}.`
-                          : `Disabled by policy. Machines are capped at ${formatCompactDuration(maxTimeoutSeconds)}.`
-                        : 'Runs until you stop or delete it. Best for apps and long-lived work.'
-                    }
                   />
                   <ChoiceCard
                     name={`${formId}-lifetime`}
@@ -794,7 +784,6 @@ export function CreateSandboxView({
                     }}
                     icon={Timer}
                     title="Stop automatically"
-                    description="Stops after a set time. Best for experiments, agents and jobs."
                   />
                 </div>
 
@@ -821,7 +810,7 @@ export function CreateSandboxView({
                 ) : null}
 
                 {!unlimited ? (
-                  <div className="mt-3 space-y-4 rounded-lg bg-surface-sunken/60 p-4 ring-1 ring-border-subtle ring-inset motion-safe:animate-[velos-status-in_150ms_ease-out]">
+                  <div className="mt-2.5 space-y-3 rounded-lg border border-border-subtle bg-secondary-bg p-3.5 motion-safe:animate-[velos-status-in_150ms_ease-out]">
                     <div className="space-y-2">
                       <p className="text-xs font-medium text-text-secondary">Stop after</p>
                       <div className="flex flex-wrap items-center gap-2">
@@ -905,16 +894,8 @@ export function CreateSandboxView({
                       <div role="radiogroup" aria-label="When time is up" className="grid gap-2 sm:grid-cols-2">
                         {(
                           [
-                            {
-                              value: true,
-                              title: 'Pause it',
-                              detail: 'Keeps files and memory so you can resume where you left off.',
-                            },
-                            {
-                              value: false,
-                              title: 'Delete it',
-                              detail: 'Removes the machine and frees every resource.',
-                            },
+                            { value: true, title: 'Pause & save' },
+                            { value: false, title: 'Delete VM' },
                           ] as const
                         ).map((option) => {
                           const checked = autoPause === option.value
@@ -922,10 +903,10 @@ export function CreateSandboxView({
                             <label
                               key={String(option.value)}
                               className={cn(
-                                'group flex cursor-pointer items-start gap-2.5 rounded-md px-3 py-2.5 ring-1 ring-inset transition-colors has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-focus-ring',
+                                'group flex min-h-9 cursor-pointer items-center gap-2.5 rounded-lg border px-3 py-2 transition-colors has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-focus-ring',
                                 checked
-                                  ? 'bg-surface-selected ring-border-brand'
-                                  : 'bg-surface-base ring-border-subtle hover:bg-surface-hover',
+                                  ? 'border-border-brand bg-surface-selected'
+                                  : 'border-border-default bg-surface-base hover:border-border-strong hover:bg-surface-hover',
                               )}
                             >
                               <input
@@ -938,24 +919,16 @@ export function CreateSandboxView({
                                 }}
                                 className="sr-only"
                               />
-                              <span className="mt-px">
-                                <SelectionDot selected={checked} />
-                              </span>
-                              <span className="min-w-0">
-                                <span className="block text-sm font-medium text-text-primary">{option.title}</span>
-                                <span className="mt-0.5 block text-xs leading-relaxed text-text-muted">{option.detail}</span>
-                              </span>
+                              <SelectionDot selected={checked} />
+                              <span className="text-sm font-medium text-text-primary">{option.title}</span>
                             </label>
                           )
                         })}
                       </div>
                       {autoPause ? (
-                        <div className="flex items-center justify-between gap-3 pt-1">
-                          <label htmlFor={`${formId}-auto-resume`} className="min-w-0 cursor-pointer">
-                            <span className="block text-sm text-text-primary">Wake up on visit</span>
-                            <span className="block text-xs text-text-muted">
-                              Resume automatically when someone opens one of its preview links.
-                            </span>
+                        <div className="flex items-center justify-between gap-3 border-t border-border-subtle pt-2.5">
+                          <label htmlFor={`${formId}-auto-resume`} className="min-w-0 cursor-pointer text-xs font-medium text-text-secondary">
+                            Wake up on preview visit
                           </label>
                           <Switch
                             id={`${formId}-auto-resume`}
@@ -976,7 +949,8 @@ export function CreateSandboxView({
                 step={4}
                 labelledBy={ids.access}
                 title="Who can reach it?"
-                description="Controls who can open preview links to ports on this machine."
+                description="Choose whether preview URLs stay private or open to anyone with the link."
+                className="py-4"
               >
                 <div role="radiogroup" aria-label="Preview access" className="grid gap-2.5 sm:grid-cols-2">
                   <ChoiceCard
@@ -987,7 +961,6 @@ export function CreateSandboxView({
                     icon={Lock}
                     title="Private"
                     badge={<Badge variant="brand">Recommended</Badge>}
-                    description="Preview links require an access token, so only people you share it with can open them."
                   />
                   <ChoiceCard
                     name={`${formId}-access`}
@@ -995,8 +968,7 @@ export function CreateSandboxView({
                     checked={publicExposure}
                     onSelect={() => setPublicExposure(true)}
                     icon={Globe}
-                    title="Public"
-                    description="Anyone with a preview link can open exposed ports. Use for demos and public apps."
+                    title="Public preview URL"
                   />
                 </div>
               </FormSection>
@@ -1187,9 +1159,9 @@ export function CreateSandboxView({
           </div>
 
           {/* Summary rail — what will be created, and the one button that does it */}
-          <aside aria-label="Launch summary" className="space-y-4 lg:sticky lg:top-4">
+          <aside aria-label="Launch summary" className="space-y-3 lg:sticky lg:top-4">
             <div className="rounded-xl border border-border-default bg-secondary-bg">
-              <div className="border-b border-border-subtle p-4">
+              <div className="border-b border-border-subtle px-3.5 py-3">
                 <div className="flex items-center justify-between gap-2">
                   <h2 className="text-sm font-semibold text-text-primary">Summary</h2>
                   <span
@@ -1210,17 +1182,17 @@ export function CreateSandboxView({
                   </span>
                 </div>
 
-                <div className="mt-3 flex items-center gap-3">
+                <div className="mt-2.5 flex items-center gap-2.5">
                   <TemplateIconTile
                     id={templateCard?.iconId ?? 'image'}
-                    size="md"
+                    size="sm"
                     tone={templateCard?.tag === 'Snapshot' ? 'snapshot' : 'image'}
                   />
                   <div className="min-w-0">
-                    <p className="truncate text-sm font-medium text-text-primary" title={templateSummary}>
+                    <p className="truncate text-sm font-medium leading-tight text-text-primary" title={templateSummary}>
                       {templateSummary}
                     </p>
-                    <p data-numeric className="truncate text-xs text-text-muted">
+                    <p data-numeric className="mt-0.5 truncate text-xs leading-tight text-text-muted">
                       {selectedSize
                         ? `${selectedSize.name} · ${formatFullSizeSpec(selectedSize, effectiveDiskMib)}`
                         : `Template default${templateBaseSpec ? ` · ${templateBaseSpec}` : ''}`}
@@ -1229,9 +1201,9 @@ export function CreateSandboxView({
                 </div>
               </div>
 
-              <dl className="divide-y divide-border-subtle px-4 text-xs">
+              <dl className="space-y-1.5 px-3.5 py-2.5 text-xs">
                 {summaryRows.map(({ label, value, mono }) => (
-                  <div key={label} className="flex items-start justify-between gap-3 py-2.5">
+                  <div key={label} className="flex items-baseline justify-between gap-3 leading-snug">
                     <dt className="shrink-0 text-text-muted">{label}</dt>
                     <dd
                       className={cn(
@@ -1253,7 +1225,7 @@ export function CreateSandboxView({
                 timeoutSeconds: resolvedSeconds,
               })}
 
-              <div className="space-y-3 border-t border-border-subtle p-4">
+              <div className="space-y-2 border-t border-border-subtle px-3.5 py-3">
                 {failure ? (
                   <ErrorAlert failure={failure} />
                 ) : errors.projectId ? (
@@ -1263,7 +1235,7 @@ export function CreateSandboxView({
                 <Button
                   type="submit"
                   variant="primary"
-                  size="lg"
+                  size="md"
                   className="w-full justify-center"
                   loading={pending}
                 >
@@ -1282,15 +1254,15 @@ export function CreateSandboxView({
                 <Button
                   type="button"
                   variant="ghost"
-                  size="sm"
-                  className="w-full justify-center"
+                  size="xs"
+                  className="w-full justify-center text-text-muted hover:text-text-primary"
                   disabled={pending}
                   onClick={onClose}
                 >
                   Cancel
                 </Button>
-                <p className="text-xs leading-relaxed text-text-muted">
-                  Access, restart policy and health check are fixed once the VM boots.
+                <p className="text-center text-[0.7rem] leading-snug text-text-faint">
+                  Access, restarts, and health checks are fixed after boot.
                 </p>
               </div>
             </div>

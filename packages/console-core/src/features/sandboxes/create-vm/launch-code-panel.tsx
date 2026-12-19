@@ -64,16 +64,14 @@ export function LaunchCodePanel({ payload }: { payload: CreateSandboxBodyInput }
             return !current
           })
         }}
-        className="flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-4 py-3 text-left transition-colors hover:bg-surface-hover"
+        className="flex w-full cursor-pointer items-center gap-2 rounded-xl px-3.5 py-2.5 text-left transition-colors hover:bg-surface-hover"
       >
-        <Code2 className="size-4 shrink-0 text-text-muted" aria-hidden />
-        <span className="min-w-0 flex-1">
-          <span className="block text-sm font-medium text-text-primary">Create with the API</span>
-          <span className="block text-xs text-text-muted">Same launch as cURL, JavaScript or Python</span>
-        </span>
+        <Code2 className="size-3.5 shrink-0 text-text-muted" aria-hidden />
+        <span className="min-w-0 flex-1 text-xs font-medium text-text-primary">Create with the API</span>
+        <span className="shrink-0 text-[0.7rem] text-text-faint">cURL · JS · Py</span>
         <ChevronRight
           className={cn(
-            'size-4 shrink-0 text-text-faint motion-safe:transition-transform motion-safe:duration-150',
+            'size-3.5 shrink-0 text-text-faint motion-safe:transition-transform motion-safe:duration-150',
             open && 'rotate-90',
           )}
           aria-hidden

@@ -96,13 +96,13 @@ export function RootDiskPicker({
   return (
     <div
       data-root-disk-picker
-      className="mt-3 space-y-2.5 rounded-lg bg-surface-sunken/60 p-3.5 ring-1 ring-border-subtle ring-inset"
+      className="mt-2.5 space-y-2 rounded-lg border border-border-subtle bg-secondary-bg px-3.5 py-2.5"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
           <HardDrive className="size-3.5 shrink-0 text-text-muted" aria-hidden />
-          <span className="text-xs font-medium text-text-secondary">Root disk</span>
-          <span data-numeric className="font-mono text-xs font-medium tabular-nums text-text-primary">
+          <span className="text-xs font-medium text-text-primary">Root disk</span>
+          <span data-numeric className="font-mono text-xs font-medium tabular-nums text-text-secondary">
             {currentLabel}
           </span>
           {!isCustom && sizeName && sizeDefaultDiskMib !== undefined ? (
@@ -179,7 +179,7 @@ export function RootDiskPicker({
             disabled={disabled}
             aria-label="Custom root disk size in GB"
             aria-invalid={activeError ? true : undefined}
-            aria-describedby={hintId}
+            aria-describedby={note ? hintId : undefined}
             value={inputValue}
             onChange={(event) => {
               const cleaned = event.target.value.replace(/[^\d]/g, '')

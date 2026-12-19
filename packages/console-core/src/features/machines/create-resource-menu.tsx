@@ -1,16 +1,15 @@
-import { ChevronDown, GitBranch, Layers, LayoutGrid, Lock, Plus, Terminal, type LucideIcon } from 'lucide-react'
+import { ArrowRight, ChevronDown, Lock, Plus, Terminal } from 'lucide-react'
+import type { ComponentType, SVGProps } from 'react'
 
 import { Button } from '../../components/ui/button'
 import {
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuGroup,
   DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '../../components/ui/dropdown-menu'
 import { cn } from '../../lib/utils'
+import { GitHubMark } from '../networking/deploy/github-mark'
 
 export interface CreateMenuAvailabilityInput {
   hasProject: boolean
@@ -28,13 +27,11 @@ export interface CreateMenuOptionState {
 
 export interface CreateMenuAvailability {
   createVm: CreateMenuOptionState
-  createVmFromTemplates: CreateMenuOptionState
   deployAppFromGithub: CreateMenuOptionState
-  deployAppFromTemplates: CreateMenuOptionState
 }
 
 /**
- * Computes availability and inline lock reasons for every entry in `+ Create new`.
+ * Computes availability and lock reasons for every entry in `+ Create new`.
  *
  * Kept pure so the machines page and node tests share one source of truth across
  * archived projects, workspace scope, loading states, and disabled capabilities.
@@ -68,122 +65,109 @@ export function resolveCreateMenuAvailability({
 
   return {
     createVm: vmState,
-    createVmFromTemplates: vmState,
     deployAppFromGithub: deployFromGithubReason
       ? { disabled: true, reason: deployFromGithubReason }
-      : { disabled: false },
-    deployAppFromTemplates: deployBaseReason
-      ? { disabled: true, reason: deployBaseReason }
       : { disabled: false },
   }
 }
 
+type MenuIcon = ComponentType<SVGProps<SVGSVGElement>>
+
 interface MenuOptionRowProps {
-  icon: LucideIcon
+  icon: MenuIcon
   title: string
-  description: string
   state: CreateMenuOptionState
   onSelect: () => void
 }
 
-function MenuOptionRow({ icon: Icon, title, description, state, onSelect }: MenuOptionRowProps) {
-  return (
+function MenuOptionRow({ icon: Icon, title, state, onSelect }: MenuOptionRowProps) {
+  const item = (
     <DropdownMenuItem
       disabled={state.disabled}
       onSelect={onSelect}
       className={cn(
-        'group/create-item flex cursor-pointer items-start gap-2.5 rounded-md px-2.5 py-2 outline-none focus:outline-none focus-visible:outline-none',
+        'group/create-item flex min-h-10 cursor-pointer items-center gap-2.5 rounded-lg px-2 py-1.5 outline-none transition-colors focus:outline-none focus-visible:outline-none [&_svg]:text-current',
         'data-highlighted:bg-secondary-bg-hover data-highlighted:text-text-primary',
+        'data-disabled:opacity-50',
       )}
     >
       <span
         aria-hidden
-        className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-md border border-border-subtle bg-transparent text-text-muted transition-colors group-data-highlighted/create-item:border-border-default group-data-highlighted/create-item:bg-secondary-bg group-data-highlighted/create-item:text-text-primary"
+        className={cn(
+          'flex size-7 shrink-0 items-center justify-center rounded-md border border-border-subtle bg-surface-base text-text-muted transition-colors duration-150',
+          'group-data-highlighted/create-item:border-border-default group-data-highlighted/create-item:text-tone-brand',
+        )}
       >
-        <Icon className="size-3.5 text-current" />
+        <Icon className="size-3.5" />
       </span>
-      <span className="min-w-0 flex-1">
-        <span className="block text-sm leading-snug font-medium text-text-primary">{title}</span>
-        <span className="block text-xs leading-snug text-text-muted">
-          {state.disabled && state.reason ? state.reason : description}
-        </span>
+
+      <span className="min-w-0 flex-1 whitespace-nowrap text-sm font-medium tracking-[-0.01em] text-text-primary">
+        {title}
       </span>
+
       {state.disabled ? (
-        <Lock className="mt-1 size-3.5 shrink-0 text-text-faint" aria-hidden />
-      ) : null}
+        <>
+          <span aria-hidden className="ml-2 flex shrink-0 items-center text-text-faint">
+            <Lock className="size-3.5" />
+          </span>
+          {state.reason ? <span className="sr-only"> — {state.reason}</span> : null}
+        </>
+      ) : (
+        <span
+          aria-hidden
+          className="ml-2 flex shrink-0 -translate-x-0.5 items-center text-text-faint opacity-0 transition-all duration-150 motion-reduce:transition-none group-data-highlighted/create-item:translate-x-0 group-data-highlighted/create-item:text-text-secondary group-data-highlighted/create-item:opacity-100"
+        >
+          <ArrowRight className="size-3.5" />
+        </span>
+      )}
     </DropdownMenuItem>
   )
+
+  if (state.disabled && state.reason) {
+    return (
+      <div className="cursor-not-allowed" title={state.reason}>
+        {item}
+      </div>
+    )
+  }
+
+  return item
 }
 
 export interface CreateResourceMenuItemsProps {
   availability: CreateMenuAvailability
   onCreateVm: () => void
-  onCreateVmFromTemplates: () => void
   onDeployAppFromGithub: () => void
-  onDeployAppFromTemplates: () => void
 }
 
-/** Grouped list items, exported cleanly so SSR tests can verify options directly. */
+/** Compact single-line action list, exported cleanly so SSR tests can verify options directly. */
 export function CreateResourceMenuItems({
   availability,
   onCreateVm,
-  onCreateVmFromTemplates,
   onDeployAppFromGithub,
-  onDeployAppFromTemplates,
 }: CreateResourceMenuItemsProps) {
   return (
-    <>
-      <DropdownMenuGroup>
-        <DropdownMenuLabel className="px-2.5 pt-1 pb-1 text-[0.75rem] font-medium tracking-wide text-text-faint uppercase">
-          Virtual machines
-        </DropdownMenuLabel>
-        <MenuOptionRow
-          icon={Terminal}
-          title="Create a VM"
-          description="Launch a blank microVM on the default image"
-          state={availability.createVm}
-          onSelect={onCreateVm}
-        />
-        <MenuOptionRow
-          icon={Layers}
-          title="Create a VM from templates"
-          description="Start from agent images or saved snapshots"
-          state={availability.createVmFromTemplates}
-          onSelect={onCreateVmFromTemplates}
-        />
-      </DropdownMenuGroup>
-
-      <DropdownMenuSeparator className="my-1.5" />
-
-      <DropdownMenuGroup>
-        <DropdownMenuLabel className="px-2.5 pt-1 pb-1 text-[0.75rem] font-medium tracking-wide text-text-faint uppercase">
-          Applications
-        </DropdownMenuLabel>
-        <MenuOptionRow
-          icon={GitBranch}
-          title="Deploy app from GitHub"
-          description="Build and host from a GitHub repository"
-          state={availability.deployAppFromGithub}
-          onSelect={onDeployAppFromGithub}
-        />
-        <MenuOptionRow
-          icon={LayoutGrid}
-          title="Deploy app from templates"
-          description="One-click curated apps with managed HTTPS"
-          state={availability.deployAppFromTemplates}
-          onSelect={onDeployAppFromTemplates}
-        />
-      </DropdownMenuGroup>
-    </>
+    <div className="flex flex-col gap-1">
+      <MenuOptionRow
+        icon={Terminal}
+        title="Create a VM"
+        state={availability.createVm}
+        onSelect={onCreateVm}
+      />
+      <MenuOptionRow
+        icon={GitHubMark}
+        title="Deploy app from GitHub"
+        state={availability.deployAppFromGithub}
+        onSelect={onDeployAppFromGithub}
+      />
+    </div>
   )
 }
 
 export function CreateResourceMenu({
   availability,
   onCreateVm,
-  onCreateVmFromTemplates,
   onDeployAppFromGithub,
-  onDeployAppFromTemplates,
 }: CreateResourceMenuItemsProps) {
   return (
     <DropdownMenu>
@@ -192,26 +176,27 @@ export function CreateResourceMenu({
           type="button"
           variant="primary"
           size="sm"
-          className="gap-1.5 outline-none focus:outline-none focus-visible:outline-none data-[state=open]:bg-primary-active"
+          className="group/create-trigger gap-1.5 outline-none focus:outline-none focus-visible:outline-none data-[state=open]:bg-primary-active"
           aria-label="Create new resource"
         >
           <Plus className="size-4 shrink-0" aria-hidden />
           <span>Create new</span>
-          <ChevronDown className="size-3.5 shrink-0 opacity-85" aria-hidden />
+          <ChevronDown
+            className="size-3.5 shrink-0 opacity-85 transition-transform duration-150 motion-reduce:transition-none group-data-[state=open]/create-trigger:rotate-180"
+            aria-hidden
+          />
         </Button>
       </DropdownMenuTrigger>
 
       <DropdownMenuContent
         align="end"
-        sideOffset={8}
-        className="w-76 max-w-[calc(100vw-2rem)] rounded-lg border border-border-default bg-surface-base p-1.5 ring-0 outline-none focus:outline-none focus-visible:outline-none"
+        sideOffset={6}
+        className="w-max min-w-60 max-w-[calc(100vw-2rem)] rounded-xl border border-border-default bg-secondary-bg p-1.5 shadow-overlay ring-0 outline-none focus:outline-none focus-visible:outline-none"
       >
         <CreateResourceMenuItems
           availability={availability}
           onCreateVm={onCreateVm}
-          onCreateVmFromTemplates={onCreateVmFromTemplates}
           onDeployAppFromGithub={onDeployAppFromGithub}
-          onDeployAppFromTemplates={onDeployAppFromTemplates}
         />
       </DropdownMenuContent>
     </DropdownMenu>

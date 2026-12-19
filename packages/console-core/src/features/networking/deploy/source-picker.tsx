@@ -695,7 +695,7 @@ function PublicRepository({
 
   return (
     <form
-      className="space-y-4 rounded-xl border border-border-default bg-surface-base p-5"
+      className="space-y-3.5 rounded-xl border border-border-default bg-surface-base p-4 sm:p-5"
       onSubmit={(event) => {
         event.preventDefault()
         event.stopPropagation()
@@ -709,8 +709,7 @@ function PublicRepository({
             <h2 className="text-sm font-semibold tracking-tight text-text-primary">Public Git URL</h2>
           </div>
           <p className="mt-1 text-xs leading-relaxed text-text-muted">
-            Deploy any public GitHub repository without connecting an account. Corevelos detects your stack, builds with
-            Railpack or your Dockerfile, and detects the web port automatically.
+            Built with Railpack or your Dockerfile — stack and web port are detected automatically.
           </p>
         </div>
         {githubAppAvailable ? (

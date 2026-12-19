@@ -165,6 +165,8 @@ test('Import step places 3 source tabs (GitHub, Container image, Apps) above the
   const html = await render({ initialPreset: { id: 'github', title: 'Deploy app from GitHub', defaultSource: 'github' } })
   assert.doesNotMatch(html, /role="dialog"/)
   assert.match(html, />Deploy app from GitHub</)
+  assert.doesNotMatch(html, /Import a repository and we/)
+  assert.doesNotMatch(html, /Connect a GitHub repository or enter a public repository URL/)
   assert.match(html, />Deploy from</)
   assert.match(html, /aria-label="Deployment source"/)
   assert.match(html, /aria-label="Deploy steps"/)
@@ -287,10 +289,13 @@ test('Configure step shows source, plain-language access, env editor, collapsed 
   assert.match(html, /data-root-disk-picker/)
   assert.doesNotMatch(html, /Ephemeral root disk is 6 GB/)
 
-  // Name is pre-filled from the repository; public web access is the default.
+  // Name is pre-filled from the repository; public web access is the default (compact single-line cards without subtitles).
   assert.match(html, /value="storefront"/)
   assert.match(html, />Public web URL</)
   assert.match(html, />Most apps</)
+  assert.match(html, /Choose an app name and how people or services reach it\./)
+  assert.doesNotMatch(html, /Thin-provisioned/)
+  assert.doesNotMatch(html, /Web apps, APIs and WebSockets with a stable HTTPS address\.<\/span>/)
   // Env editor empty state with paste tip, secrets explained.
   assert.match(html, /paste a whole/)
   assert.match(html, /Secrets are encrypted and write-only after saving\./)

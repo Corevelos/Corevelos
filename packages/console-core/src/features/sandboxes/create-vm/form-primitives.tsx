@@ -117,8 +117,16 @@ export function ChoiceCard({
   className?: string
   tooltip?: string
 }) {
+  const compact = description === undefined || description === null || description === false
   return (
-    <label title={tooltip} className={cn(choiceCardClassName(checked, disabled), 'items-start gap-3 p-3.5', className)}>
+    <label
+      title={tooltip}
+      className={cn(
+        choiceCardClassName(checked, disabled),
+        compact ? 'min-h-11 items-center gap-2.5 px-3 py-2.5' : 'items-start gap-3 p-3.5',
+        className,
+      )}
+    >
       <input
         type="radio"
         name={name}
@@ -132,13 +140,14 @@ export function ChoiceCard({
         <span
           aria-hidden
           className={cn(
-            'flex size-8 shrink-0 items-center justify-center rounded-md ring-1 ring-inset transition-colors',
+            'flex shrink-0 items-center justify-center rounded-md ring-1 ring-inset transition-colors',
+            compact ? 'size-7' : 'size-8',
             checked
               ? 'bg-brand-500/14 text-tone-brand ring-brand-500/30'
               : 'bg-surface-hover text-text-muted ring-border-subtle',
           )}
         >
-          <Icon className="size-4" aria-hidden />
+          <Icon className={compact ? 'size-3.5' : 'size-4'} aria-hidden />
         </span>
       ) : null}
       <span className="min-w-0 flex-1">
@@ -146,7 +155,7 @@ export function ChoiceCard({
           <span className="text-sm font-medium text-text-primary">{title}</span>
           {badge}
         </span>
-        {description ? (
+        {!compact ? (
           <span className="mt-1 block text-xs leading-relaxed text-text-muted">{description}</span>
         ) : null}
       </span>

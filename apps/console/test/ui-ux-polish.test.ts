@@ -456,7 +456,7 @@ test('All sidebar pages match /machines PageHeader text-xl heading size and avoi
     const pages: readonly { name: string; title: string; html: string; createPattern?: RegExp; forbidden?: RegExp }[] = [
       {
         name: 'MachinesPage',
-        title: 'Machines',
+        title: 'VMs',
         html: await renderWithRouter(() =>
           createElement(QueryClientProvider, { client: queryClient }, createElement(MachinesPage, { search: {} })),
         ),
@@ -561,6 +561,7 @@ test('All sidebar pages match /machines PageHeader text-xl heading size and avoi
         assert.doesNotMatch(page.html, page.forbidden, `${page.name} must not render a duplicate empty-state CTA`)
       }
     }
+    assert.match(pages[0]!.html, /Virtual machines can run AI agents and host apps\./)
 
     // Inner panels also avoid duplicate empty-state create/deploy/snapshot buttons.
     const sandbox = SandboxSchema.parse({

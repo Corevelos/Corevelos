@@ -51,7 +51,6 @@ export function MachinesPage({ search }: { search: MachinesPageSearch }) {
 const GITHUB_DEPLOY_PRESET: DeployApplicationInitialPreset = {
   id: 'github',
   title: 'Deploy app from GitHub',
-  description: 'Connect a GitHub repository or enter a public repository URL.',
   defaultSource: 'github',
 }
 
@@ -470,7 +469,7 @@ function ProjectResources({ search }: { search: MachinesPageSearch }) {
           </>
         ) : (
           <>
-            <div><h1>Machines</h1><p>Machines can run AI agents and host apps.</p></div>
+            <div><h1>VMs</h1><p>Virtual machines can run AI agents and host apps.</p></div>
             <CreateResourceMenu
               availability={createMenuAvailability}
               onCreateVm={() => {
@@ -480,28 +479,10 @@ function ProjectResources({ search }: { search: MachinesPageSearch }) {
                   search: previous => ({ ...previous, create: 'vm', deploy: undefined, deployGitHub: undefined, quickstart: undefined }),
                 })
               }}
-              onCreateVmFromTemplates={() => {
-                if (search.project && project && search.project !== active.activeProjectId) {
-                  active.select(project.id)
-                }
-                void navigate({
-                  to: '/templates',
-                  search: { type: 'images', source: 'all', kind: 'template' },
-                })
-              }}
               onDeployAppFromGithub={() => {
                 if (!guardUsage('deploy-app')) return
                 setDeployPreset(GITHUB_DEPLOY_PRESET)
                 void navigate({ search: previous => ({ ...previous, deploy: 'github', quickstart: undefined }) })
-              }}
-              onDeployAppFromTemplates={() => {
-                if (search.project && project && search.project !== active.activeProjectId) {
-                  active.select(project.id)
-                }
-                void navigate({
-                  to: '/templates',
-                  search: { type: 'apps', source: 'all', kind: 'template' },
-                })
               }}
             />
           </>
