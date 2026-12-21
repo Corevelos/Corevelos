@@ -367,6 +367,19 @@ export async function startInMemoryCubeDouble(
       return res.end()
     }
 
+    const networkMatch = /^\/sandboxes\/([^/]+)\/network$/.exec(path)
+    if (method === 'PUT' && networkMatch) {
+      const id = decodeURIComponent(networkMatch[1]!)
+      const entry = driver.sandboxes.get(id)
+      if (!entry) return sendJson(res, 404, { message: 'sandbox not found' })
+      if (entry.info.state !== 'running') {
+        return sendJson(res, 409, { message: 'sandbox is not running' })
+      }
+      await readJsonBody(req)
+      res.writeHead(204)
+      return res.end()
+    }
+
     // Commit sandbox -> template (Corevelos-runtime CubeAPI v0.9.0+)
     const commitMatch = /^\/sandboxes\/([^/]+)\/commit$/.exec(path)
     if (method === 'POST' && commitMatch) {
@@ -401,7 +414,7 @@ export async function startInMemoryCubeDouble(
     if (method === 'POST' && createSnapMatch) {
       const sandboxID = decodeURIComponent(createSnapMatch[1]!)
       snapSeq += 1
-      const snapshotID = `snap_oss_${snapSeq}`
+      const snapshotID = `snap-oss-${snapSeq}`
       const rec = { snapshotID, sandboxID, createdAt: new Date().toISOString() }
       snapshots.set(snapshotID, rec)
       return sendJson(res, 201, rec)
@@ -469,6 +482,7 @@ export async function startInMemoryCubeDouble(
       const idx = templates.findIndex((t) => t.templateID === id)
       if (idx >= 0) templates.splice(idx, 1)
       templateDetails.delete(id)
+      snapshots.delete(id)
       res.writeHead(204)
       return res.end()
     }

@@ -40,10 +40,13 @@ Use `corevelos` for response envelopes and general recovery. Tool registration d
 Diagnose unhealthy VMs in order: control-plane state & deadline → command exit/kernel error → guest app logs → network/limits/funding evidence. A missing or forbidden metric never justifies restarting a healthy VM.
 
 ## 4. Account Billing Tools (When Exposed)
-The default `agent` MCP profile excludes the five account billing tools; `full` or `--group billing` may register them (API authorization still applies):
+The default `agent` MCP profile excludes the eight billing-group tools (`billing` group); `full` or `--group billing` registers them (API authorization still applies):
 - `get_billing_account`: Workspace billing state.
+- `get_billing_wallet`: Prepaid wallet balance, pending accrued usage, and active tier entitlements.
+- `get_billing_tiers`: Available tiers, entitlements, and credit packs.
 - `get_billing_rates`: Current metering rates and units.
 - `get_usage` / `get_usage_breakdown`: Optional UTC `from`/`to` ISO timestamps (`periodStart`/`periodEnd` returned); breakdown groups are **gross** of account allowances.
 - `get_billing_estimate`: Current estimate, admission gate, and plan (read-only — never triggers checkout).
+- `byoc_list_invoices`: Monthly per-node BYOC invoices.
 
 Always keep currency, units, period, and scope explicit. Never equate estimates, gross usage, allowances, available balance, and settled charges.

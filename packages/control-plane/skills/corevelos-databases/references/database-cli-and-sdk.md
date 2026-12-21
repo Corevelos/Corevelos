@@ -14,7 +14,7 @@
 | Credentials | `corevelos database connection-string <databaseId> [--show-password]` · `rotate-password <databaseId> [--show-password]` | Masked unless `--show-password` |
 | Backups & Restore | `corevelos database backups <databaseId>` · `backup-create <databaseId> [--type full\|diff\|incr] [--label <text>]` · `restore <databaseId> <targetName> (--backup-id <dbb_...> \| --point-in-time <iso>) [--show-password]` | Physical pgBackRest + PITR |
 | Extensions | `corevelos database extensions <databaseId>` · `extension-enable <databaseId> <name> [--schema <schema>]` · `extension-disable <databaseId> <name>` | Curated PostgreSQL 17 extensions |
-| Studio SQL & Tables | `corevelos database tables <databaseId> [--schema <schema>]` · `database query <databaseId> <sql> [--read-only] [--max-rows <n>] [--timeout-ms <n>]` | JSON results |
+| Studio SQL & Tables | `corevelos database tables <databaseId> [--schema <schema>]` · `database table-rows <databaseId> <tableName> [--schema <s>] [--limit <n>] [--offset <n>] [--order-by <col>] [--order-dir asc\|desc]` · `database row-insert <databaseId> <tableName> --values <json> [--schema <s>]` · `database row-update <databaseId> <tableName> --pk <json> --values <json> [--schema <s>]` · `database row-delete <databaseId> <tableName> --pk <json> [--schema <s>]` · `database query <databaseId> <sql> [--read-only] [--max-rows <n>] [--timeout-ms <n>]` | JSON results |
 | Telemetry | `corevelos database metrics <databaseId>` · `database logs <databaseId> [--tail <1-500>]` | Live metrics and log tail |
 
 ## 2. TypeScript & Python SDK Surface

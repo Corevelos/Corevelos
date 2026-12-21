@@ -33,7 +33,9 @@ Load only the specific skill(s) needed for the next step:
 | Pause/resume, idle auto-pause/wake & TTLs, `full`/`fs-only` snapshots, rollback, forks, persistent volumes | `corevelos-state` |
 | Previews, signed preview URLs, scoped browser tokens (`cvs_...`), exposed TCP ports, outbound L7 egress policy | `corevelos-networking` |
 | Engineer, capture, import OCI, rebuild, verify, or alias reusable templates (load before allocating) | `corevelos-templates` |
-| App Hosting (`https`/`private`/`tcp`/`worker`), GitHub/OCI/template deploys, encrypted `.env` revisions, rollbacks | `corevelos-hosting` |
+| App Hosting (`https`/`private`/`tcp`/`worker`), custom domains, VM binding, GitHub/OCI/template deploys, encrypted `.env` revisions, registries, rollbacks | `corevelos-hosting` |
+| Live Linux Desktop Studio (noVNC, screenshots, mouse/keyboard/AT-SPI2, Opensky, approvals, Auto AI vs BYOK) | `corevelos-desktop` |
+| Self-Serve BYOC Linux KVM compute nodes, enrollment tokens, draining, invoices, and BYOC sandboxes | `corevelos-byoc` |
 | Recurring 5-field UTC cron schedules, signed HMAC-SHA256 webhooks, deliveries, secret rotation | `corevelos-automation` |
 | 10+ parallel sandboxes, RL/eval sweeps, multi-tenant SaaS SDKs, E2B facade, headless agent backends | `corevelos-evals-and-sdks` |
 | Identity, workspaces/projects, `get_limits`, `429`/`402`/`quota_exceeded` blockers, VM metrics/logs/cost, billing reads | `corevelos-account` |

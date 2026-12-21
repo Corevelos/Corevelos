@@ -13,9 +13,9 @@ Use `corevelos` for auth checks and idempotency discipline. Distinguish **App Ho
 
 ## 1. Choose Surface & Inspect First
 
-- **CLI (`corevelos hosting ...`):** Full lifecycle for services (`create`/`get`/`list`/`delete`/`stop`/`resize`), deploys (`deploy`/`redeploy`/`retry-runtime`/`rollback`/`cancel`), OCI digest resolution (`image-resolve`), 1-click catalog (`catalog`/`deploy-catalog`), logs, build logs, and encrypted `.env` revision management (emits JSON by default except `hosting logs` raw tail and `hosting env-revoke`).
-- **TypeScript & Python SDKs (`new Hosting(client)` / `Hosting(client)`):** Mirror every CLI operation plus `patchEnvironment`, `setSource`/`deleteSource`, registries, custom domains, and GitHub installation/repo/branch/public-repo discovery.
-- **MCP:** Self-hosted OSS MCP exposes read-only `list_hosted_services` / `get_hosted_service`; Cloud MCP currently omits hosting mutations. When mutation tools are not registered in MCP, use the CLI, TS SDK, or Console rather than inventing MCP tools.
+- **CLI (`corevelos hosting ...`):** Full lifecycle for services (`create`/`get`/`list`/`delete`/`stop`/`resize`), VM binding & private clients (`bind`/`client-create`/`client-revoke`), custom domains (`domains`/`domain-add`/`domain-check`/`domain-dns-connect`/`domain-delete`), deploys (`deploy`/`redeploy`/`retry-runtime`/`rollback`/`cancel`), GitHub sources & discovery (`source-set`/`source-delete`/`github-*`), private registries (`registries`/`registry-set`/`registry-delete`), OCI digest resolution (`image-resolve`), 1-click catalog (`catalog`/`deploy-catalog`), logs, build logs, and encrypted `.env` revision management (`env`/`env-set`/`env-unset`/`env-import`/`env-revisions`/`env-revoke`/`env-revoke-older`).
+- **TypeScript & Python SDKs (`new Hosting(client)` / `Hosting(client)`):** Mirror every CLI operation plus `completeDnsConnect` / callback helpers where applicable.
+- **MCP (`hosting` group):** Both self-hosted OSS `/mcp` and Cloud MCP expose the full `hosting` tool family (`list_hosted_services`, `get_hosted_service`, `create_hosted_service`, `delete_hosted_service`, `stop_hosted_service`, `resize_hosted_service`, `deploy_hosted_service`, `redeploy_hosted_service`, `bind_hosted_service`, `unbind_hosted_service`, `rotate_hosted_client_config`, `revoke_hosted_client_config`, `list_hosted_domains`, `add_hosted_domain`, `check_hosted_domain`, `dns_connect_hosted_domain`, `delete_hosted_domain`, `get_hosted_environment`, `patch_hosted_environment`, `import_hosted_environment`, `list_hosted_registries`, `put_hosted_registry`, `delete_hosted_registry`, `set_hosted_service_source`, `delete_hosted_service_source`, `list_github_*`, `resolve_hosted_image`, `list_hosted_catalog`, `deploy_hosted_catalog_app`). Private client and manual connector tokens are never returned in MCP output (pass `secretSandboxId` to write a `0600` file directly into an authorized VM).
 
 Always inspect existing services first:
 ```bash
@@ -31,6 +31,7 @@ corevelos hosting list --project <projectId>
    Supported modes: `https` (HTTP/S public ingress), `private` (internal-only), `tcp` (raw TCP), `worker` (background process without ingress). Optional `--cpu` (millicores), `--memory` (MiB), and `--rootfs-size` (scale-up-only `512Mi` multiple such as `"10Gi"` or `"20Gi"`) can be set on create, per release (`hosting deploy`), or adjusted later via `corevelos hosting resize <serviceId>`.
 2. **Inspect & stage environment revisions (secrets stay encrypted at rest):**
    - `corevelos hosting env <serviceId>` reads the current draft with `secret` values withheld.
+   - `corevelos hosting env-set <serviceId> <name> [<value> | --stdin] [--visible]` and `corevelos hosting env-unset <serviceId> <name>` edit or remove single keys cleanly using optimistic concurrency (requires an interactive project admin/owner session; API keys receive `403 forbidden`).
    - `corevelos hosting env-import <serviceId> ./.env` stages keys as encrypted **`secret`** entries by default (pass `--visible` only for non-secret `variable` entries). Input file limit: 64 KiB UTF-8.
    - BuildKit passes staged variables as BuildKit secrets during source builds (never baked into image layers or history; `secret` values are redacted from build logs, including base64 form). Note: client-side framework variables (`NEXT_PUBLIC_*`, `VITE_*`) are inlined into bundles by those frameworks by design.
 
@@ -73,6 +74,24 @@ corevelos hosting deploy <serviceId> --template <templateId> --command '["node",
    - Revoke one revision (and cancel pending deploys referencing it): `corevelos hosting env-revoke <serviceId> <revisionId>`.
    - After rotating secrets and verifying a new live release, revoke superseded revisions: `corevelos hosting env-revoke-older <serviceId> <keepRevision>`.
 
-## 5. Verification Before Reporting Done
+## 5. Custom Domains, Existing VM Binding & Registries
+
+- **Custom domains (`https` services):**
+  ```bash
+  corevelos hosting domain-add <serviceId> api.example.com
+  corevelos hosting domains <serviceId>
+  corevelos hosting domain-check <serviceId> api.example.com
+  corevelos hosting domain-dns-connect <serviceId> api.example.com
+  corevelos hosting domain-delete <serviceId> api.example.com
+  ```
+  MCP equivalents: `add_hosted_domain`, `list_hosted_domains`, `check_hosted_domain`, `dns_connect_hosted_domain`, `delete_hosted_domain`. Remove custom domains before deleting a service.
+- **Bind an existing running VM directly to a service URL:**
+  ```bash
+  corevelos hosting bind <serviceId> <sandboxId> [--manual] [--initial] [--show-token]
+  ```
+  Automatic setup installs the connector inside the VM (Python 3.11+ required) with no token printed. Pass `--show-token` only when explicitly configuring a manual connector. Use `corevelos hosting client-create <serviceId> [--show-token]` / `client-revoke <serviceId>` for private-mode client keys.
+- **Private registries:** `corevelos hosting registries <serviceId>`, `corevelos hosting registry-set <serviceId> ghcr.io --username <user> --password-stdin`, `corevelos hosting registry-delete <serviceId> ghcr.io`.
+
+## 6. Verification Before Reporting Done
 
 - Confirm release state is live/active via `corevelos hosting status`, verify bounded runtime logs show clean startup without crash loops, and run a real HTTP health/API request against the service URL (never perform browser testing; never expose secrets in logs or replies).

@@ -56,8 +56,8 @@ Use `corevelos` for auth checks, response envelopes, and cleanup discipline. Rea
 ## 5. Extensions, SQL, Metrics & Logs
 
 - **Extensions (`list_database_extensions`, `enable_database_extension`, `disable_database_extension`):** Toggle curated extensions safely without PostgreSQL `SUPERUSER` (e.g., `vector` for pgvector, `postgis`, `pg_trgm`, `pgcrypto`, `uuid-ossp`, `citext`, `pg_stat_statements`, `pg_cron`).
-- **Schema & SQL (`list_database_tables`, `get_database_table`, `run_database_sql`):**
+- **Schema, Row CRUD & SQL (`list_database_tables`, `get_database_table`, `list_database_table_rows`, `insert_database_table_row`, `update_database_table_row`, `delete_database_table_row`, `run_database_sql`):**
   - Pass `readOnly: true` on `run_database_sql` for inspection queries; set bounded `maxRows` (`1..1000`, default `250`) and `timeoutMs` (`500..30000`, default `10000`).
-  - SDK and REST also provide parameterized row CRUD (`listTableRows`, `insertTableRow`, `updateTableRow`, `deleteTableRow`).
+  - CLI (`database table-rows`, `row-insert`, `row-update`, `row-delete`), MCP, SDK, and REST all provide parameterized row CRUD.
 - **Telemetry (`get_database_metrics`, `get_database_logs`):** Inspect active/max connections, disk usage, cache hit ratio, transactions, WAL bytes, and recent server log lines (`tail` `1..500`).
 - **Verification:** Confirm `state === "running"`, verify migrations/queries with real readback rows, and clean up temporary test databases or branches explicitly when finished.

@@ -9,11 +9,38 @@ import { randomUUID } from 'node:crypto'
 import { McpServer } from '@modelcontextprotocol/server'
 import type { CallToolResult } from '@modelcontextprotocol/server'
 import {
+  BindHostedServiceSchema,
+  BulkKillSandboxesBodySchema,
+  CatalogAppIdSchema,
+  CreateHostedReleaseSchema,
+  CreateHostedServiceSchema,
+  CreatePreviewTokenBodySchema,
+  CreateSnapshotBodySchema,
+  CreateWebhookBodySchema,
+  DeleteTableRowBodySchema,
+  DeployCatalogAppSchema,
+  HostedEnvironmentImportSchema,
+  HostedEnvironmentPatchSchema,
+  HostedGitHubRepositoryNameSchema,
+  HostedHostnameSchema,
+  HostedPortSuggestionRequestSchema,
+  InsertTableRowBodySchema,
+  ListDatabaseTableRowsQuerySchema,
+  ListSandboxGroupsQuerySchema,
+  LivenessProbeSchema,
   PrepareDockerTemplateBodySchema,
+  ResizeHostedServiceSchema,
+  ResolveHostedImageRequestSchema,
   RestartBackoffSchema,
   RestartPolicySchema,
-  LivenessProbeSchema,
+  RetryHostedReleaseSchema,
+  SandboxNetworkPolicySchema,
   StorageBackendSchema,
+  UpdateHostedServiceSourceSchema,
+  UpdateTableRowBodySchema,
+  UpdateWebhookBodySchema,
+  VolumeMountListSchema,
+  WebhookDeliveryStatusSchema,
 } from '@corevelos/contract'
 import { z } from 'zod'
 
@@ -54,6 +81,50 @@ interface McpRichResult {
 
 function isMcpRichResult(value: unknown): value is McpRichResult {
   return Boolean(value && typeof value === 'object' && Array.isArray((value as McpRichResult).__mcpContent))
+}
+
+function shellQuote(value: string): string {
+  return `'${value.replaceAll("'", "'\\''")}'`
+}
+
+async function preparePrivateGuestSecret(
+  sandboxId: string,
+  baseDir: string,
+  fileName: string,
+  callApi: (method: string, path: string, body?: unknown, headers?: Record<string, string>) => Promise<unknown>,
+) {
+  const encodedId = encodeURIComponent(sandboxId)
+  // Authorize the destination VM before admitting any webhook/client mutation.
+  await callApi('GET', `/api/v1/sandboxes/${encodedId}`)
+  const directory = `${baseDir}/${randomUUID()}`
+  const secretPath = `${directory}/${fileName}`
+  await callApi('POST', `/api/v1/sandboxes/${encodedId}/files/mkdir`, { path: directory })
+  const dirMode = (await callApi('POST', `/api/v1/sandboxes/${encodedId}/commands`, {
+    command: `chmod 700 -- ${shellQuote(directory)}`,
+    timeoutMs: 10_000,
+    background: false,
+  })) as { exitCode?: number }
+  if (dirMode.exitCode !== 0) {
+    await callApi('DELETE', `/api/v1/sandboxes/${encodedId}/files?path=${encodeURIComponent(directory)}`).catch(() => {})
+    throw new Error('Could not protect the guest secret directory (chmod 700 failed).')
+  }
+  return {
+    path: secretPath,
+    async write(content: string) {
+      await callApi('POST', `/api/v1/sandboxes/${encodedId}/files`, { path: secretPath, content })
+      const fileMode = (await callApi('POST', `/api/v1/sandboxes/${encodedId}/commands`, {
+        command: `chmod 600 -- ${shellQuote(secretPath)}`,
+        timeoutMs: 10_000,
+        background: false,
+      })) as { exitCode?: number }
+      if (fileMode.exitCode !== 0) {
+        throw new Error('Could not protect the guest secret file (chmod 600 failed).')
+      }
+    },
+    async remove() {
+      await callApi('DELETE', `/api/v1/sandboxes/${encodedId}/files?path=${encodeURIComponent(directory)}`).catch(() => {})
+    },
+  }
 }
 
 async function callDesktopGateway(
@@ -185,8 +256,8 @@ const CORE_TOOLS: readonly CoreToolDef[] = [
       metadata: z.record(z.string(), z.string()).optional(),
       envs: z.record(z.string(), z.string()).optional(),
       projectId: z.string().min(1).optional(),
-      network: z.record(z.string(), z.unknown()).optional(),
-      volumeMounts: z.array(z.record(z.string(), z.unknown())).optional(),
+      network: SandboxNetworkPolicySchema.optional(),
+      volumeMounts: VolumeMountListSchema.optional(),
       idempotencyKey: z.string().min(8).max(255).optional(),
     },
     run: (args, callApi) => {
@@ -232,7 +303,7 @@ const CORE_TOOLS: readonly CoreToolDef[] = [
       snapshotMode: z.enum(['full', 'fs-only']).optional(),
       snapshotName: z.string().min(1).optional(),
       metadata: z.record(z.string(), z.string()).optional(),
-      network: z.record(z.string(), z.unknown()).optional(),
+      network: SandboxNetworkPolicySchema.optional(),
       idempotencyKey: z.string().min(8).max(255).optional(),
     },
     run: (args, callApi) => {
@@ -279,6 +350,50 @@ const CORE_TOOLS: readonly CoreToolDef[] = [
     profiles: ['agent', 'sandbox', 'full'],
     inputSchema: { sandboxId: z.string().min(1) },
     run: (args, callApi) => callApi('DELETE', `/api/v1/sandboxes/${encodeURIComponent(String(args.sandboxId))}`),
+  },
+  {
+    name: 'get_sandbox_summary',
+    description: 'Read workspace sandbox quota and active/paused counts without waking any VM.',
+    readOnly: true,
+    profiles: ['agent', 'sandbox', 'full'],
+    inputSchema: {},
+    run: (_args, callApi) => callApi('GET', '/api/v1/sandboxes/summary'),
+  },
+  {
+    name: 'list_sandbox_groups',
+    description: 'List sandboxes grouped by a metadata key (default run_id).',
+    readOnly: true,
+    profiles: ['agent', 'sandbox', 'full'],
+    inputSchema: {
+      groupBy: ListSandboxGroupsQuerySchema.shape.groupBy.optional(),
+      projectId: ListSandboxGroupsQuerySchema.shape.projectId,
+      state: ListSandboxGroupsQuerySchema.shape.state,
+      limit: z.number().int().min(1).max(200).optional(),
+    },
+    run: (args, callApi) => {
+      const params = new URLSearchParams()
+      if (typeof args.groupBy === 'string') params.set('groupBy', args.groupBy)
+      if (typeof args.projectId === 'string') params.set('projectId', args.projectId)
+      if (typeof args.state === 'string') params.set('state', args.state)
+      if (typeof args.limit === 'number') params.set('limit', String(args.limit))
+      const qs = params.toString()
+      return callApi('GET', `/api/v1/sandboxes/groups${qs ? `?${qs}` : ''}`)
+    },
+  },
+  {
+    name: 'bulk_kill_sandboxes',
+    description: 'Delete sandboxes matching exact metadata filters. Set dryRun=true first to preview matching IDs.',
+    readOnly: false,
+    profiles: ['agent', 'sandbox', 'full'],
+    inputSchema: {
+      metadata: BulkKillSandboxesBodySchema.shape.metadata,
+      projectId: BulkKillSandboxesBodySchema.shape.projectId,
+      state: BulkKillSandboxesBodySchema.shape.state,
+      dryRun: BulkKillSandboxesBodySchema.shape.dryRun.optional(),
+      limit: BulkKillSandboxesBodySchema.shape.limit.optional(),
+    },
+    run: (args, callApi) =>
+      callApi('POST', '/api/v1/sandboxes/bulk-kill', BulkKillSandboxesBodySchema.parse(args)),
   },
 
   // ── Command, process & code execution ────────────────────────────────────
@@ -596,6 +711,28 @@ const CORE_TOOLS: readonly CoreToolDef[] = [
     },
   },
   {
+    name: 'create_preview_token',
+    description: 'Mint an expiring HMAC-SHA256 signed preview URL scoped to one sandbox port (blocks internal ports 49983 and 49999; raw token field is withheld).',
+    readOnly: false,
+    profiles: ['agent', 'sandbox', 'full'],
+    inputSchema: {
+      sandboxId: z.string().min(1),
+      port: CreatePreviewTokenBodySchema.shape.port,
+      ttlSeconds: CreatePreviewTokenBodySchema.shape.ttlSeconds.optional(),
+    },
+    run: async (args, callApi) => {
+      const { sandboxId, ...raw } = args
+      const body = CreatePreviewTokenBodySchema.parse(raw)
+      const data = (await callApi(
+        'POST',
+        `/api/v1/sandboxes/${encodeURIComponent(String(sandboxId))}/preview-token`,
+        body,
+      )) as Record<string, unknown>
+      const { token: _withheld, ...safe } = data
+      return safe
+    },
+  },
+  {
     name: 'get_network_policy',
     description: 'Read the sandbox outbound network egress policy (injection secrets withheld).',
     readOnly: true,
@@ -606,15 +743,19 @@ const CORE_TOOLS: readonly CoreToolDef[] = [
   },
   {
     name: 'set_network_policy',
-    description: 'Replace the sandbox outbound network egress policy.',
+    description: 'Replace the sandbox outbound network egress policy (validated against SandboxNetworkPolicySchema; rules apply in order and inject entries require ${SECRET} and allow:true).',
     readOnly: false,
     profiles: ['agent', 'sandbox', 'full'],
     inputSchema: {
       sandboxId: z.string().min(1),
-      policy: z.record(z.string(), z.unknown()),
+      policy: SandboxNetworkPolicySchema,
     },
     run: (args, callApi) =>
-      callApi('PUT', `/api/v1/sandboxes/${encodeURIComponent(String(args.sandboxId))}/network`, args.policy),
+      callApi(
+        'PUT',
+        `/api/v1/sandboxes/${encodeURIComponent(String(args.sandboxId))}/network`,
+        SandboxNetworkPolicySchema.parse(args.policy),
+      ),
   },
 
   // ── Snapshots & volumes ──────────────────────────────────────────────────
@@ -639,16 +780,23 @@ const CORE_TOOLS: readonly CoreToolDef[] = [
   },
   {
     name: 'create_snapshot',
-    description: 'Capture a point-in-time snapshot of a sandbox.',
+    description: 'Capture a point-in-time snapshot of a sandbox (full memory+disk or fs-only cold boot, optional backend and TTL).',
     readOnly: false,
     profiles: ['agent', 'sandbox', 'full'],
     inputSchema: {
       sandboxId: z.string().min(1),
-      name: z.string().min(1).optional(),
+      name: CreateSnapshotBodySchema.shape.name,
+      mode: CreateSnapshotBodySchema.shape.mode,
+      backend: CreateSnapshotBodySchema.shape.backend,
+      ttlSeconds: CreateSnapshotBodySchema.shape.ttlSeconds,
     },
     run: (args, callApi) => {
       const { sandboxId, ...body } = args
-      return callApi('POST', `/api/v1/sandboxes/${encodeURIComponent(String(sandboxId))}/snapshots`, body)
+      return callApi(
+        'POST',
+        `/api/v1/sandboxes/${encodeURIComponent(String(sandboxId))}/snapshots`,
+        CreateSnapshotBodySchema.parse(body),
+      )
     },
   },
   {
@@ -952,11 +1100,14 @@ const CORE_TOOLS: readonly CoreToolDef[] = [
   },
   {
     name: 'list_hosted_services',
-    description: 'List App Hosting services.',
+    description: 'List App Hosting services (optionally filtered by projectId).',
     readOnly: true,
     profiles: ['agent', 'full'],
-    inputSchema: {},
-    run: (_args, callApi) => callApi('GET', '/api/v1/hosting/services'),
+    inputSchema: { projectId: z.string().min(1).optional() },
+    run: (args, callApi) => {
+      const qs = typeof args.projectId === 'string' ? `?projectId=${encodeURIComponent(args.projectId)}` : ''
+      return callApi('GET', `/api/v1/hosting/services${qs}`)
+    },
   },
   {
     name: 'get_hosted_service',
@@ -966,6 +1117,662 @@ const CORE_TOOLS: readonly CoreToolDef[] = [
     inputSchema: { serviceId: z.string().min(1) },
     run: (args, callApi) =>
       callApi('GET', `/api/v1/hosting/services/${encodeURIComponent(String(args.serviceId))}`),
+  },
+  {
+    name: 'create_hosted_service',
+    description: 'Create a durable hosted service (https, private, tcp, or worker) with optional compute and root disk sizing.',
+    readOnly: false,
+    profiles: ['agent', 'full'],
+    inputSchema: {
+      projectId: z.string().min(1),
+      name: z.string().min(1).max(32),
+      mode: z.enum(['https', 'private', 'tcp', 'worker']),
+      port: z.number().int().min(1).max(65535).optional(),
+      cpu: z.number().int().positive().optional(),
+      memory: z.number().int().positive().optional(),
+      rootfsSize: z.string().min(3).max(24).optional(),
+      requireNew: z.boolean().optional(),
+    },
+    run: (args, callApi) => {
+      const { requireNew, ...raw } = args
+      const body = CreateHostedServiceSchema.parse(raw)
+      const qs = requireNew ? '?requireNew=true' : ''
+      return callApi('POST', `/api/v1/hosting/services${qs}`, body)
+    },
+  },
+  {
+    name: 'delete_hosted_service',
+    description: 'Permanently delete a hosted service (remove custom domains first).',
+    readOnly: false,
+    profiles: ['agent', 'full'],
+    inputSchema: { serviceId: z.string().min(1) },
+    run: async (args, callApi) => {
+      await callApi('DELETE', `/api/v1/hosting/services/${encodeURIComponent(String(args.serviceId))}`)
+      return { deleted: true, serviceId: args.serviceId }
+    },
+  },
+  {
+    name: 'stop_hosted_service',
+    description: 'Disconnect/stop the active runtime of a hosted service while keeping its address reserved.',
+    readOnly: false,
+    profiles: ['agent', 'full'],
+    inputSchema: { serviceId: z.string().min(1) },
+    run: async (args, callApi) => {
+      await callApi('DELETE', `/api/v1/hosting/services/${encodeURIComponent(String(args.serviceId))}/binding`)
+      return { stopped: true, serviceId: args.serviceId }
+    },
+  },
+  {
+    name: 'resize_hosted_service',
+    description: 'Resize compute (cpu/memory) and/or root disk (rootfsSize) on a hosted service.',
+    readOnly: false,
+    profiles: ['agent', 'full'],
+    inputSchema: {
+      serviceId: z.string().min(1),
+      cpu: ResizeHostedServiceSchema.shape.cpu,
+      memory: ResizeHostedServiceSchema.shape.memory,
+      rootfsSize: ResizeHostedServiceSchema.shape.rootfsSize,
+      requestId: z.uuid().optional(),
+    },
+    run: (args, callApi) => {
+      const { serviceId, requestId, ...raw } = args
+      const body = ResizeHostedServiceSchema.parse({ requestId: requestId ?? randomUUID(), ...raw })
+      return callApi('POST', `/api/v1/hosting/services/${encodeURIComponent(String(serviceId))}/resize`, body)
+    },
+  },
+  {
+    name: 'deploy_hosted_service',
+    description: 'Queue a GitHub, pinned OCI image digest, or template release for a hosted service.',
+    readOnly: false,
+    profiles: ['agent', 'full'],
+    inputSchema: {
+      serviceId: z.string().min(1),
+      spec: z.record(z.string(), z.unknown()),
+      requestId: z.uuid().optional(),
+      autoDeploy: z.boolean().optional(),
+      prPreviews: z.boolean().optional(),
+    },
+    run: (args, callApi) => {
+      const { serviceId, requestId, ...raw } = args
+      const body = CreateHostedReleaseSchema.parse({ requestId: requestId ?? randomUUID(), ...raw })
+      return callApi('POST', `/api/v1/hosting/services/${encodeURIComponent(String(serviceId))}/releases`, body)
+    },
+  },
+  {
+    name: 'redeploy_hosted_service',
+    description: 'Trigger a fresh deployment of a hosted service from its configured source.',
+    readOnly: false,
+    profiles: ['agent', 'full'],
+    inputSchema: {
+      serviceId: z.string().min(1),
+      requestId: z.uuid().optional(),
+    },
+    run: (args, callApi) =>
+      callApi('POST', `/api/v1/hosting/services/${encodeURIComponent(String(args.serviceId))}/redeploy`, {
+        requestId: typeof args.requestId === 'string' ? args.requestId : randomUUID(),
+      }),
+  },
+  {
+    name: 'list_hosted_releases',
+    description: 'List release history for a hosted service.',
+    readOnly: true,
+    profiles: ['agent', 'full'],
+    inputSchema: {
+      serviceId: z.string().min(1),
+      before: z.uuid().optional(),
+    },
+    run: (args, callApi) => {
+      const qs = typeof args.before === 'string' ? `?before=${encodeURIComponent(args.before)}` : ''
+      return callApi('GET', `/api/v1/hosting/services/${encodeURIComponent(String(args.serviceId))}/releases${qs}`)
+    },
+  },
+  {
+    name: 'get_hosted_release',
+    description: 'Inspect one hosted service release and its deployment state.',
+    readOnly: true,
+    profiles: ['agent', 'full'],
+    inputSchema: { serviceId: z.string().min(1), releaseId: z.uuid() },
+    run: (args, callApi) =>
+      callApi(
+        'GET',
+        `/api/v1/hosting/services/${encodeURIComponent(String(args.serviceId))}/releases/${encodeURIComponent(String(args.releaseId))}`,
+      ),
+  },
+  {
+    name: 'get_hosted_release_logs',
+    description: 'Read bounded runtime logs for a hosted release.',
+    readOnly: true,
+    profiles: ['agent', 'full'],
+    inputSchema: { serviceId: z.string().min(1), releaseId: z.uuid() },
+    run: (args, callApi) =>
+      callApi(
+        'GET',
+        `/api/v1/hosting/services/${encodeURIComponent(String(args.serviceId))}/releases/${encodeURIComponent(String(args.releaseId))}/logs`,
+      ),
+  },
+  {
+    name: 'get_hosted_build_logs',
+    description: 'Read build phase and bounded build log tail for a hosted release.',
+    readOnly: true,
+    profiles: ['agent', 'full'],
+    inputSchema: { serviceId: z.string().min(1), releaseId: z.uuid() },
+    run: (args, callApi) =>
+      callApi(
+        'GET',
+        `/api/v1/hosting/services/${encodeURIComponent(String(args.serviceId))}/releases/${encodeURIComponent(String(args.releaseId))}/build-logs`,
+      ),
+  },
+  {
+    name: 'retry_hosted_runtime',
+    description: 'Start a new runtime from the published image of a previous release without rebuilding.',
+    readOnly: false,
+    profiles: ['agent', 'full'],
+    inputSchema: {
+      serviceId: z.string().min(1),
+      releaseId: z.uuid(),
+      targetPort: z.number().int().min(1).max(65535).optional(),
+      requestId: z.uuid().optional(),
+    },
+    run: (args, callApi) => {
+      const body = RetryHostedReleaseSchema.parse({
+        requestId: typeof args.requestId === 'string' ? args.requestId : randomUUID(),
+        ...(args.targetPort !== undefined ? { targetPort: args.targetPort } : {}),
+      })
+      return callApi(
+        'POST',
+        `/api/v1/hosting/services/${encodeURIComponent(String(args.serviceId))}/releases/${encodeURIComponent(String(args.releaseId))}/retry`,
+        body,
+      )
+    },
+  },
+  {
+    name: 'rollback_hosted_release',
+    description: 'Queue a zero-downtime rollback release to a previously active release ID.',
+    readOnly: false,
+    profiles: ['agent', 'full'],
+    inputSchema: {
+      serviceId: z.string().min(1),
+      releaseId: z.uuid(),
+      useCurrentEnvironment: z.boolean().optional(),
+      requestId: z.uuid().optional(),
+    },
+    run: (args, callApi) =>
+      callApi(
+        'POST',
+        `/api/v1/hosting/services/${encodeURIComponent(String(args.serviceId))}/releases/${encodeURIComponent(String(args.releaseId))}/rollback`,
+        {
+          requestId: typeof args.requestId === 'string' ? args.requestId : randomUUID(),
+          useCurrentEnvironment: args.useCurrentEnvironment === true,
+        },
+      ),
+  },
+  {
+    name: 'cancel_hosted_release',
+    description: 'Cancel a queued or deploying release.',
+    readOnly: false,
+    profiles: ['agent', 'full'],
+    inputSchema: { serviceId: z.string().min(1), releaseId: z.uuid() },
+    run: (args, callApi) =>
+      callApi(
+        'DELETE',
+        `/api/v1/hosting/services/${encodeURIComponent(String(args.serviceId))}/releases/${encodeURIComponent(String(args.releaseId))}`,
+      ),
+  },
+  {
+    name: 'resolve_hosted_image',
+    description: 'Resolve an OCI container image tag to a pinned SHA-256 digest reference.',
+    readOnly: true,
+    profiles: ['agent', 'full'],
+    inputSchema: {
+      projectId: ResolveHostedImageRequestSchema.shape.projectId,
+      image: ResolveHostedImageRequestSchema.shape.image,
+      username: ResolveHostedImageRequestSchema.shape.username,
+      password: ResolveHostedImageRequestSchema.shape.password,
+    },
+    run: (args, callApi) =>
+      callApi('POST', '/api/v1/hosting/images/resolve', ResolveHostedImageRequestSchema.parse(args)),
+  },
+  {
+    name: 'list_hosted_catalog',
+    description: 'List pre-configured 1-click catalog apps and their runtime template bounds.',
+    readOnly: true,
+    profiles: ['agent', 'full'],
+    inputSchema: {},
+    run: (_args, callApi) => callApi('GET', '/api/v1/hosting/catalog'),
+  },
+  {
+    name: 'deploy_hosted_catalog_app',
+    description: 'Deploy a pre-configured 1-click catalog app into a project.',
+    readOnly: false,
+    profiles: ['agent', 'full'],
+    inputSchema: {
+      appId: CatalogAppIdSchema,
+      projectId: DeployCatalogAppSchema.shape.projectId,
+      name: DeployCatalogAppSchema.shape.name,
+      adminPassword: DeployCatalogAppSchema.shape.adminPassword,
+      adminUsername: DeployCatalogAppSchema.shape.adminUsername,
+      volumeId: DeployCatalogAppSchema.shape.volumeId,
+      cpu: DeployCatalogAppSchema.shape.cpu,
+      memory: DeployCatalogAppSchema.shape.memory,
+      rootfsSize: DeployCatalogAppSchema.shape.rootfsSize,
+      modelProvider: DeployCatalogAppSchema.shape.modelProvider,
+      providerApiKey: DeployCatalogAppSchema.shape.providerApiKey,
+      requestId: z.uuid().optional(),
+    },
+    run: (args, callApi) => {
+      const { appId, requestId, ...raw } = args
+      const body = DeployCatalogAppSchema.parse({ requestId: requestId ?? randomUUID(), ...raw })
+      return callApi('POST', `/api/v1/hosting/catalog/${encodeURIComponent(String(appId))}/deploy`, body)
+    },
+  },
+  {
+    name: 'bind_hosted_service',
+    description: 'Connect an existing running sandbox to a hosted service URL. Defaults to automatic connector setup (no token returned). For manual setup, pass startConnector=false and secretSandboxId to write the connector JSON to a private 0600 file inside that VM.',
+    readOnly: false,
+    profiles: ['agent', 'full'],
+    inputSchema: {
+      serviceId: z.string().min(1),
+      sandboxId: BindHostedServiceSchema.shape.sandboxId,
+      startConnector: z.boolean().optional(),
+      initial: z.boolean().optional(),
+      secretSandboxId: z.string().min(1).optional(),
+    },
+    run: async (args, callApi) => {
+      const startConnector = args.startConnector !== false
+      const secretSandboxId = typeof args.secretSandboxId === 'string' ? args.secretSandboxId : undefined
+      if (!startConnector && !secretSandboxId) {
+        throw new Error('Provide secretSandboxId when startConnector is false so the connector token never enters tool output.')
+      }
+      const dest = !startConnector && secretSandboxId
+        ? await preparePrivateGuestSecret(secretSandboxId, '/home/user/.corevelos-hosting', 'connector.json', callApi)
+        : undefined
+      try {
+        const qs = args.initial ? '?initial=true' : ''
+        const connector = (await callApi(
+          'PUT',
+          `/api/v1/hosting/services/${encodeURIComponent(String(args.serviceId))}/binding${qs}`,
+          { sandboxId: args.sandboxId, startConnector },
+        )) as { gateway: string; serviceId: string; token: string; port: number; readinessPath?: string }
+        if (dest) {
+          await dest.write(JSON.stringify(connector, null, 2))
+          return {
+            bound: true,
+            serviceId: connector.serviceId,
+            sandboxId: args.sandboxId,
+            gateway: connector.gateway,
+            port: connector.port,
+            ...(connector.readinessPath ? { readinessPath: connector.readinessPath } : {}),
+            secretSandboxId,
+            configPath: dest.path,
+          }
+        }
+        return {
+          bound: true,
+          serviceId: connector.serviceId,
+          sandboxId: args.sandboxId,
+          gateway: connector.gateway,
+          port: connector.port,
+          ...(connector.readinessPath ? { readinessPath: connector.readinessPath } : {}),
+        }
+      } catch (error) {
+        if (dest) await dest.remove()
+        throw error
+      }
+    },
+  },
+  {
+    name: 'unbind_hosted_service',
+    description: 'Disconnect the active machine from a hosted service while keeping the address reserved.',
+    readOnly: false,
+    profiles: ['agent', 'full'],
+    inputSchema: { serviceId: z.string().min(1) },
+    run: async (args, callApi) => {
+      await callApi('DELETE', `/api/v1/hosting/services/${encodeURIComponent(String(args.serviceId))}/binding`)
+      return { unbound: true, serviceId: args.serviceId }
+    },
+  },
+  {
+    name: 'rotate_hosted_client_config',
+    description: 'Generate a new private service client config and write it to a private 0600 file inside secretSandboxId (replaces any previous client key; never returned in tool output).',
+    readOnly: false,
+    profiles: ['agent', 'full'],
+    inputSchema: { serviceId: z.string().min(1), secretSandboxId: z.string().min(1) },
+    run: async (args, callApi) => {
+      const dest = await preparePrivateGuestSecret(String(args.secretSandboxId), '/home/user/.corevelos-hosting', 'client-config.json', callApi)
+      try {
+        const connector = (await callApi(
+          'POST',
+          `/api/v1/hosting/services/${encodeURIComponent(String(args.serviceId))}/client`,
+        )) as { gateway: string; serviceId: string; token: string; port: number; readinessPath?: string }
+        await dest.write(JSON.stringify(connector, null, 2))
+        return {
+          serviceId: connector.serviceId,
+          gateway: connector.gateway,
+          port: connector.port,
+          secretSandboxId: args.secretSandboxId,
+          configPath: dest.path,
+        }
+      } catch (error) {
+        await dest.remove()
+        throw error
+      }
+    },
+  },
+  {
+    name: 'revoke_hosted_client_config',
+    description: 'Revoke the current private client key on a hosted service.',
+    readOnly: false,
+    profiles: ['agent', 'full'],
+    inputSchema: { serviceId: z.string().min(1) },
+    run: async (args, callApi) => {
+      await callApi('DELETE', `/api/v1/hosting/services/${encodeURIComponent(String(args.serviceId))}/client`)
+      return { revoked: true, serviceId: args.serviceId }
+    },
+  },
+  {
+    name: 'list_hosted_domains',
+    description: 'List custom domains attached to a hosted service along with DNS validation status.',
+    readOnly: true,
+    profiles: ['agent', 'full'],
+    inputSchema: { serviceId: z.string().min(1) },
+    run: (args, callApi) =>
+      callApi('GET', `/api/v1/hosting/services/${encodeURIComponent(String(args.serviceId))}/domains`),
+  },
+  {
+    name: 'add_hosted_domain',
+    description: 'Attach a custom domain hostname to a hosted service and return required DNS validation records.',
+    readOnly: false,
+    profiles: ['agent', 'full'],
+    inputSchema: { serviceId: z.string().min(1), hostname: HostedHostnameSchema },
+    run: (args, callApi) => {
+      const hostname = HostedHostnameSchema.parse(args.hostname)
+      return callApi(
+        'PUT',
+        `/api/v1/hosting/services/${encodeURIComponent(String(args.serviceId))}/domains/${encodeURIComponent(hostname)}`,
+      )
+    },
+  },
+  {
+    name: 'check_hosted_domain',
+    description: 'Re-check DNS verification and HTTPS certificate status for a custom domain.',
+    readOnly: false,
+    profiles: ['agent', 'full'],
+    inputSchema: { serviceId: z.string().min(1), hostname: HostedHostnameSchema },
+    run: (args, callApi) => {
+      const hostname = HostedHostnameSchema.parse(args.hostname)
+      return callApi(
+        'POST',
+        `/api/v1/hosting/services/${encodeURIComponent(String(args.serviceId))}/domains/${encodeURIComponent(hostname)}/check`,
+      )
+    },
+  },
+  {
+    name: 'dns_connect_hosted_domain',
+    description: 'Start automatic DNS Connect authorization for a custom domain when supported by the deployment.',
+    readOnly: false,
+    profiles: ['agent', 'full'],
+    inputSchema: { serviceId: z.string().min(1), hostname: HostedHostnameSchema },
+    run: (args, callApi) => {
+      const hostname = HostedHostnameSchema.parse(args.hostname)
+      return callApi(
+        'POST',
+        `/api/v1/hosting/services/${encodeURIComponent(String(args.serviceId))}/domains/${encodeURIComponent(hostname)}/dns-connect`,
+      )
+    },
+  },
+  {
+    name: 'delete_hosted_domain',
+    description: 'Remove a custom domain from a hosted service.',
+    readOnly: false,
+    profiles: ['agent', 'full'],
+    inputSchema: { serviceId: z.string().min(1), hostname: HostedHostnameSchema },
+    run: async (args, callApi) => {
+      const hostname = HostedHostnameSchema.parse(args.hostname)
+      await callApi(
+        'DELETE',
+        `/api/v1/hosting/services/${encodeURIComponent(String(args.serviceId))}/domains/${encodeURIComponent(hostname)}`,
+      )
+      return { deleted: true, serviceId: args.serviceId, hostname }
+    },
+  },
+  {
+    name: 'get_hosted_environment',
+    description: 'Read hosted service environment draft (sealed secret values are always withheld).',
+    readOnly: true,
+    profiles: ['agent', 'full'],
+    inputSchema: { serviceId: z.string().min(1) },
+    run: (args, callApi) =>
+      callApi('GET', `/api/v1/hosting/services/${encodeURIComponent(String(args.serviceId))}/environment`),
+  },
+  {
+    name: 'patch_hosted_environment',
+    description: 'Set or remove individual environment variables/secrets in a hosted service draft revision.',
+    readOnly: false,
+    profiles: ['agent', 'full'],
+    inputSchema: {
+      serviceId: z.string().min(1),
+      baseRevision: z.uuid().nullable(),
+      changes: z.array(z.record(z.string(), z.unknown())).min(1).max(128),
+    },
+    run: (args, callApi) => {
+      const { serviceId, ...raw } = args
+      const body = HostedEnvironmentPatchSchema.parse(raw)
+      return callApi('PATCH', `/api/v1/hosting/services/${encodeURIComponent(String(serviceId))}/environment`, body)
+    },
+  },
+  {
+    name: 'import_hosted_environment',
+    description: 'Import .env contents into a staged hosted service revision (defaults to encrypted secrets).',
+    readOnly: false,
+    profiles: ['agent', 'full'],
+    inputSchema: {
+      serviceId: z.string().min(1),
+      baseRevision: HostedEnvironmentImportSchema.shape.baseRevision,
+      dotenv: HostedEnvironmentImportSchema.shape.dotenv,
+      kind: HostedEnvironmentImportSchema.shape.kind.optional(),
+    },
+    run: (args, callApi) => {
+      const { serviceId, ...raw } = args
+      const body = HostedEnvironmentImportSchema.parse(raw)
+      return callApi('POST', `/api/v1/hosting/services/${encodeURIComponent(String(serviceId))}/environment/import`, body)
+    },
+  },
+  {
+    name: 'list_hosted_environment_revisions',
+    description: 'List immutable environment revisions and revocation status for a hosted service.',
+    readOnly: true,
+    profiles: ['agent', 'full'],
+    inputSchema: { serviceId: z.string().min(1), before: z.uuid().optional() },
+    run: (args, callApi) => {
+      const qs = typeof args.before === 'string' ? `?before=${encodeURIComponent(args.before)}` : ''
+      return callApi('GET', `/api/v1/hosting/services/${encodeURIComponent(String(args.serviceId))}/environment/revisions${qs}`)
+    },
+  },
+  {
+    name: 'revoke_hosted_environment_revision',
+    description: 'Revoke an environment revision and cancel pending deployments using it.',
+    readOnly: false,
+    profiles: ['agent', 'full'],
+    inputSchema: { serviceId: z.string().min(1), revisionId: z.uuid() },
+    run: async (args, callApi) => {
+      await callApi(
+        'DELETE',
+        `/api/v1/hosting/services/${encodeURIComponent(String(args.serviceId))}/environment/revisions/${encodeURIComponent(String(args.revisionId))}`,
+      )
+      return { revoked: true, serviceId: args.serviceId, revisionId: args.revisionId }
+    },
+  },
+  {
+    name: 'revoke_older_hosted_environment_revisions',
+    description: 'Revoke all environment revisions older than keepRevision.',
+    readOnly: false,
+    profiles: ['agent', 'full'],
+    inputSchema: { serviceId: z.string().min(1), keepRevision: z.uuid() },
+    run: (args, callApi) =>
+      callApi(
+        'POST',
+        `/api/v1/hosting/services/${encodeURIComponent(String(args.serviceId))}/environment/revisions/revoke-older`,
+        { keepRevision: args.keepRevision },
+      ),
+  },
+  {
+    name: 'set_hosted_service_source',
+    description: 'Link or update GitHub repository source configuration (branch, builder, autoDeploy, prPreviews, sizing) on a hosted service.',
+    readOnly: false,
+    profiles: ['agent', 'full'],
+    inputSchema: {
+      serviceId: z.string().min(1),
+      source: z.record(z.string(), z.unknown()),
+    },
+    run: (args, callApi) => {
+      const body = UpdateHostedServiceSourceSchema.parse(args.source)
+      return callApi('PUT', `/api/v1/hosting/services/${encodeURIComponent(String(args.serviceId))}/source`, body)
+    },
+  },
+  {
+    name: 'delete_hosted_service_source',
+    description: 'Unlink the GitHub repository source from a hosted service.',
+    readOnly: false,
+    profiles: ['agent', 'full'],
+    inputSchema: { serviceId: z.string().min(1) },
+    run: async (args, callApi) => {
+      await callApi('DELETE', `/api/v1/hosting/services/${encodeURIComponent(String(args.serviceId))}/source`)
+      return { unlinked: true, serviceId: args.serviceId }
+    },
+  },
+  {
+    name: 'list_hosted_registries',
+    description: 'List configured private container registry hostnames on a hosted service (credentials withheld).',
+    readOnly: true,
+    profiles: ['agent', 'full'],
+    inputSchema: { serviceId: z.string().min(1) },
+    run: (args, callApi) =>
+      callApi('GET', `/api/v1/hosting/services/${encodeURIComponent(String(args.serviceId))}/registries`),
+  },
+  {
+    name: 'put_hosted_registry',
+    description: 'Save private container registry credentials on a hosted service.',
+    readOnly: false,
+    profiles: ['agent', 'full'],
+    inputSchema: {
+      serviceId: z.string().min(1),
+      registry: z.string().min(1).max(255),
+      username: z.string().min(1).max(255),
+      password: z.string().min(1).max(4096),
+    },
+    run: async (args, callApi) => {
+      await callApi(
+        'PUT',
+        `/api/v1/hosting/services/${encodeURIComponent(String(args.serviceId))}/registries/${encodeURIComponent(String(args.registry).trim().toLowerCase())}`,
+        { username: args.username, password: args.password },
+      )
+      return { saved: true, serviceId: args.serviceId, registry: String(args.registry).trim().toLowerCase() }
+    },
+  },
+  {
+    name: 'delete_hosted_registry',
+    description: 'Remove saved private container registry credentials from a hosted service.',
+    readOnly: false,
+    profiles: ['agent', 'full'],
+    inputSchema: { serviceId: z.string().min(1), registry: z.string().min(1).max(255) },
+    run: async (args, callApi) => {
+      await callApi(
+        'DELETE',
+        `/api/v1/hosting/services/${encodeURIComponent(String(args.serviceId))}/registries/${encodeURIComponent(String(args.registry).trim().toLowerCase())}`,
+      )
+      return { deleted: true, serviceId: args.serviceId, registry: String(args.registry).trim().toLowerCase() }
+    },
+  },
+  {
+    name: 'list_github_installations',
+    description: 'List GitHub App installations connected to this workspace.',
+    readOnly: true,
+    profiles: ['agent', 'full'],
+    inputSchema: {},
+    run: (_args, callApi) => callApi('GET', '/api/v1/hosting/github/installations'),
+  },
+  {
+    name: 'list_github_repositories',
+    description: 'List repositories accessible to a connected GitHub App installation.',
+    readOnly: true,
+    profiles: ['agent', 'full'],
+    inputSchema: {
+      installationId: z.number().int().positive(),
+      page: z.number().int().min(1).max(100).optional(),
+      query: z.string().max(100).optional(),
+    },
+    run: (args, callApi) => {
+      const params = new URLSearchParams()
+      if (typeof args.page === 'number') params.set('page', String(args.page))
+      if (typeof args.query === 'string') params.set('q', args.query)
+      const qs = params.toString()
+      return callApi(
+        'GET',
+        `/api/v1/hosting/github/installations/${Number(args.installationId)}/repositories${qs ? `?${qs}` : ''}`,
+      )
+    },
+  },
+  {
+    name: 'list_github_branches',
+    description: 'List branches for a repository in a connected GitHub App installation.',
+    readOnly: true,
+    profiles: ['agent', 'full'],
+    inputSchema: {
+      installationId: z.number().int().positive(),
+      owner: z.string().min(1).max(100),
+      repo: z.string().min(1).max(100),
+    },
+    run: (args, callApi) =>
+      callApi(
+        'GET',
+        `/api/v1/hosting/github/installations/${Number(args.installationId)}/repos/${encodeURIComponent(String(args.owner))}/${encodeURIComponent(String(args.repo))}/branches`,
+      ),
+  },
+  {
+    name: 'inspect_public_github_repo',
+    description: 'Look up a public GitHub repository normalized name and default branch.',
+    readOnly: true,
+    profiles: ['agent', 'full'],
+    inputSchema: {
+      projectId: z.string().min(1),
+      repository: HostedGitHubRepositoryNameSchema,
+    },
+    run: (args, callApi) =>
+      callApi(
+        'GET',
+        `/api/v1/hosting/github/public-repo?projectId=${encodeURIComponent(String(args.projectId))}&repository=${encodeURIComponent(String(args.repository))}`,
+      ),
+  },
+  {
+    name: 'suggest_github_port',
+    description: 'Detect the suggested listening port for a GitHub repository.',
+    readOnly: true,
+    profiles: ['agent', 'full'],
+    inputSchema: HostedPortSuggestionRequestSchema.shape,
+    run: (args, callApi) =>
+      callApi('POST', '/api/v1/hosting/github/port-suggestion', HostedPortSuggestionRequestSchema.parse(args)),
+  },
+  {
+    name: 'start_github_connect',
+    description: 'Generate the GitHub App installation/connection URL for App Hosting.',
+    readOnly: false,
+    profiles: ['agent', 'full'],
+    inputSchema: {
+      projectId: z.string().min(1).optional(),
+      serviceId: z.string().min(1).optional(),
+    },
+    run: (args, callApi) => callApi('POST', '/api/v1/hosting/github/connect', args),
+  },
+  {
+    name: 'disconnect_github_installation',
+    description: 'Disconnect a GitHub App installation from this workspace.',
+    readOnly: false,
+    profiles: ['agent', 'full'],
+    inputSchema: { installationId: z.number().int().positive() },
+    run: async (args, callApi) => {
+      await callApi('DELETE', `/api/v1/hosting/github/installations/${Number(args.installationId)}`)
+      return { disconnected: true, installationId: args.installationId }
+    },
   },
 
   // ── Webhooks & schedules ─────────────────────────────────────────────────
@@ -994,11 +1801,99 @@ const CORE_TOOLS: readonly CoreToolDef[] = [
     inputSchema: {
       webhookId: z.string().min(1),
       limit: z.number().int().min(1).max(100).optional(),
+      cursor: z.string().min(1).max(255).optional(),
+      status: WebhookDeliveryStatusSchema.optional(),
     },
     run: (args, callApi) => {
-      const qs = typeof args.limit === 'number' ? `?limit=${args.limit}` : ''
-      return callApi('GET', `/api/v1/webhooks/${encodeURIComponent(String(args.webhookId))}/deliveries${qs}`)
+      const params = new URLSearchParams()
+      if (typeof args.limit === 'number') params.set('limit', String(args.limit))
+      if (typeof args.cursor === 'string') params.set('cursor', args.cursor)
+      if (typeof args.status === 'string') params.set('status', args.status)
+      const qs = params.toString()
+      return callApi('GET', `/api/v1/webhooks/${encodeURIComponent(String(args.webhookId))}/deliveries${qs ? `?${qs}` : ''}`)
     },
+  },
+  {
+    name: 'create_webhook',
+    description: 'Register a webhook and write its signing secret directly into a private 0600 file in secretSandboxId (secret never enters tool output).',
+    readOnly: false,
+    profiles: ['agent', 'full'],
+    inputSchema: {
+      ...CreateWebhookBodySchema.shape,
+      secretSandboxId: z.string().min(1),
+    },
+    run: async (args, callApi) => {
+      const { secretSandboxId, ...spec } = args
+      const dest = await preparePrivateGuestSecret(String(secretSandboxId), '/home/user/.corevelos-webhooks', 'signing-secret', callApi)
+      let webhookId: string | undefined
+      try {
+        const created = (await callApi('POST', '/api/v1/webhooks', CreateWebhookBodySchema.parse(spec))) as Record<string, unknown> & { webhookId: string; secret: string }
+        webhookId = created.webhookId
+        await dest.write(created.secret)
+        const { secret: _withheld, ...endpoint } = created
+        return { ...endpoint, secretSandboxId, secretPath: dest.path }
+      } catch (error) {
+        if (webhookId) {
+          await callApi('DELETE', `/api/v1/webhooks/${encodeURIComponent(webhookId)}`).catch(() => {})
+        }
+        await dest.remove()
+        throw error
+      }
+    },
+  },
+  {
+    name: 'update_webhook',
+    description: 'Update webhook URL, subscribed events, or description without exposing signing secrets.',
+    readOnly: false,
+    profiles: ['agent', 'full'],
+    inputSchema: {
+      webhookId: z.string().min(1),
+      changes: UpdateWebhookBodySchema,
+    },
+    run: (args, callApi) =>
+      callApi(
+        'PATCH',
+        `/api/v1/webhooks/${encodeURIComponent(String(args.webhookId))}`,
+        UpdateWebhookBodySchema.parse(args.changes),
+      ),
+  },
+  {
+    name: 'rotate_webhook_secret',
+    description: 'Rotate a webhook signing secret into a private 0600 file inside secretSandboxId (secret never enters tool output).',
+    readOnly: false,
+    profiles: ['agent', 'full'],
+    inputSchema: {
+      webhookId: z.string().min(1),
+      secretSandboxId: z.string().min(1),
+    },
+    run: async (args, callApi) => {
+      const webhookId = String(args.webhookId)
+      await callApi('GET', `/api/v1/webhooks/${encodeURIComponent(webhookId)}`)
+      const dest = await preparePrivateGuestSecret(String(args.secretSandboxId), '/home/user/.corevelos-webhooks', 'signing-secret', callApi)
+      try {
+        const rotated = (await callApi('POST', `/api/v1/webhooks/${encodeURIComponent(webhookId)}/rotate`)) as { secret: string }
+        await dest.write(rotated.secret)
+        return { webhookId, secretSandboxId: args.secretSandboxId, secretPath: dest.path, rotated: true }
+      } catch (error) {
+        await dest.remove()
+        throw error
+      }
+    },
+  },
+  {
+    name: 'redeliver_webhook',
+    description: 'Queue a new delivery attempt for a past webhook event.',
+    readOnly: false,
+    profiles: ['agent', 'full'],
+    inputSchema: {
+      webhookId: z.string().min(1),
+      deliveryId: z.string().min(1),
+    },
+    run: (args, callApi) =>
+      callApi(
+        'POST',
+        `/api/v1/webhooks/${encodeURIComponent(String(args.webhookId))}/deliveries/${encodeURIComponent(String(args.deliveryId))}/redeliver`,
+      ),
   },
   {
     name: 'delete_webhook',
@@ -1319,6 +2214,95 @@ const CORE_TOOLS: readonly CoreToolDef[] = [
       return callApi(
         'GET',
         `/api/v1/databases/${encodeURIComponent(String(args.databaseId))}/studio/tables/${encodeURIComponent(String(args.tableName))}${qs}`,
+      )
+    },
+  },
+  {
+    name: 'list_database_table_rows',
+    description: 'List paginated rows from a managed PostgreSQL table.',
+    readOnly: true,
+    profiles: ['agent', 'full'],
+    inputSchema: {
+      databaseId: z.string().min(1),
+      tableName: z.string().min(1),
+      schema: ListDatabaseTableRowsQuerySchema.shape.schema.optional(),
+      limit: z.number().int().min(1).max(200).optional(),
+      offset: z.number().int().min(0).max(1_000_000).optional(),
+      orderBy: ListDatabaseTableRowsQuerySchema.shape.orderBy,
+      orderDir: ListDatabaseTableRowsQuerySchema.shape.orderDir.optional(),
+    },
+    run: (args, callApi) => {
+      const params = new URLSearchParams()
+      if (typeof args.schema === 'string') params.set('schema', args.schema)
+      if (typeof args.limit === 'number') params.set('limit', String(args.limit))
+      if (typeof args.offset === 'number') params.set('offset', String(args.offset))
+      if (typeof args.orderBy === 'string') params.set('orderBy', args.orderBy)
+      if (typeof args.orderDir === 'string') params.set('orderDir', args.orderDir)
+      const qs = params.toString()
+      return callApi(
+        'GET',
+        `/api/v1/databases/${encodeURIComponent(String(args.databaseId))}/studio/tables/${encodeURIComponent(String(args.tableName))}/rows${qs ? `?${qs}` : ''}`,
+      )
+    },
+  },
+  {
+    name: 'insert_database_table_row',
+    description: 'Insert a row into a managed PostgreSQL table.',
+    readOnly: false,
+    profiles: ['agent', 'full'],
+    inputSchema: {
+      databaseId: z.string().min(1),
+      tableName: z.string().min(1),
+      schema: InsertTableRowBodySchema.shape.schema.optional(),
+      values: InsertTableRowBodySchema.shape.values,
+    },
+    run: (args, callApi) => {
+      const { databaseId, tableName, ...raw } = args
+      return callApi(
+        'POST',
+        `/api/v1/databases/${encodeURIComponent(String(databaseId))}/studio/tables/${encodeURIComponent(String(tableName))}/rows`,
+        InsertTableRowBodySchema.parse(raw),
+      )
+    },
+  },
+  {
+    name: 'update_database_table_row',
+    description: 'Update a row in a managed PostgreSQL table by primary key.',
+    readOnly: false,
+    profiles: ['agent', 'full'],
+    inputSchema: {
+      databaseId: z.string().min(1),
+      tableName: z.string().min(1),
+      schema: UpdateTableRowBodySchema.shape.schema.optional(),
+      primaryKey: UpdateTableRowBodySchema.shape.primaryKey,
+      values: UpdateTableRowBodySchema.shape.values,
+    },
+    run: (args, callApi) => {
+      const { databaseId, tableName, ...raw } = args
+      return callApi(
+        'PATCH',
+        `/api/v1/databases/${encodeURIComponent(String(databaseId))}/studio/tables/${encodeURIComponent(String(tableName))}/rows`,
+        UpdateTableRowBodySchema.parse(raw),
+      )
+    },
+  },
+  {
+    name: 'delete_database_table_row',
+    description: 'Delete a row from a managed PostgreSQL table by primary key.',
+    readOnly: false,
+    profiles: ['agent', 'full'],
+    inputSchema: {
+      databaseId: z.string().min(1),
+      tableName: z.string().min(1),
+      schema: DeleteTableRowBodySchema.shape.schema.optional(),
+      primaryKey: DeleteTableRowBodySchema.shape.primaryKey,
+    },
+    run: (args, callApi) => {
+      const { databaseId, tableName, ...raw } = args
+      return callApi(
+        'DELETE',
+        `/api/v1/databases/${encodeURIComponent(String(databaseId))}/studio/tables/${encodeURIComponent(String(tableName))}/rows`,
+        DeleteTableRowBodySchema.parse(raw),
       )
     },
   },
