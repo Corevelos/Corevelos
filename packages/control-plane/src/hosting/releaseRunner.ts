@@ -1,6 +1,8 @@
 import type { FastifyBaseLogger } from 'fastify'
 import { readFile } from 'node:fs/promises'
 import { setTimeout as delay } from 'node:timers/promises'
+import type { AuditRecorder } from '../audit/service.js'
+import { noopAudit } from '../audit/service.js'
 import type { KeyService } from '../keys/service.js'
 import type { ResourcePolicyHooks } from '../ports/policy.js'
 import type { AuthActor } from '../ports/auth.js'
@@ -88,8 +90,13 @@ export async function readHostedReleaseLogs(sandboxes: CubeSandboxService, actor
   const command = kind === 'image'
     ? `python3 -c 'import json, pathlib, subprocess, sys
 s = pathlib.Path("${runtimePath}/startup.json")
-i = subprocess.run(["docker", "--host", "unix:///run/corevelos-image/docker.sock", "inspect", "corevelos-hosted"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+sl = pathlib.Path("${runtimePath}/startup.log")
+i = subprocess.run(["docker", "--host", "unix:///run/corevelos-image/docker.sock", "inspect", "--format", "{{.State.Status}}|{{.State.ExitCode}}|{{.State.OOMKilled}}|{{.State.FinishedAt}}|{{.State.Error}}", "corevelos-hosted"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
 if i.returncode == 0:
+    parts = i.stdout.strip().split("|", 4)
+    if len(parts) == 5 and (parts[0] != "running" or parts[1] not in ("", "0") or parts[2] == "true" or parts[4]):
+        header = f"[container state] status={parts[0]} exit_code={parts[1]} oom_killed={parts[2]} finished_at={parts[3]} error={parts[4]}\\n"
+        sys.stdout.buffer.write(header.encode("utf-8", errors="replace"))
     p = subprocess.run(["docker", "--host", "unix:///run/corevelos-image/docker.sock", "logs", "--tail", "32768", "corevelos-hosted"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     if p.returncode != 0: raise SystemExit(1)
     sys.stdout.buffer.write(p.stdout[-${captureBytes}:])
@@ -97,8 +104,17 @@ elif s.is_file():
     d = json.loads(s.read_text())
     m = {"daemon": "Starting container runtime...", "pull": "Pulling application image...", "storage": "Preparing application storage...", "bootstrap": "Initializing application database...", "launch": "Starting application container..."}
     phase = d.get("phase")
-    if phase in m: print(m[phase])
-    else: raise SystemExit(1)
+    failure = d.get("failure") or "unknown"
+    if phase in m:
+        print(m[phase])
+    elif phase == "failed":
+        print(f"Container startup failed ({failure}).")
+    else:
+        raise SystemExit(1)
+    if sl.is_file():
+        sys.stdout.buffer.write(sl.read_bytes()[-16384:])
+elif sl.is_file():
+    sys.stdout.buffer.write(sl.read_bytes()[-16384:])
 else:
     print("Preparing container runtime...")'`
     : `(for log in ${runtimePath}/application.previous.log ${runtimePath}/application.log; do
@@ -125,7 +141,7 @@ export class HostedReleaseRunner {
   constructor(private readonly hosting: HostingService, private readonly sandboxes: CubeSandboxService,
     private readonly keys: KeyService, private readonly log: FastifyBaseLogger, private readonly settings: HostingConfig,
     private readonly imageReclaims?: HostingImageReclaimer, private readonly billing?: ResourcePolicyHooks,
-    private readonly maxSandboxTimeoutSeconds = 86_400) {}
+    private readonly maxSandboxTimeoutSeconds = 86_400, private readonly audit: AuditRecorder = noopAudit) {}
 
   start() {
     this.timer = setInterval(() => this.tick(), 3000).unref()
@@ -233,7 +249,26 @@ export class HostedReleaseRunner {
         const subjectId = probe.organization_id ?? probe.actor_sub
         const hasDeadline = probe.expires_at !== null
         const recovery = await this.billing?.canRecoverHostedRelease?.(subjectId, probe.sandbox_id, { hasDeadline })
+        const lifecycleLogs = await this.sandboxes.getSandboxLifecycleLogsTail?.(probe.sandbox_id).catch(() => undefined)
+        const recordLostAudit = (reason: string, status: string) => {
+          this.audit.record(
+            { sub: probe.actor_sub, claims: {}, ...(probe.organization_id ? { organizationId: probe.organization_id } : {}) },
+            {
+              action: 'hosting.release.lost',
+              resourceType: 'hosted_service',
+              resourceId: probe.service_id,
+              details: {
+                releaseId: probe.id,
+                sandboxId: probe.sandbox_id,
+                status,
+                reason,
+                ...(lifecycleLogs ? { lifecycleLogs } : {}),
+              },
+            },
+          )
+        }
         if (recovery && !recovery.allowed) {
+          recordLostAudit(recovery.reason ?? 'recovery_disallowed', recovery.status ?? 'retired')
           return this.hosting.releases.recordLoss(probe, {
             allowRecovery: false,
             ...(recovery.status ? { status: recovery.status } : {}),
@@ -241,20 +276,25 @@ export class HostedReleaseRunner {
           })
         }
         if (hasDeadline) {
+          const reason = 'The runtime disappeared from the compute fleet.'
+          recordLostAudit(reason, 'failed')
           return this.hosting.releases.recordLoss(probe, {
             allowRecovery: false,
             status: 'failed',
-            reason: 'The runtime disappeared from the compute fleet.',
+            reason,
           })
         }
         const hardMax = await this.billing?.hardMaxLifetimeSecondsFor?.(subjectId)
         if (hardMax !== null && hardMax !== undefined && hardMax > 0) {
+          const reason = 'The free app reached its runtime deadline.'
+          recordLostAudit(reason, 'retired')
           return this.hosting.releases.recordLoss(probe, {
             allowRecovery: false,
             status: 'retired',
-            reason: 'The free app reached its runtime deadline.',
+            reason,
           })
         }
+        recordLostAudit('The runtime disappeared from the compute fleet.', 'failed')
         return this.hosting.releases.recordLoss(probe)
       }
       await this.hosting.releases.clearMissing(probe)
@@ -341,6 +381,7 @@ export class HostedReleaseRunner {
         await this.kill(release, sandboxId, false)
         return
       }
+      runtimeSandboxId = sandboxId
       this.stopSignal.signal.throwIfAborted()
       failure = 'The release environment could not be loaded. Check the revision and encryption key.'
       const environment = await this.hosting.environment.runtimeValues(release.service_id, release.environment_revision_id)
@@ -351,7 +392,6 @@ export class HostedReleaseRunner {
         throw conflict(failure)
       }
       failure = 'The release runtime could not start. Check the image digest, registry access, or executable.'
-      runtimeSandboxId = sandboxId
       runtimeKind = source.kind === 'template' ? 'template' : 'image'
       runtimeStarted = true
       await this.startApplication(runtime, actor, sandboxId, environment,
@@ -396,7 +436,30 @@ export class HostedReleaseRunner {
         ).catch(() => undefined)
         if (fetched?.trim()) capturedRuntimeLog = fetched.trim()
       }
-      await this.hosting.releases.fail(release, releaseFailureMessage(error, failure, expired), capturedRuntimeLog)
+      const lifecycleLogs = runtimeSandboxId
+        ? await this.sandboxes.getSandboxLifecycleLogsTail?.(runtimeSandboxId).catch(() => undefined)
+        : undefined
+      const message = releaseFailureMessage(error, failure, expired)
+      await this.hosting.releases.fail(release, message, capturedRuntimeLog)
+      this.audit.record(actor, {
+        action: 'hosting.release.failed',
+        resourceType: 'hosted_service',
+        resourceId: release.service_id,
+        details: {
+          releaseId: release.id,
+          trigger: release.trigger_kind,
+          sourceKind: release.spec.source.kind,
+          ...(release.built_image?.builder ? { builder: release.built_image.builder } : {}),
+          sandboxId: runtimeSandboxId ?? release.sandbox_id,
+          builderSandboxId: release.builder_sandbox_id,
+          stage: failure,
+          failure: message,
+          expired,
+          runtimeLogCaptured: Boolean(capturedRuntimeLog),
+          ...(lifecycleLogs ? { lifecycleLogs } : {}),
+          ...(error instanceof AppError ? { errorCode: error.code, statusCode: error.statusCode } : {}),
+        },
+      })
     } finally {
       if (release.build_claim_until) await this.hosting.releases.releaseUnusedBuildClaim(release.id)
       // Immediately drain the next queued GitHub build or built runtime without waiting for the 3s timer.

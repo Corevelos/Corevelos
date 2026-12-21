@@ -94,6 +94,14 @@ test('source build records keep 64 KiB logs and expose the last live Railpack pa
     assert.ok(afterFail.output.includes('ok=visible'))
     assert.ok(!afterFail.output.includes(secret))
     assert.ok(!afterFail.output.includes(encoded))
+
+    // Failed release logs must survive past 7 days (10d stays) and expire only after 14d (15d clears).
+    await schema.db.query(`UPDATE hosted_releases SET updated_at = now() - interval '10 days' WHERE id = $1`, [building.id])
+    await hosting.releases.expireBuildLogs()
+    assert.ok((await hosting.releases.buildLogs(service.id, building.id)).output.includes('ok=visible'))
+    await schema.db.query(`UPDATE hosted_releases SET updated_at = now() - interval '15 days' WHERE id = $1`, [building.id])
+    await hosting.releases.expireBuildLogs()
+    assert.equal((await hosting.releases.buildLogs(service.id, building.id)).output, '')
   } finally {
     await app.close()
     await cube.close()

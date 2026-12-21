@@ -623,9 +623,36 @@ def buildctl_build_command(context, frontend, secret_args, *, use_cache_in=False
     return cmd
 
 
-def _write_cache_prefetch_state(hit, *, bytes_count=0, reason=None):
+_registry_secret_pattern = re.compile(
+    r'(?i)((?:authorization\s*:\s*(?:(?:bearer|basic|token)\s+)?|(?:bearer|basic)\s+)[^\s"\'`;,]+)'
+    r'|((?P<scheme>https?://)[^/\s:@]+:[^/\s@]+@)'
+    r'|((?:token|password|passwd|secret|api[_-]?key|access[_-]?key)\s*[:=]\s*[^\s"\'`;,&]+)'
+)
+
+
+def scrub_registry_stderr(raw_stderr, max_chars=1024):
+    text = raw_stderr.decode('utf-8', errors='replace') if isinstance(raw_stderr, bytes) else str(raw_stderr or '')
+    def _replace(match):
+        if match.group('scheme'):
+            return match.group('scheme') + '[redacted]@'
+        full = match.group(0)
+        for sep in (':', '='):
+            if sep in full:
+                key, _ = full.split(sep, 1)
+                return f'{key}{sep}[redacted]'
+        parts = full.split(None, 1)
+        return f'{parts[0]} [redacted]' if len(parts) == 2 else '[redacted]'
+
+    cleaned = _registry_secret_pattern.sub(_replace, text.replace('\x00', '')).strip()
+    return cleaned[-max_chars:]
+
+
+def _write_cache_prefetch_state(hit, *, bytes_count=0, reason=None, detail=None):
     try:
-        cache_prefetch_state.write_text(json.dumps({'hit': hit, 'bytes': bytes_count, 'reason': reason}))
+        payload = {'hit': hit, 'bytes': bytes_count, 'reason': reason}
+        if detail:
+            payload['detail'] = detail[:256]
+        cache_prefetch_state.write_text(json.dumps(payload))
     except OSError:
         pass
 
@@ -650,7 +677,8 @@ def prefetch_cache():
             shutil.rmtree(cache_in, ignore_errors=True)
             stderr = (result.stderr or b'').decode(errors='replace').lower()
             reason = 'miss' if ('manifest unknown' in stderr or 'not found' in stderr) else 'unavailable'
-            _write_cache_prefetch_state(False, reason=reason)
+            detail = None if reason == 'miss' else scrub_registry_stderr(result.stderr, max_chars=256)
+            _write_cache_prefetch_state(False, reason=reason, detail=detail)
             return
         if not has_valid_local_cache(cache_in):
             shutil.rmtree(cache_in, ignore_errors=True)
@@ -980,8 +1008,10 @@ def build(entries):
         reason = prefetch_info.get('reason')
         if reason == 'miss':
             note('No previous build layer cache found; running cold build.')
-        elif reason in ('timeout', 'too_large'):
-            note(f'Skipped previous build layer cache ({reason}); running cold build.')
+        elif reason in ('timeout', 'too_large', 'unavailable', 'invalid', 'error'):
+            detail = (prefetch_info or {}).get('detail')
+            suffix = f': {detail}' if detail else ''
+            note(f'Skipped previous build layer cache ({reason}){suffix}; running cold build.')
     shutil.rmtree(cache_out, ignore_errors=True)
     buildkit_root = root / 'buildkit'
     buildkit_image = prepare_buildkit_root(buildkit_root)
@@ -990,6 +1020,8 @@ def build(entries):
     mirror_addr = None
     daemon = None
     daemon_log_handle = None
+    build_failed = False
+    daemon_log_logged = False
     try:
         swap = prepare_build_swap()
         mirror_server, mirror_addr = start_local_registry_mirror()
@@ -1004,10 +1036,12 @@ def build(entries):
                                   env=env, stdout=daemon_log_handle, stderr=subprocess.STDOUT, start_new_session=True)
         for _ in range(30):
             if daemon.poll() is not None or time.monotonic() >= deadline:
+                build_failed = True
                 if buildkit_log_path.is_file():
-                    tail = buildkit_log_path.read_text(errors='replace')[-2048:].strip()
+                    tail = scrub_registry_stderr(buildkit_log_path.read_bytes()[-4096:], max_chars=4096)
                     if tail:
                         note('BuildKit daemon log:\n' + tail)
+                        daemon_log_logged = True
                 raise RuntimeError('BuildKit could not start in the builder template.')
             if Path(socket.removeprefix('unix://')).exists() and subprocess.run(
                 [*buildctl, 'debug', 'workers'], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5,
@@ -1015,12 +1049,14 @@ def build(entries):
                 break
             time.sleep(1)
         else:
+            build_failed = True
             raise RuntimeError('BuildKit did not become ready.')
         previous_kills = oom_kills()
         code = run(buildctl_build_command(context, frontend, secret_args,
                                           use_cache_in=use_cache, export_cache=export_cache, cache_mode=cache_mode),
                    secret_env, check=False, exporting=True, filter_buildkit_noise=True)
         if code:
+            build_failed = True
             current_kills = oom_kills()
             oom_killed = previous_kills is not None and current_kills is not None and current_kills > previous_kills
             rendered = log.rendered(final=True).decode('utf-8', errors='replace')
@@ -1029,6 +1065,9 @@ def build(entries):
                 entry_names=[name for name, _ in entries],
                 oom_killed=oom_killed,
             ))
+    except BaseException:
+        build_failed = True
+        raise
     finally:
         if daemon is not None:
             stop(daemon)
@@ -1041,6 +1080,13 @@ def build(entries):
         if daemon_log_handle is not None:
             try:
                 daemon_log_handle.close()
+            except OSError:
+                pass
+        if build_failed and not daemon_log_logged and buildkit_log_path.is_file():
+            try:
+                tail = scrub_registry_stderr(buildkit_log_path.read_bytes()[-4096:], max_chars=4096)
+                if tail:
+                    note('BuildKit daemon log (failure tail):\n' + tail)
             except OSError:
                 pass
         buildkit_log_path.unlink(missing_ok=True)
@@ -1069,19 +1115,24 @@ def publish():
     try:
         result = subprocess.run(['skopeo', '--command-timeout=120s', 'copy', '--authfile', str(temp_auth / 'config.json'),
                                  '--digestfile', str(digest), 'oci-archive:' + str(archive), 'docker://' + spec['target']],
-                                env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=125)
+                                env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=125)
         if result.returncode:
+            detail = scrub_registry_stderr(result.stderr, max_chars=1024)
+            note('Registry upload failed' + (f': {detail}' if detail else '.'))
             raise RuntimeError('Registry upload failed. Check registry credentials, repository permissions, and reachability.')
         cache_ref = spec.get('cacheRef')
         if cache_ref and has_valid_local_cache(cache_out) and dir_size(cache_out) <= max_cache_bytes:
             try:
-                subprocess.run(
+                cache_res = subprocess.run(
                     ['skopeo', '--command-timeout=60s', 'copy', '--authfile', str(temp_auth / 'config.json'),
                      'oci:' + str(cache_out) + ':latest', 'docker://' + cache_ref],
-                    env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=65,
+                    env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=65,
                 )
-            except (OSError, subprocess.SubprocessError):
-                pass
+                if cache_res.returncode:
+                    detail = scrub_registry_stderr(cache_res.stderr, max_chars=256)
+                    note('Build cache upload skipped' + (f': {detail}' if detail else '.'))
+            except (OSError, subprocess.SubprocessError) as cache_err:
+                note('Build cache upload skipped: ' + scrub_registry_stderr(cache_err, max_chars=256))
     finally:
         shutil.rmtree(temp_auth, ignore_errors=True)
         archive.unlink(missing_ok=True)

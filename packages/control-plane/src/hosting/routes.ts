@@ -75,6 +75,7 @@ export const hostingRoutes: FastifyPluginAsyncZod<{
       imageReclaims,
       policy,
       maxSandboxTimeoutSeconds,
+      app.audit,
     )
     app.addHook('onListen', async () => { runner.start() })
     app.addHook('onClose', async () => { await runner.close() })

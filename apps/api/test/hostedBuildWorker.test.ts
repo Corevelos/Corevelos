@@ -526,3 +526,60 @@ print(json.dumps({
   assert.deepEqual(result.rp_explicit_sh, [['--entrypoint', 'sh'], ['-c', 'uvicorn app.main:app --port $PORT']])
   assert.deepEqual(result.df_custom, [[], ['python3', 'alt.py']])
 })
+
+test('startup.log and registry stderr scrubbing redact credentials, enforce 0600, and bound tail size', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'corevelos-startup-log-'))
+  try {
+    const runtimePath = fileURLToPath(new URL('../../../packages/control-plane/deploy/corevelos-hosted-runtime.py', import.meta.url))
+    const result = await new Promise<Record<string, unknown>>((resolve, reject) => {
+      const code = `
+import importlib.util, json, os, stat, sys, types
+from pathlib import Path
+sys.modules['docker'] = types.ModuleType('docker')
+spec = importlib.util.spec_from_file_location('rt', ${JSON.stringify(runtimePath)})
+rt = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(rt)
+rt.root = Path(${JSON.stringify(dir)})
+rt.startup_log = rt.root / 'startup.log'
+rt.write_startup_log(
+    'pull', 'auth',
+    'error Authorization: Bearer secret_abc https://user:pw123@reg.example/v2 token=tok999 ' + ('x' * 20000) + ' END_MARKER',
+)
+mode = oct(stat.S_IMODE(rt.startup_log.stat().st_mode))
+content = rt.startup_log.read_text()
+print(json.dumps({
+  'mode': mode,
+  'size': len(content.encode()),
+  'content_head': content[:200],
+  'has_end': content.strip().endswith('END_MARKER'),
+  'scrubbed_sample': rt.scrub_runtime_message('Authorization: Bearer xyz Bearer abc123 https://u:p@host/x password=mysecret ok'),
+}))
+`
+      const child = spawn('python3', ['-c', code], { stdio: ['ignore', 'pipe', 'pipe'] })
+      let out = '', err = ''
+      child.stdout.on('data', c => { out += c })
+      child.stderr.on('data', c => { err += c })
+      child.on('close', exitCode => {
+        if (exitCode !== 0) return reject(new Error(`python exited ${exitCode}: ${err}`))
+        resolve(JSON.parse(out.trim()))
+      })
+    })
+    assert.equal(result.mode, '0o600')
+    assert.ok((result.size as number) <= 16 * 1024)
+    assert.equal(result.has_end, true)
+    assert.equal(result.scrubbed_sample, 'Authorization:[redacted] Bearer [redacted] https://[redacted]@host/x password=[redacted] ok')
+    assert.ok(!(result.content_head as string).includes('secret_abc'))
+    assert.ok(!(result.content_head as string).includes('pw123'))
+    assert.ok(!(result.content_head as string).includes('tok999'))
+
+    const workerScrub = await python(`
+emit(worker.scrub_registry_stderr(b'push failed: Authorization: Bearer xyz https://u:s@r.example/p token=t123 denied'))
+`) as string
+    assert.ok(!workerScrub.includes('xyz'))
+    assert.ok(!workerScrub.includes('u:s@'))
+    assert.ok(!workerScrub.includes('t123'))
+    assert.ok(workerScrub.includes('denied'))
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

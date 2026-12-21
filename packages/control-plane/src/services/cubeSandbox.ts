@@ -259,6 +259,15 @@ const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
  * one. Empty `fields` is omitted: `{}` and "nothing attached" are the same fact, and
  * one of the two spellings costs the caller a branch.
  */
+function redactDiagnosticText(text: string, maxChars: number): string {
+  const cleaned = text
+    .replaceAll('\0', '')
+    .replace(/(?:authorization\s*:\s*(?:(?:bearer|basic|token)\s+)?|(?:bearer|basic)\s+)[^\s"'`;,]+/gi, '[redacted]')
+    .replace(/(https?:\/\/)[^/\s:@]+:[^/\s@]+@/gi, '$1[redacted]@')
+    .replace(/((?:token|password|passwd|secret|api[_-]?key|access[_-]?key)\s*[:=]\s*)[^\s"'`;,&]+/gi, '$1[redacted]')
+  return cleaned.length > maxChars ? cleaned.slice(-maxChars) : cleaned
+}
+
 function toLogEntry(entry: CubeSandboxLogEntry): SandboxLogEntry {
   const level = entry.level as LogLevel | null | undefined
   const fields = entry.fields ?? undefined
@@ -2421,6 +2430,29 @@ export class CubeSandboxService {
         ])
         this.sandboxes.set(info.sandboxId, record)
       } catch (error) {
+        const shouldAuditFailure = !(error instanceof AppError) || error.statusCode >= 500 ||
+          error.code === 'upstream_unavailable' || error.code === 'request_timeout'
+        let lifecycleLogs: string | undefined
+        if (shouldAuditFailure && createdSandboxId) {
+          lifecycleLogs = await this.getSandboxLifecycleLogsTail(createdSandboxId)
+        }
+        if (shouldAuditFailure) {
+          const rawMsg = error instanceof Error ? error.message : String(error)
+          const cleanMsg = redactDiagnosticText(rawMsg, 512)
+          this.audit.record(user, {
+            action: 'sandbox.create_failed',
+            resourceType: 'sandbox',
+            resourceId: createdSandboxId ?? `pending:${projectId ?? 'default'}`,
+            details: {
+              template,
+              projectId,
+              exposure,
+              failure: cleanMsg,
+              ...(error instanceof AppError ? { errorCode: error.code, statusCode: error.statusCode } : {}),
+              ...(lifecycleLogs ? { lifecycleLogs } : {}),
+            },
+          })
+        }
         if (createdSandboxId) {
           this.sandboxes.delete(createdSandboxId)
           try {
@@ -5547,6 +5579,23 @@ export class CubeSandboxService {
   }
 
   /**
+   * Best-effort tail of CubeAPI lifecycle logs for post-mortem diagnostics
+   * before teardown or after loss. Never throws and caps size for audit storage.
+   */
+  async getSandboxLifecycleLogsTail(sandboxId: string, maxEntries = 20): Promise<string | undefined> {
+    try {
+      const { logs } = await withDeadline(this.cubeApi.getSandboxLogs(sandboxId), 3_000, 'lifecycle logs')
+      if (!logs.length) return undefined
+      const tail = logs.slice(-maxEntries).map(entry =>
+        `${entry.timestamp ?? ''} [${entry.level ?? 'info'}] ${String(entry.message ?? '').replaceAll('\0', '')}`.trim(),
+      ).join('\n')
+      return redactDiagnosticText(tail, 4096) || undefined
+    } catch {
+      return undefined
+    }
+  }
+
+  /**
    * Snapshot catalog, filtered to the caller. CubeAPI's `/snapshots` is
    * global, so the result is intersected with snapshots this service issued to
    * this tenant; snapshots taken out-of-band are intentionally invisible.
@@ -6309,7 +6358,9 @@ export class CubeSandboxService {
       }
 
       // Running upstream, unreachable from outside, never once used: the outage
-      // signature. Kill first — confirmation is what licenses the void below.
+      // signature. Capture lifecycle logs first, then kill — confirmation is what
+      // licenses the void below.
+      const lifecycleLogs = await this.getSandboxLifecycleLogsTail(sandboxId)
       try {
         await this.driver.kill(sandboxId)
       } catch (killError) {
@@ -6323,6 +6374,25 @@ export class CubeSandboxService {
       this.evictLocalRecord(record)
       await this.billing.recorder.sandboxVoided({ sandboxId })
       result.reaped += 1
+      this.audit.record(
+        {
+          sub: record.ownerSub,
+          ...(record.organizationId ? { organizationId: record.organizationId } : {}),
+          claims: { sub: record.ownerSub },
+        },
+        {
+          action: 'sandbox.reaped_orphan',
+          resourceType: 'sandbox',
+          resourceId: sandboxId,
+          details: {
+            template: record.template,
+            createdAt: record.createdAt,
+            failure: redactDiagnosticText(probeError instanceof Error ? probeError.message : String(probeError), 512),
+            ...(probeError instanceof AppError ? { errorCode: probeError.code, statusCode: probeError.statusCode } : {}),
+            ...(lifecycleLogs ? { lifecycleLogs } : {}),
+          },
+        },
+      )
       // Alertable. One of these is a customer who could not use what they asked for;
       // a run of them is the platform being broken for everybody.
       this.log.error(

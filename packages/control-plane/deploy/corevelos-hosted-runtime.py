@@ -18,6 +18,50 @@ root = Path('/var/lib/corevelos-hosted')
 registry = Path('/dev/shm/corevelos-hosted-registry')
 projection = Path('/dev/shm/corevelos-hosted-environment/entries')
 state = root / 'startup.json'
+startup_log = root / 'startup.log'
+max_startup_log_bytes = 16 * 1024
+_SECRET_LINE_PATTERN = re.compile(
+    r'(?i)((?:authorization\s*:\s*(?:(?:bearer|basic|token)\s+)?|(?:bearer|basic)\s+)[^\s"\'`;,]+)'
+    r'|((?P<scheme>https?://)[^/\s:@]+:[^/\s@]+@)'
+    r'|((?:token|password|passwd|secret|api[_-]?key|access[_-]?key)\s*[:=]\s*[^\s"\'`;,&]+)'
+)
+
+
+def scrub_runtime_message(message):
+    """Strip common credential patterns before writing bounded startup diagnostics."""
+    def _replace(match):
+        if match.group('scheme'):
+            return match.group('scheme') + '[redacted]@'
+        text = match.group(0)
+        for sep in (':', '='):
+            if sep in text:
+                key, _ = text.split(sep, 1)
+                return f'{key}{sep}[redacted]'
+        parts = text.split(None, 1)
+        return f'{parts[0]} [redacted]' if len(parts) == 2 else '[redacted]'
+
+    cleaned = _SECRET_LINE_PATTERN.sub(_replace, (message or '').replace('\x00', '')).strip()
+    return cleaned[-max_startup_log_bytes:]
+
+
+def write_startup_log(phase, failure, message):
+    """Persist a bounded, scrubbed tail of runtime startup errors inside the VM."""
+    try:
+        scrubbed = scrub_runtime_message(message)
+        lines = [f'phase={phase} failure={failure}']
+        if scrubbed:
+            lines.append(scrubbed)
+        body = ('\n'.join(lines) + '\n').encode('utf-8', errors='replace')[-max_startup_log_bytes:]
+        tmp = startup_log.with_suffix('.tmp')
+        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            os.write(fd, body)
+        finally:
+            os.close(fd)
+        os.chmod(str(tmp), 0o600)
+        tmp.replace(startup_log)
+    except OSError:
+        pass
 
 
 def report(phase, failure=None):
@@ -269,13 +313,17 @@ def start():
             module_spec.loader.exec_module(module)
             module.initialize_n8n(projection, spec['port'])
         report('ready')
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as error:
+        write_startup_log(phase, 'timeout', f'Timed out after {getattr(error, "timeout", "unknown")}s during {phase}.')
         report('failed', 'timeout')
     except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as error:
-        # Docker errors include registry responses. Only fixed classifications cross the VM boundary.
+        # Docker errors include registry responses. Only fixed classifications cross startup.json;
+        # a scrubbed diagnostic tail is kept in startup.log for readHostedReleaseLogs().
         details = getattr(error, 'stderr', None) or str(error)
         message = details.decode(errors='replace') if isinstance(details, bytes) else details
-        report('failed', classify_failure(phase, message))
+        code = classify_failure(phase, message)
+        write_startup_log(phase, code, message)
+        report('failed', code)
 
 
 if __name__ == '__main__':

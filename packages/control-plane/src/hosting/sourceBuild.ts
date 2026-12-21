@@ -172,61 +172,87 @@ export async function buildHostedSource(settings: HostingConfig, hosting: Hostin
     let lastLog = ''
     let publishing = false
     let unreachableSince: number | undefined
-    while (performance.now() < until) {
-      signal.throwIfAborted()
-      const result = await run(`cd ${root} && (cat status.json 2>/dev/null || echo '{}') && (tail -c 65536 build.log 2>/dev/null || true)`)
-        .catch(error => {
-          signal.throwIfAborted()
-          if (!guestTransportInterrupted(error)) throw error
-          return undefined
-        })
-      if (result === undefined) {
-        unreachableSince ??= performance.now()
-        if (performance.now() - unreachableSince >= unreachableLimitMs) {
-          throw new SourceBuildError('The build sandbox became unreachable during the build. Check builder capacity and retry.')
+    let completed = false
+    try {
+      while (performance.now() < until) {
+        signal.throwIfAborted()
+        const result = await run(`cd ${root} && (cat status.json 2>/dev/null || echo '{}') && (tail -c 65536 build.log 2>/dev/null || true)`)
+          .catch(error => {
+            signal.throwIfAborted()
+            if (!guestTransportInterrupted(error)) throw error
+            return undefined
+          })
+        if (result === undefined) {
+          unreachableSince ??= performance.now()
+          if (performance.now() - unreachableSince >= unreachableLimitMs) {
+            throw new SourceBuildError('The build sandbox became unreachable during the build. Check builder capacity and retry.')
+          }
+          if (!await hosting.releases.ownsDeployment(release)) return
+          await delay(Math.min(1000, pollDelayMs), undefined, { signal })
+          continue
         }
-        if (!await hosting.releases.ownsDeployment(release)) return
-        await delay(Math.min(1000, pollDelayMs), undefined, { signal })
-        continue
-      }
-      unreachableSince = undefined
-      if (result.exitCode !== 0) throw conflict('Could not read progress from the build sandbox.')
-      const separator = result.stdout.indexOf('\n')
-      if (separator < 0) throw conflict('The build sandbox returned an invalid status.')
-      const state = progress.safeParse(JSON.parse(result.stdout.slice(0, separator)))
-      const log = result.stdout.slice(separator + 1)
-      const phase = state.success ? state.data.phase : 'checkout'
-      const currentPhase = phase === 'built' || phase === 'published' ? 'publish' : phase
-      if (currentPhase !== lastPhase || log !== lastLog) {
-        if (!await hosting.releases.recordBuild(release, currentPhase, log)) return
-        lastPhase = currentPhase
-        lastLog = log
-      } else if (!await hosting.releases.ownsDeployment(release)) return
-      if (state.success && state.data.phase === 'failed') {
-        throw new SourceBuildError(state.data.reason ?? 'Source build failed. See the build log.')
-      }
-      if (state.success && state.data.phase === 'published') {
-        const image = HostedBuiltImageSchema.parse({ image: `${repository}@${state.data.digest}`,
-          commit: state.data.commit, builder: state.data.builder })
-        const railpack = image.builder === 'railpack' ? HostedRailpackInfoSchema.safeParse(state.data.railpack).data : undefined
-        if (!await hosting.releases.recordBuild(release, 'complete', log, image, railpack)) return
-        return image
-      }
-      if (phase === 'built' && !publishing) {
-        const credentials = await hosting.registries.dockerConfig(release.service_id, repository)
-        if (Object.keys(credentials.auths).length === 0) {
-          throw new SourceBuildError('The service’s registry credentials were removed during the build.')
+        unreachableSince = undefined
+        if (result.exitCode !== 0) throw conflict('Could not read progress from the build sandbox.')
+        const separator = result.stdout.indexOf('\n')
+        if (separator < 0) throw conflict('The build sandbox returned an invalid status.')
+        const state = progress.safeParse(JSON.parse(result.stdout.slice(0, separator)))
+        const log = result.stdout.slice(separator + 1)
+        const phase = state.success ? state.data.phase : 'checkout'
+        const currentPhase = phase === 'built' || phase === 'published' ? 'publish' : phase
+        if (currentPhase !== lastPhase || log !== lastLog) {
+          if (!await hosting.releases.recordBuild(release, currentPhase, log)) return
+          lastPhase = currentPhase
+          lastLog = log
+        } else if (!await hosting.releases.ownsDeployment(release)) return
+        if (state.success && state.data.phase === 'failed') {
+          completed = true
+          throw new SourceBuildError(state.data.reason ?? 'Source build failed. See the build log.')
         }
-        const memory = await run(`test "$(stat -f -c %T /dev/shm)" = tmpfs && umask 077 && mkdir ${auth} && touch ${auth}/config.json`)
-        if (memory.exitCode !== 0) throw conflict('The builder could not prepare temporary registry configuration.')
-        await write(`${auth}/config.json`, Buffer.from(JSON.stringify(credentials)))
-        const publish = await run(`umask 077; nohup python3 ${root}/worker.py publish </dev/null >/dev/null 2>&1 &`)
-        if (publish.exitCode !== 0) throw conflict('The image publisher failed to start.')
-        publishing = true
+        if (state.success && state.data.phase === 'published') {
+          completed = true
+          const image = HostedBuiltImageSchema.parse({ image: `${repository}@${state.data.digest}`,
+            commit: state.data.commit, builder: state.data.builder })
+          const railpack = image.builder === 'railpack' ? HostedRailpackInfoSchema.safeParse(state.data.railpack).data : undefined
+          if (!await hosting.releases.recordBuild(release, 'complete', log, image, railpack)) return
+          return image
+        }
+        if (phase === 'built' && !publishing) {
+          const credentials = await hosting.registries.dockerConfig(release.service_id, repository)
+          if (Object.keys(credentials.auths).length === 0) {
+            throw new SourceBuildError('The service’s registry credentials were removed during the build.')
+          }
+          const memory = await run(`test "$(stat -f -c %T /dev/shm)" = tmpfs && umask 077 && mkdir ${auth} && touch ${auth}/config.json`)
+          if (memory.exitCode !== 0) throw conflict('The builder could not prepare temporary registry configuration.')
+          await write(`${auth}/config.json`, Buffer.from(JSON.stringify(credentials)))
+          const publish = await run(`umask 077; nohup python3 ${root}/worker.py publish </dev/null >/dev/null 2>&1 &`)
+          if (publish.exitCode !== 0) throw conflict('The image publisher failed to start.')
+          publishing = true
+        }
+        await delay(pollDelayMs, undefined, { signal })
       }
-      await delay(pollDelayMs, undefined, { signal })
+      throw new SourceBuildError('The source build timed out.')
+    } catch (error) {
+      if (!completed) {
+        // Capture one last bounded tail before the builder VM is destroyed so
+        // timeouts, publish errors, and crashes never drop final build output.
+        const snapshot = await sandboxes.runCommand(
+          actor,
+          sandboxId,
+          {
+            command: `cd ${root} && (tail -c 65536 build.log 2>/dev/null || true)`,
+            timeoutMs: 5_000,
+            background: false,
+            stdin: false,
+          },
+          AbortSignal.timeout(5_000),
+        ).catch(() => undefined)
+        const finalLog = snapshot?.exitCode === 0 ? snapshot.stdout : lastLog
+        if (finalLog && finalLog !== lastLog) {
+          await hosting.releases.recordBuild(release, lastPhase as 'checkout' | 'build' | 'publish', finalLog).catch(() => undefined)
+        }
+      }
+      throw error
     }
-    throw new SourceBuildError('The source build timed out.')
   } finally {
     await destroy(sandboxId)
     await hosting.releases.forgetBuilder(release.id, sandboxId)
