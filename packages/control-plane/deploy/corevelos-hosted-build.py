@@ -4,8 +4,10 @@ The module has no import-time side effects so its helpers can be unit tested;
 `main()` loads the build spec and runs the requested phase.
 """
 
+import ast
 import base64
 import ctypes
+import fnmatch
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -45,6 +47,24 @@ fsverity_warning_marker = 'msg="failed check for fsverity support"'
 cache_lock_error_pattern = re.compile(r'msg="\(\*service\)\.Write failed".*ingest ref \\?"layer-sha256:[a-f0-9]{64}\\?" is locked: unavailable')
 build_step_error_pattern = re.compile(r'error: failed to solve: process "(.*?)" did not complete successfully: exit code: (\d+)')
 custom_railpack_cmd_vars = ('RAILPACK_INSTALL_CMD', 'RAILPACK_BUILD_CMD', 'RAILPACK_START_CMD')
+js_lockfiles = ('pnpm-lock.yaml', 'package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock', 'bun.lock', 'bun.lockb')
+safe_pkg_name_pattern = re.compile(r'^(?:@[A-Za-z0-9._-]+/)?[A-Za-z0-9._-]+$')
+safe_rel_path_pattern = re.compile(r'^[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*$')
+spa_framework_outputs = (
+    ('astro', 'dist'),
+    ('react-scripts', 'build'),
+    ('@docusaurus/core', 'build'),
+)
+python_nested_entrypoints = (
+    'app/main.py',
+    'app/app.py',
+    'src/main.py',
+    'src/app.py',
+    'api/main.py',
+    'backend/main.py',
+)
+asgi_factory_names = frozenset({'FastAPI', 'Starlette', 'Litestar', 'FastHTML'})
+wsgi_factory_names = frozenset({'Flask'})
 log_path = root / 'build.log'
 max_log_bytes = 256 * 1024
 env = {
@@ -713,7 +733,329 @@ def validate_previous(packages):
     return accepted
 
 
-def railpack_prepare_command(context, plan, entries, previous, has_runtime_command):
+def _load_json_object(path):
+    try:
+        if not path.is_file():
+            return None
+        data = json.loads(path.read_text(encoding='utf-8'))
+        return data if isinstance(data, dict) else None
+    except (OSError, ValueError, UnicodeDecodeError):
+        return None
+
+
+def _parse_pnpm_workspace_patterns(path):
+    """Parse `packages:` entries from `pnpm-workspace.yaml` without external YAML deps."""
+    try:
+        lines = path.read_text(encoding='utf-8').splitlines()
+    except (OSError, UnicodeDecodeError):
+        return []
+    patterns = []
+    in_packages = False
+    packages_indent = 0
+    for raw in lines:
+        stripped = raw.strip()
+        if not stripped or stripped.startswith('#'):
+            continue
+        indent = len(raw) - len(raw.lstrip(' \t'))
+        if not in_packages:
+            if re.match(r'^packages\s*:\s*$', stripped):
+                in_packages = True
+                packages_indent = indent
+            elif re.match(r'^packages\s*:\s*\[.*\]\s*$', stripped):
+                inner = stripped[stripped.index('[') + 1:stripped.rindex(']')]
+                for item in inner.split(','):
+                    cleaned = item.strip().strip('"\'').strip()
+                    if cleaned:
+                        patterns.append(cleaned)
+                return patterns
+            continue
+        if indent <= packages_indent and not stripped.startswith('-'):
+            break
+        if stripped.startswith('-'):
+            value = stripped[1:].strip()
+            if value and value[0] in ('"', "'"):
+                quote = value[0]
+                end = value.find(quote, 1)
+                value = value[1:end] if end > 0 else value[1:]
+            else:
+                value = value.split('#', 1)[0].strip()
+            if value:
+                patterns.append(value)
+    return patterns
+
+
+def _workspace_glob_match(rel_path, pattern):
+    norm = pattern.strip().replace('\\', '/')
+    if norm.startswith('./'):
+        norm = norm[2:]
+    norm = norm.strip('/')
+    if not norm:
+        return False
+    if norm.endswith('/**'):
+        prefix = norm[:-3].rstrip('/')
+        return rel_path == prefix or rel_path.startswith(prefix + '/')
+    if '/**/' in norm:
+        # Convert `a/**/b` to a regex where `**/` matches zero or more path segments.
+        parts = [re.escape(part).replace(r'\*', '[^/]*').replace(r'\?', '[^/]') for part in norm.split('**/')]
+        regex = '^' + '(?:.*/)?'.join(parts) + '$'
+        return bool(re.fullmatch(regex, rel_path))
+    if '*' in norm or '?' in norm:
+        regex = '^' + re.escape(norm).replace(r'\*', '[^/]*').replace(r'\?', '[^/]') + '$'
+        return bool(re.fullmatch(regex, rel_path))
+    return fnmatch.fnmatchcase(rel_path, norm)
+
+
+def _matches_workspace_patterns(rel_path, patterns):
+    matched = False
+    for raw in patterns:
+        if not isinstance(raw, str):
+            continue
+        negated = raw.strip().startswith('!')
+        pat = raw.strip()[1:] if negated else raw.strip()
+        if _workspace_glob_match(rel_path, pat):
+            matched = not negated
+    return matched
+
+
+def _detect_js_package_manager(workspace_root, root_manifest):
+    declared = root_manifest.get('packageManager') if isinstance(root_manifest, dict) else None
+    if isinstance(declared, str):
+        match = re.match(r'^(npm|pnpm|yarn|bun)@', declared)
+        if match:
+            return match.group(1)
+    if (workspace_root / 'pnpm-lock.yaml').is_file():
+        return 'pnpm'
+    if (workspace_root / 'bun.lock').is_file() or (workspace_root / 'bun.lockb').is_file():
+        return 'bun'
+    if (workspace_root / 'yarn.lock').is_file():
+        return 'yarn'
+    return 'npm'
+
+
+def _detect_spa_output_dir(app_dir, member_manifest):
+    scripts = member_manifest.get('scripts') if isinstance(member_manifest.get('scripts'), dict) else {}
+    build_script = scripts.get('build') if isinstance(scripts.get('build'), str) else ''
+    deps = {}
+    for section in ('dependencies', 'devDependencies'):
+        block = member_manifest.get(section)
+        if isinstance(block, dict):
+            deps.update(block)
+    if 'next' in deps and build_script:
+        for cfg_name in ('next.config.js', 'next.config.mjs', 'next.config.ts'):
+            cfg = app_dir / cfg_name
+            if cfg.is_file():
+                try:
+                    if re.search(r"output\s*:\s*['\"]export['\"]", cfg.read_text(encoding='utf-8')):
+                        return 'out'
+                except (OSError, UnicodeDecodeError):
+                    pass
+    if ('vite' in deps and re.search(r'\bvite\s+build\b', build_script)
+            and '--ssr' not in build_script
+            and not any(ssr in deps for ssr in ('@sveltejs/kit', '@tanstack/react-start', '@react-router/dev'))):
+        return 'dist'
+    for pkg, out_dir in spa_framework_outputs:
+        if pkg in deps and build_script:
+            return out_dir
+    return None
+
+
+def _workspace_has_turbo(workspace_root, root_manifest, member_manifest):
+    if not (workspace_root / 'turbo.json').is_file():
+        return False
+    for manifest in (root_manifest, member_manifest):
+        if not isinstance(manifest, dict):
+            continue
+        for section in ('dependencies', 'devDependencies'):
+            deps = manifest.get(section)
+            if isinstance(deps, dict) and 'turbo' in deps:
+                return True
+    return False
+
+
+def resolve_monorepo_context(checkout_root, context, entries, has_runtime_command=False):
+    """Lift a JS workspace member subdir up to its monorepo root for Railpack.
+
+    Standalone sub-apps (Python services, Dockerfile apps, or folders with their
+    own lockfile) keep their original build directory.
+    """
+    base = checkout_root.resolve()
+    app_dir = context.resolve()
+    if app_dir == base or not app_dir.is_relative_to(base):
+        return context, {}
+    member_manifest = _load_json_object(app_dir / 'package.json')
+    if member_manifest is None:
+        return context, {}
+    if any((app_dir / name).is_file() for name in js_lockfiles):
+        return context, {}
+    if (app_dir / 'pnpm-workspace.yaml').is_file():
+        return context, {}
+
+    workspace_root = None
+    root_manifest = None
+    candidate = app_dir.parent
+    while True:
+        if not candidate.is_relative_to(base):
+            break
+        rel = app_dir.relative_to(candidate).as_posix()
+        pnpm_ws = candidate / 'pnpm-workspace.yaml'
+        cand_manifest = _load_json_object(candidate / 'package.json')
+        patterns = []
+        if pnpm_ws.is_file():
+            patterns = _parse_pnpm_workspace_patterns(pnpm_ws)
+        elif cand_manifest is not None:
+            ws = cand_manifest.get('workspaces')
+            if isinstance(ws, list):
+                patterns = ws
+            elif isinstance(ws, dict) and isinstance(ws.get('packages'), list):
+                patterns = ws['packages']
+        if patterns and _matches_workspace_patterns(rel, patterns):
+            workspace_root = candidate
+            root_manifest = cand_manifest or {}
+            break
+        if candidate == base:
+            break
+        candidate = candidate.parent
+
+    if workspace_root is None:
+        return context, {}
+    rel_path = app_dir.relative_to(workspace_root).as_posix()
+    if not safe_rel_path_pattern.fullmatch(rel_path):
+        return context, {}
+    pkg_name = member_manifest.get('name')
+    valid_pkg_name = pkg_name if isinstance(pkg_name, str) and safe_pkg_name_pattern.fullmatch(pkg_name) else None
+    pm = _detect_js_package_manager(workspace_root, root_manifest)
+    scripts = member_manifest.get('scripts') if isinstance(member_manifest.get('scripts'), dict) else {}
+    entry_names = {name for name, _ in (entries or ())}
+    use_turbo = bool(valid_pkg_name) and _workspace_has_turbo(workspace_root, root_manifest, member_manifest)
+
+    overrides = {'member': valid_pkg_name or rel_path, 'rel_path': rel_path, 'package_manager': pm}
+    if (app_dir / 'railpack.json').is_file():
+        overrides['config_file'] = f'{rel_path}/railpack.json'
+
+    if 'RAILPACK_BUILD_CMD' not in entry_names and isinstance(scripts.get('build'), str) and scripts['build'].strip():
+        if use_turbo:
+            turbo_exec = {'pnpm': 'pnpm exec turbo', 'yarn': 'yarn turbo', 'bun': 'bunx turbo'}.get(pm, 'npx turbo')
+            overrides['build_cmd'] = f'{turbo_exec} run build --filter={valid_pkg_name}...'
+        elif pm == 'pnpm':
+            if valid_pkg_name:
+                overrides['build_cmd'] = f'pnpm --filter {valid_pkg_name} build'
+        elif pm == 'yarn':
+            if valid_pkg_name:
+                overrides['build_cmd'] = f'yarn workspace {valid_pkg_name} build'
+        elif pm == 'bun':
+            overrides['build_cmd'] = f'bun --cwd {rel_path} run build'
+        elif pm == 'npm':
+            overrides['build_cmd'] = f'npm --workspace={rel_path} run build'
+
+    if not has_runtime_command and not ({'RAILPACK_START_CMD', 'RAILPACK_SPA_OUTPUT_DIR', 'RAILPACK_STATIC_FILE_ROOT'} & entry_names):
+        if isinstance(scripts.get('start'), str) and scripts['start'].strip():
+            if pm == 'pnpm':
+                if valid_pkg_name:
+                    overrides['start_cmd'] = f'pnpm --filter {valid_pkg_name} start'
+            elif pm == 'yarn':
+                if valid_pkg_name:
+                    overrides['start_cmd'] = f'yarn workspace {valid_pkg_name} start'
+            elif pm == 'bun':
+                overrides['start_cmd'] = f'bun --cwd {rel_path} run start'
+            elif pm == 'npm':
+                overrides['start_cmd'] = f'npm --workspace={rel_path} run start'
+        else:
+            spa_out = _detect_spa_output_dir(app_dir, member_manifest)
+            if spa_out:
+                overrides['spa_output_dir'] = f'{rel_path}/{spa_out}'
+
+    return workspace_root, overrides
+
+
+def _read_python_deps(context):
+    names = set()
+    for fname in ('requirements.txt', 'pyproject.toml', 'Pipfile'):
+        path = context / fname
+        if not path.is_file():
+            continue
+        try:
+            text = path.read_text(encoding='utf-8')
+        except (OSError, UnicodeDecodeError):
+            continue
+        for match in re.finditer(r'(?im)^\s*["\']?([A-Za-z][A-Za-z0-9._-]*)\s*(?:[=<>!~;\[@"\'\s]|$)', text):
+            names.add(match.group(1).lower().replace('_', '-'))
+    return names
+
+
+def _find_python_app_symbol(py_file, factory_names):
+    """Safely inspect top-level ASGI/WSGI app assignments via AST (no code execution)."""
+    try:
+        tree = ast.parse(py_file.read_text(encoding='utf-8'), filename=str(py_file))
+    except (OSError, SyntaxError, UnicodeDecodeError):
+        return None
+    found = []
+    for node in tree.body:
+        target_name = None
+        value = None
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            target_name, value = node.targets[0].id, node.value
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.value is not None:
+            target_name, value = node.target.id, node.value
+        if not isinstance(value, ast.Call):
+            continue
+        func = value.func
+        func_name = func.id if isinstance(func, ast.Name) else (func.attr if isinstance(func, ast.Attribute) else None)
+        if func_name in factory_names and target_name and re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', target_name):
+            found.append(target_name)
+    if not found:
+        return None
+    if 'app' in found:
+        return 'app'
+    if 'application' in found:
+        return 'application'
+    return found[0] if len(found) == 1 else None
+
+
+def detect_python_start_command(context):
+    """Infer an unambiguous uvicorn/gunicorn start command for nested Python entrypoints."""
+    deps = _read_python_deps(context)
+    wants_uvicorn = 'uvicorn' in deps and bool(deps & {'fastapi', 'starlette', 'litestar', 'python-fasthtml'})
+    wants_gunicorn = 'gunicorn' in deps and 'flask' in deps
+    if not wants_uvicorn and not wants_gunicorn:
+        return None
+
+    candidates = [context / rel for rel in python_nested_entrypoints if (context / rel).is_file()]
+    if not candidates:
+        for child in sorted(context.iterdir()):
+            if not child.is_dir() or child.name.startswith('.') or child.name in ('tests', 'test', 'venv', 'node_modules'):
+                continue
+            if not (child / '__init__.py').is_file():
+                continue
+            for name in ('main.py', 'app.py'):
+                path = child / name
+                if path.is_file():
+                    candidates.append(path)
+
+    matches = []
+    seen = set()
+    for path in candidates:
+        if path in seen:
+            continue
+        seen.add(path)
+        rel = path.relative_to(context).as_posix()
+        if not safe_rel_path_pattern.fullmatch(rel) or not rel.endswith('.py'):
+            continue
+        module = rel[:-3].replace('/', '.')
+        if wants_uvicorn:
+            symbol = _find_python_app_symbol(path, asgi_factory_names)
+            if symbol:
+                matches.append((rel, f'uvicorn {module}:{symbol} --host 0.0.0.0 --port ${{PORT:-8000}}'))
+        elif wants_gunicorn:
+            symbol = _find_python_app_symbol(path, wsgi_factory_names)
+            if symbol:
+                matches.append((rel, f'gunicorn {module}:{symbol} --bind 0.0.0.0:${{PORT:-8000}}'))
+    if len(matches) != 1:
+        return None
+    return matches[0]
+
+
+def railpack_prepare_command(context, plan, entries, previous, has_runtime_command, *,
+                             build_cmd=None, start_cmd=None, config_file=None, extra_env=None):
     command = ['railpack', 'prepare',
                '--plan-out', str(plan / 'railpack-plan.json'),
                '--info-out', str(plan / 'railpack-info.json')]
@@ -721,9 +1063,17 @@ def railpack_prepare_command(context, plan, entries, previous, has_runtime_comma
     # and records only secret names in railpack-plan.json; values reach BuildKit via `--secret`.
     for name, value in entries:
         command += ['--env', f'{name}={value}']
+    for name, value in (extra_env or ()):
+        command += ['--env', f'{name}={value}']
     for name, version in previous:
         command += ['--previous', f'{name}@{version}']
-    if not has_runtime_command:
+    if build_cmd:
+        command += ['--build-cmd', build_cmd]
+    if start_cmd:
+        command += ['--start-cmd', start_cmd]
+    if config_file:
+        command += ['--config-file', config_file]
+    if not has_runtime_command and not start_cmd:
         command.append('--error-missing-start')
     command.append(str(context))
     return command
@@ -837,7 +1187,7 @@ def prepare_buildkit_root(buildkit_root):
         handle.truncate(size_bytes)
     subprocess.run(['mkfs.ext4', '-F', '-m', '0', '-i', '8192', '-q', str(image)],
                    env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=60)
-    for opts in ('loop,discard', 'loop'):
+    for opts in ('loop,noatime,nodelalloc', 'loop,noatime', 'loop'):
         if subprocess.run(['mount', '-o', opts, str(image), str(buildkit_root)],
                           env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15).returncode == 0:
             return image
@@ -849,15 +1199,43 @@ def note(message):
     log.flush()
 
 
-def prepare_railpack(context, plan, entries, previous):
-    command = railpack_prepare_command(context, plan, entries, previous, spec.get('hasRuntimeCommand'))
+def prepare_railpack(context, plan, entries, previous, *, build_cmd=None, start_cmd=None,
+                     config_file=None, extra_env=None):
+    has_runtime_command = bool(spec.get('hasRuntimeCommand'))
+    entry_names = {name for name, _ in entries}
+    effective_start_cmd = start_cmd
+    command = railpack_prepare_command(
+        context, plan, entries, previous, has_runtime_command,
+        build_cmd=build_cmd, start_cmd=effective_start_cmd,
+        config_file=config_file, extra_env=extra_env,
+    )
+    python_fallback_tried = False
     for wait in (1, 3, None):
         code = run(command, check=False)
         if code == 0:
             return
         if code != 75:
             rendered = log.rendered(final=True).decode('utf-8', errors='replace')
-            raise RuntimeError(classify_railpack_failure(rendered, has_runtime_command=bool(spec.get('hasRuntimeCommand'))))
+            if (not python_fallback_tried and not has_runtime_command and not effective_start_cmd
+                    and 'RAILPACK_START_CMD' not in entry_names
+                    and 'no start command detected' in rendered.lower()
+                    and 'detected python' in rendered.lower()):
+                detected = detect_python_start_command(context)
+                if detected:
+                    rel, inferred_cmd = detected
+                    python_fallback_tried = True
+                    effective_start_cmd = inferred_cmd
+                    note(f'Detected Python entrypoint {rel}; retrying Railpack with start command: {inferred_cmd}')
+                    command = railpack_prepare_command(
+                        context, plan, entries, previous, has_runtime_command,
+                        build_cmd=build_cmd, start_cmd=effective_start_cmd,
+                        config_file=config_file, extra_env=extra_env,
+                    )
+                    retry_code = run(command, check=False)
+                    if retry_code == 0:
+                        return
+                    rendered = log.rendered(final=True).decode('utf-8', errors='replace')
+            raise RuntimeError(classify_railpack_failure(rendered, has_runtime_command=has_runtime_command))
         if wait is None or time.monotonic() + wait >= deadline:
             raise RuntimeError('Railpack could not finish planning after a temporary dependency or network failure. See the build log.')
         note('Railpack reported a temporary planning failure. Retrying in the same builder.')
@@ -973,12 +1351,40 @@ def build(entries):
             raise RuntimeError('The Dockerfile was not found in the build directory.')
         frontend = ['--frontend', 'dockerfile.v0', '--local', 'dockerfile=' + str(context), '--opt', 'filename=' + dockerfile]
     else:
+        monorepo_extra_env = []
+        build_cmd = None
+        start_cmd = None
+        config_file = None
+        workspace_root, monorepo = resolve_monorepo_context(
+            root / 'source', context, entries, has_runtime_command=bool(spec.get('hasRuntimeCommand')),
+        )
+        if monorepo:
+            context = workspace_root
+            build_cmd = monorepo.get('build_cmd')
+            start_cmd = monorepo.get('start_cmd')
+            config_file = monorepo.get('config_file')
+            if monorepo.get('spa_output_dir'):
+                monorepo_extra_env.append(('RAILPACK_SPA_OUTPUT_DIR', monorepo['spa_output_dir']))
+            summary = f'Detected workspace member "{monorepo["member"]}" ({monorepo["package_manager"]}); building from repository root.'
+            if build_cmd:
+                summary += f' Build: {build_cmd}'
+            if start_cmd:
+                summary += f' Start: {start_cmd}'
+            elif monorepo.get('spa_output_dir'):
+                summary += f' SPA output: {monorepo["spa_output_dir"]}'
+            elif spec.get('hasRuntimeCommand'):
+                summary += ' Custom Start Command runs from the workspace root.'
+            note(summary)
         overrides = [name for name, _ in entries if name in custom_railpack_cmd_vars]
         if overrides:
             note('Using custom Railpack override(s): ' + ', '.join(sorted(overrides)))
         plan = root / 'plan'
         plan.mkdir()
-        prepare_railpack(context, plan, entries, validate_previous(spec.get('previous')))
+        prepare_railpack(
+            context, plan, entries, validate_previous(spec.get('previous')),
+            build_cmd=build_cmd, start_cmd=start_cmd,
+            config_file=config_file, extra_env=monorepo_extra_env,
+        )
         info = railpack_info(plan / 'railpack-info.json')
         if info is not None:
             details['railpack'] = info
@@ -989,6 +1395,8 @@ def build(entries):
         secrets_hash = railpack_secrets_hash(entries, repo_scope)
         if secrets_hash:
             frontend += ['--opt', 'build-arg:secrets-hash=' + secrets_hash]
+        if monorepo_extra_env:
+            entries = [*entries, *monorepo_extra_env]
     secret_args, secret_env = buildctl_secret_args(entries)
 
     use_cache = bool(spec.get('cacheRef')) and has_valid_local_cache(cache_in)

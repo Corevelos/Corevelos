@@ -27,7 +27,8 @@ const progress = z.object({
 
 export class SourceBuildError extends Error {}
 
-const defaultBuilderUnreachableMs = 90_000
+const defaultBuilderUnreachableMs = 180_000
+const defaultBuilderPollTimeoutMs = 15_000
 
 export async function buildHostedSource(settings: HostingConfig, hosting: HostingService, sandboxes: CubeSandboxService,
   release: ReleaseWork, actor: AuthActor, signal: AbortSignal,
@@ -172,26 +173,31 @@ export async function buildHostedSource(settings: HostingConfig, hosting: Hostin
     let lastLog = ''
     let publishing = false
     let unreachableSince: number | undefined
+    let lastPollError: string | undefined
     let completed = false
     try {
       while (performance.now() < until) {
         signal.throwIfAborted()
-        const result = await run(`cd ${root} && (cat status.json 2>/dev/null || echo '{}') && (tail -c 65536 build.log 2>/dev/null || true)`)
+        const result = await run(`cd ${root} && (cat status.json 2>/dev/null || echo '{}') && (tail -c 65536 build.log 2>/dev/null || true)`, defaultBuilderPollTimeoutMs)
           .catch(error => {
             signal.throwIfAborted()
             if (!guestTransportInterrupted(error)) throw error
+            lastPollError = error instanceof AppError ? error.code : 'transport_error'
             return undefined
           })
         if (result === undefined) {
           unreachableSince ??= performance.now()
           if (performance.now() - unreachableSince >= unreachableLimitMs) {
-            throw new SourceBuildError('The build sandbox became unreachable during the build. Check builder capacity and retry.')
+            const elapsedSec = Math.max(1, Math.round((Date.now() - started) / 1000))
+            const detail = lastPollError ? `, last error: ${lastPollError}` : ''
+            throw new SourceBuildError(`The build sandbox became unreachable during the build (phase: ${lastPhase}, elapsed: ${elapsedSec}s${detail}). Check builder capacity and retry.`)
           }
           if (!await hosting.releases.ownsDeployment(release)) return
           await delay(Math.min(1000, pollDelayMs), undefined, { signal })
           continue
         }
         unreachableSince = undefined
+        lastPollError = undefined
         if (result.exitCode !== 0) throw conflict('Could not read progress from the build sandbox.')
         const separator = result.stdout.indexOf('\n')
         if (separator < 0) throw conflict('The build sandbox returned an invalid status.')

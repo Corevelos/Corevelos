@@ -1161,7 +1161,10 @@ function ConfigureDeployment({
                 <div className="divide-y divide-border-subtle border-t border-border-subtle">
                   {kind === 'github' ? (
                     <>
-                      <SettingRow title="Root directory" description="The folder that contains your app. Leave empty for the repository root.">
+                      <SettingRow
+                        title="Root directory"
+                        description="The folder that contains your app. Leave empty for the repository root. JS/TS monorepo workspace apps automatically build from the workspace root."
+                      >
                         <div className="relative max-w-sm">
                           <FolderTree className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-text-faint" aria-hidden />
                           <Input

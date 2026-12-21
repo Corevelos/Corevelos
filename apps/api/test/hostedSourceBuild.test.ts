@@ -158,7 +158,10 @@ test('source builds fail fast when the builder guest stays unreachable instead o
     await assert.rejects(
       buildHostedSource(settings, hosting, app.sandboxes, release, releaseActor(release),
         new AbortController().signal, async () => undefined, null, 86_400, { unreachableTimeoutMs: 120, pollIntervalMs: 30 }),
-      (error: Error) => error instanceof SourceBuildError && /unreachable/i.test(error.message),
+      (error: Error) => error instanceof SourceBuildError
+        && /unreachable/i.test(error.message)
+        && /phase:/.test(error.message)
+        && /last error: upstream_unavailable/.test(error.message),
     )
     assert.ok(performance.now() - started < 5_000, 'builder fail-fast should not wait for full 20m build deadline')
   } finally {

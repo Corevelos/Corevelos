@@ -6,7 +6,9 @@ type ReadFile = (path: string) => Promise<string | undefined>
 type ListDirectory = (path: string) => Promise<SourceDirectoryEntry[] | undefined>
 
 const ENV_EXAMPLE_FILES = ['.env.example', '.env.sample', '.env.template', '.env.local.example', '.env.dist', 'example.env']
-const WORKSPACE_ROOTS = ['apps', 'packages', 'services']
+const JS_LOCKFILES = ['pnpm-lock.yaml', 'package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock', 'bun.lock', 'bun.lockb']
+const PYTHON_NESTED_ENTRYPOINTS = ['app/main.py', 'app/app.py', 'src/main.py', 'src/app.py']
+const SAFE_WORKSPACE_PKG_NAME = /^(?:@[A-Za-z0-9._-]+\/)?[A-Za-z0-9._-]+$/
 // Variables the platform owns or that never belong in an app's configuration.
 const PLATFORM_KEYS = new Set(['PORT', 'HOST', 'HOSTNAME', 'NODE_ENV', 'PATH', 'HOME'])
 
@@ -85,6 +87,104 @@ function pythonPackageManager(names: ReadonlySet<string>) {
   return 'pip'
 }
 
+const WORKSPACE_ROOTS = ['apps', 'packages', 'services']
+
+function parsePnpmWorkspacePatterns(file: string): string[] {
+  const patterns: string[] = []
+  let inPackages = false
+  let packagesIndent = 0
+  for (const raw of file.split(/\r?\n/)) {
+    const trimmed = raw.trim()
+    if (!trimmed || trimmed.startsWith('#')) continue
+    const indent = raw.length - raw.trimStart().length
+    if (!inPackages) {
+      if (/^packages\s*:\s*$/.test(trimmed)) {
+        inPackages = true
+        packagesIndent = indent
+      } else {
+        const inline = /^packages\s*:\s*\[(.*)\]\s*$/.exec(trimmed)
+        if (inline) {
+          return inline[1]!.split(',').map(item => item.trim().replace(/^["']|["']$/g, '')).filter(Boolean)
+        }
+      }
+      continue
+    }
+    if (indent <= packagesIndent && !trimmed.startsWith('-')) break
+    if (trimmed.startsWith('-')) {
+      let value = trimmed.slice(1).trim()
+      if (value.startsWith('"') || value.startsWith("'")) {
+        const end = value.indexOf(value[0]!, 1)
+        value = end > 0 ? value.slice(1, end) : value.slice(1)
+      } else {
+        value = value.split('#', 1)[0]!.trim()
+      }
+      if (value) patterns.push(value)
+    }
+  }
+  return patterns
+}
+
+function globMatchesWorkspace(relPath: string, rawPattern: string): boolean {
+  const norm = rawPattern.trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+|\/+$/g, '')
+  if (!norm) return false
+  if (norm.endsWith('/**')) {
+    const prefix = norm.slice(0, -3).replace(/\/+$/, '')
+    return relPath === prefix || relPath.startsWith(`${prefix}/`)
+  }
+  const escaped = norm
+    .split('**/')
+    .map(part => part.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '[^/]*').replace(/\?/g, '[^/]'))
+    .join('(?:.*/)?')
+  return new RegExp(`^${escaped}$`).test(relPath)
+}
+
+function matchesWorkspacePatterns(relPath: string, patterns: readonly string[]): boolean {
+  let matched = false
+  for (const raw of patterns) {
+    const trimmed = raw.trim()
+    const negated = trimmed.startsWith('!')
+    const pattern = negated ? trimmed.slice(1) : trimmed
+    if (globMatchesWorkspace(relPath, pattern)) matched = !negated
+  }
+  return matched
+}
+
+function workspaceHasTurbo(rootNames: ReadonlySet<string>, rootManifest: Record<string, unknown>, memberManifest: Record<string, unknown>) {
+  if (!rootNames.has('turbo.json')) return false
+  for (const manifest of [rootManifest, memberManifest]) {
+    const deps = { ...stringRecord(manifest.dependencies), ...stringRecord(manifest.devDependencies) }
+    if ('turbo' in deps) return true
+  }
+  return false
+}
+
+async function detectNestedPythonStartCommand(at: (path: string) => string, read: ReadFile, pythonText: string): Promise<string | undefined> {
+  const wantsUvicorn = /\buvicorn\b/i.test(pythonText) && /\b(?:fastapi|starlette|litestar|python-fasthtml)\b/i.test(pythonText)
+  const wantsGunicorn = /\bgunicorn\b/i.test(pythonText) && /\bflask\b/i.test(pythonText)
+  if (!wantsUvicorn && !wantsGunicorn) return undefined
+  const files = await Promise.all(PYTHON_NESTED_ENTRYPOINTS.map(async rel => ({
+    rel,
+    content: await read(at(rel)).catch(() => undefined),
+  })))
+  const matches: string[] = []
+  const pattern = wantsUvicorn
+    ? /^(?:app|application)\s*(?::[^=\n]+)?=\s*(?:[A-Za-z_][A-Za-z0-9_]*\.)?(?:FastAPI|Starlette|Litestar|FastHTML)\s*\(/m
+    : /^(?:app|application)\s*(?::[^=\n]+)?=\s*(?:[A-Za-z_][A-Za-z0-9_]*\.)?Flask\s*\(/m
+  for (const { rel, content } of files) {
+    if (!content) continue
+    const match = pattern.exec(content)
+    if (!match) continue
+    const symbol = /^([A-Za-z_][A-Za-z0-9_]*)/.exec(match[0])?.[1] ?? 'app'
+    const module = rel.slice(0, -3).replaceAll('/', '.')
+    matches.push(
+      wantsUvicorn
+        ? `uvicorn ${module}:${symbol} --host 0.0.0.0 --port \${PORT:-8000}`
+        : `gunicorn ${module}:${symbol} --bind 0.0.0.0:\${PORT:-8000}`,
+    )
+  }
+  return matches.length === 1 ? matches[0] : undefined
+}
+
 async function workspaceDirectories(list: ListDirectory, rootNames: ReadonlyMap<string, SourceDirectoryEntry['type']>) {
   const roots = WORKSPACE_ROOTS.filter(name => rootNames.get(name) === 'dir')
   const nested = await Promise.all(roots.map(async root => {
@@ -141,16 +241,75 @@ export async function detectSource(source: Source, read: ReadFile, list: ListDir
   if (manifest) {
     const dependencies = { ...stringRecord(manifest.dependencies), ...stringRecord(manifest.devDependencies) }
     const scripts = stringRecord(manifest.scripts)
-    const packageManager = nodePackageManager(manifest, names)
+    let packageManager = nodePackageManager(manifest, names)
+    let buildCommand = scripts.build
+      ? (packageManager === 'npm' ? 'npm run build' : `${packageManager} run build`)
+      : undefined
+    let startCommand = scripts.start
+      ? (packageManager === 'npm' ? 'npm start' : `${packageManager} run start`)
+      : (procfileWeb ? clip(procfileWeb)! : undefined)
+
+    // When a JS package inside a monorepo has no own lockfile or Dockerfile,
+    // reflect the root workspace's package manager and scoped build/start commands.
+    if (base && builder !== 'dockerfile' && !JS_LOCKFILES.some(has) && !has('pnpm-workspace.yaml')) {
+      const [rootEntries, rootPkgFile, rootPnpmWs] = await Promise.all([
+        list('').catch(() => undefined),
+        read('package.json').catch(() => undefined),
+        read('pnpm-workspace.yaml').catch(() => undefined),
+      ])
+      const rootNames = new Set((rootEntries ?? []).map(entry => entry.name))
+      const rootManifest = objectJson(rootPkgFile) ?? {}
+      const patterns = rootPnpmWs !== undefined
+        ? parsePnpmWorkspacePatterns(rootPnpmWs)
+        : Array.isArray(rootManifest.workspaces)
+          ? rootManifest.workspaces.filter((item): item is string => typeof item === 'string')
+          : rootManifest.workspaces && typeof rootManifest.workspaces === 'object' && Array.isArray((rootManifest.workspaces as { packages?: unknown }).packages)
+            ? ((rootManifest.workspaces as { packages: unknown[] }).packages).filter((item): item is string => typeof item === 'string')
+            : []
+      if (patterns.length && matchesWorkspacePatterns(base, patterns)) {
+        packageManager = nodePackageManager(rootManifest, rootNames)
+        const rawName = typeof manifest.name === 'string' ? manifest.name : undefined
+        const pkgName = rawName && SAFE_WORKSPACE_PKG_NAME.test(rawName) ? rawName : undefined
+        const useTurbo = Boolean(pkgName) && workspaceHasTurbo(rootNames, rootManifest, manifest)
+        if (scripts.build) {
+          if (useTurbo) {
+            const turboExec = packageManager === 'pnpm' ? 'pnpm exec turbo'
+              : packageManager === 'yarn' ? 'yarn turbo'
+                : packageManager === 'bun' ? 'bunx turbo'
+                  : 'npx turbo'
+            buildCommand = `${turboExec} run build --filter=${pkgName}...`
+          } else if (packageManager === 'pnpm') {
+            buildCommand = pkgName ? `pnpm --filter ${pkgName} build` : undefined
+          } else if (packageManager === 'yarn') {
+            buildCommand = pkgName ? `yarn workspace ${pkgName} build` : undefined
+          } else if (packageManager === 'bun') {
+            buildCommand = `bun --cwd ${base} run build`
+          } else {
+            buildCommand = `npm --workspace=${base} run build`
+          }
+        }
+        if (scripts.start) {
+          if (packageManager === 'pnpm') {
+            startCommand = pkgName ? `pnpm --filter ${pkgName} start` : undefined
+          } else if (packageManager === 'yarn') {
+            startCommand = pkgName ? `yarn workspace ${pkgName} start` : undefined
+          } else if (packageManager === 'bun') {
+            startCommand = `bun --cwd ${base} run start`
+          } else {
+            startCommand = `npm --workspace=${base} run start`
+          }
+        }
+      }
+    }
+
     const framework = NODE_FRAMEWORKS.find(([dependency]) => dependency in dependencies)
-    const run = (script: string) => (packageManager === 'npm' && script === 'start' ? 'npm start' : `${packageManager} run ${script}`)
     return {
       ...detection,
       language: packageManager === 'bun' ? 'Bun' : 'Node.js',
       packageManager,
       ...(framework ? { framework: { id: framework[1], name: framework[2] } } : {}),
-      ...(scripts.build ? { buildCommand: run('build') } : {}),
-      ...(scripts.start ? { startCommand: run('start') } : procfileWeb ? { startCommand: clip(procfileWeb)! } : {}),
+      ...(buildCommand ? { buildCommand } : {}),
+      ...(startCommand ? { startCommand } : {}),
     }
   }
 
@@ -159,12 +318,16 @@ export async function detectSource(source: Source, read: ReadFile, list: ListDir
     const framework = has('manage.py')
       ? PYTHON_FRAMEWORKS[0]
       : PYTHON_FRAMEWORKS.find(([pattern]) => pattern.test(pythonText))
+    const nestedStart = !procfileWeb && !has('main.py') && !has('app.py') && !has('manage.py')
+      ? await detectNestedPythonStartCommand(at, read, pythonText)
+      : undefined
+    const inferredStart = procfileWeb ? clip(procfileWeb)! : nestedStart
     return {
       ...detection,
       language: 'Python',
       packageManager: pythonPackageManager(names),
       ...(framework ? { framework: { id: framework[1], name: framework[2] } } : {}),
-      ...(procfileWeb ? { startCommand: clip(procfileWeb)! } : {}),
+      ...(inferredStart ? { startCommand: inferredStart } : {}),
     }
   }
 

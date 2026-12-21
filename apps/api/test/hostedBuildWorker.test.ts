@@ -583,3 +583,169 @@ emit(worker.scrub_registry_stderr(b'push failed: Authorization: Bearer xyz https
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('resolve_monorepo_context lifts JS workspace members to root and leaves standalone apps alone', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'corevelos-monorepo-'))
+  try {
+    const result = await python(`
+import json
+from pathlib import Path
+root = Path(${JSON.stringify(dir)})
+
+# pnpm + turbo workspace
+pnpm_root = root / 'pnpm-mono'
+(pnpm_root / 'apps' / 'api').mkdir(parents=True)
+(pnpm_root / 'apps' / 'admin').mkdir(parents=True)
+(pnpm_root / 'apps' / 'evil').mkdir(parents=True)
+(pnpm_root / 'apps' / 'standalone-js').mkdir(parents=True)
+(pnpm_root / 'services' / 'analytics' / 'app').mkdir(parents=True)
+(pnpm_root / 'services' / 'webhooks').mkdir(parents=True)
+(pnpm_root / 'package.json').write_text(json.dumps({
+    'name': 'mono', 'private': True, 'packageManager': 'pnpm@11.25.0',
+    'devDependencies': {'turbo': '^2.5.4'},
+}))
+(pnpm_root / 'pnpm-workspace.yaml').write_text("packages:\\n  - 'apps/*'\\n  - 'packages/*'\\n  - '!apps/ignored'\\n")
+(pnpm_root / 'pnpm-lock.yaml').write_text("lockfileVersion: '9.0'\\n")
+(pnpm_root / 'turbo.json').write_text('{}')
+(pnpm_root / 'apps' / 'api' / 'package.json').write_text(json.dumps({
+    'name': '@northstar/api', 'scripts': {'build': 'tsc', 'start': 'node dist/index.js'},
+}))
+(pnpm_root / 'apps' / 'admin' / 'package.json').write_text(json.dumps({
+    'name': '@northstar/admin', 'scripts': {'build': 'vite build'}, 'devDependencies': {'vite': '^6.0.0'},
+}))
+(pnpm_root / 'apps' / 'evil' / 'package.json').write_text(json.dumps({
+    'name': 'bad;rm -rf /', 'scripts': {'build': 'tsc', 'start': 'node dist/index.js'},
+}))
+(pnpm_root / 'apps' / 'standalone-js' / 'package.json').write_text(json.dumps({
+    'name': 'standalone', 'scripts': {'build': 'tsc', 'start': 'node dist/index.js'},
+}))
+(pnpm_root / 'apps' / 'standalone-js' / 'package-lock.json').write_text('{}')
+(pnpm_root / 'services' / 'analytics' / 'requirements.txt').write_text('fastapi==0.115.12\\nuvicorn==0.34.2\\n')
+(pnpm_root / 'services' / 'analytics' / 'app' / '__init__.py').write_text('')
+(pnpm_root / 'services' / 'analytics' / 'app' / 'main.py').write_text('from fastapi import FastAPI\\napp = FastAPI()\\n')
+(pnpm_root / 'services' / 'webhooks' / 'Dockerfile').write_text('FROM python:3.12-slim\\n')
+
+# npm workspace (no turbo)
+npm_root = root / 'npm-mono'
+(npm_root / 'apps' / 'web').mkdir(parents=True)
+(npm_root / 'package.json').write_text(json.dumps({'name': 'npm-mono', 'workspaces': ['apps/*']}))
+(npm_root / 'package-lock.json').write_text('{}')
+(npm_root / 'apps' / 'web' / 'package.json').write_text(json.dumps({
+    'name': 'web', 'scripts': {'build': 'next build', 'start': 'next start'},
+}))
+
+# bun workspace
+bun_root = root / 'bun-mono'
+(bun_root / 'apps' / 'svc').mkdir(parents=True)
+(bun_root / 'package.json').write_text(json.dumps({'name': 'bun-mono', 'workspaces': {'packages': ['apps/*']}}))
+(bun_root / 'bun.lock').write_text('{}')
+(bun_root / 'apps' / 'svc' / 'package.json').write_text(json.dumps({
+    'name': '@acme/svc', 'scripts': {'build': 'bun build', 'start': 'bun run dist/index.js'},
+}))
+
+api_ctx, api_ov = worker.resolve_monorepo_context(pnpm_root, pnpm_root / 'apps' / 'api', [])
+admin_ctx, admin_ov = worker.resolve_monorepo_context(pnpm_root, pnpm_root / 'apps' / 'admin', [])
+override_ctx, override_ov = worker.resolve_monorepo_context(
+    pnpm_root, pnpm_root / 'apps' / 'api', [('RAILPACK_BUILD_CMD', 'custom')], has_runtime_command=True,
+)
+evil_ctx, evil_ov = worker.resolve_monorepo_context(pnpm_root, pnpm_root / 'apps' / 'evil', [])
+standalone_ctx, standalone_ov = worker.resolve_monorepo_context(pnpm_root, pnpm_root / 'apps' / 'standalone-js', [])
+py_ctx, py_ov = worker.resolve_monorepo_context(pnpm_root, pnpm_root / 'services' / 'analytics', [])
+wh_ctx, wh_ov = worker.resolve_monorepo_context(pnpm_root, pnpm_root / 'services' / 'webhooks', [])
+npm_ctx, npm_ov = worker.resolve_monorepo_context(npm_root, npm_root / 'apps' / 'web', [])
+bun_ctx, bun_ov = worker.resolve_monorepo_context(bun_root, bun_root / 'apps' / 'svc', [])
+emit({
+    'api': {'lifted': api_ctx == pnpm_root.resolve(), 'ov': api_ov},
+    'admin': {'lifted': admin_ctx == pnpm_root.resolve(), 'ov': admin_ov},
+    'override': {'lifted': override_ctx == pnpm_root.resolve(), 'ov': override_ov},
+    'evil': {'lifted': evil_ctx == pnpm_root.resolve(), 'ov': evil_ov},
+    'standalone': {'lifted': standalone_ctx == (pnpm_root / 'apps' / 'standalone-js').resolve(), 'ov': standalone_ov},
+    'py': {'lifted': py_ctx == (pnpm_root / 'services' / 'analytics').resolve(), 'ov': py_ov},
+    'wh': {'lifted': wh_ctx == (pnpm_root / 'services' / 'webhooks').resolve(), 'ov': wh_ov},
+    'npm': {'lifted': npm_ctx == npm_root.resolve(), 'ov': npm_ov},
+    'bun': {'lifted': bun_ctx == bun_root.resolve(), 'ov': bun_ov},
+})
+`) as Record<string, { lifted: boolean, ov: Record<string, string> }>
+
+    assert.equal(result.api!.lifted, true)
+    assert.equal(result.api!.ov.build_cmd, 'pnpm exec turbo run build --filter=@northstar/api...')
+    assert.equal(result.api!.ov.start_cmd, 'pnpm --filter @northstar/api start')
+
+    assert.equal(result.admin!.lifted, true)
+    assert.equal(result.admin!.ov.build_cmd, 'pnpm exec turbo run build --filter=@northstar/admin...')
+    assert.equal(result.admin!.ov.start_cmd, undefined)
+    assert.equal(result.admin!.ov.spa_output_dir, 'apps/admin/dist')
+
+    assert.equal(result.override!.lifted, true)
+    assert.equal(result.override!.ov.build_cmd, undefined)
+    assert.equal(result.override!.ov.start_cmd, undefined)
+
+    assert.equal(result.evil!.lifted, true)
+    assert.equal(result.evil!.ov.build_cmd, undefined)
+    assert.equal(result.evil!.ov.start_cmd, undefined)
+
+    assert.equal(result.standalone!.lifted, true)
+    assert.deepEqual(result.standalone!.ov, {})
+    assert.equal(result.py!.lifted, true)
+    assert.deepEqual(result.py!.ov, {})
+    assert.equal(result.wh!.lifted, true)
+    assert.deepEqual(result.wh!.ov, {})
+
+    assert.equal(result.npm!.lifted, true)
+    assert.equal(result.npm!.ov.build_cmd, 'npm --workspace=apps/web run build')
+    assert.equal(result.npm!.ov.start_cmd, 'npm --workspace=apps/web run start')
+
+    assert.equal(result.bun!.lifted, true)
+    assert.equal(result.bun!.ov.build_cmd, 'bun --cwd apps/svc run build')
+    assert.equal(result.bun!.ov.start_cmd, 'bun --cwd apps/svc run start')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('detect_python_start_command infers unambiguous nested ASGI/WSGI apps without executing code', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'corevelos-py-entry-'))
+  try {
+    const result = await python(`
+from pathlib import Path
+root = Path(${JSON.stringify(dir)})
+
+fa = root / 'fastapi-app'
+(fa / 'app').mkdir(parents=True)
+(fa / 'requirements.txt').write_text('fastapi==0.115.12\\nuvicorn==0.34.2\\n')
+(fa / 'app' / '__init__.py').write_text('')
+(fa / 'app' / 'main.py').write_text('from fastapi import FastAPI\\napp = FastAPI()\\n')
+
+fl = root / 'flask-app'
+(fl / 'src').mkdir(parents=True)
+(fl / 'requirements.txt').write_text('flask==3.0\\ngunicorn==23.0\\n')
+(fl / 'src' / 'app.py').write_text('from flask import Flask\\napplication = Flask(__name__)\\n')
+
+amb = root / 'ambiguous'
+(amb / 'app').mkdir(parents=True)
+(amb / 'src').mkdir(parents=True)
+(amb / 'requirements.txt').write_text('fastapi\\nuvicorn\\n')
+(amb / 'app' / 'main.py').write_text('app = FastAPI()\\n')
+(amb / 'src' / 'main.py').write_text('app = FastAPI()\\n')
+
+comment = root / 'comment-only'
+(comment / 'app').mkdir(parents=True)
+(comment / 'requirements.txt').write_text('fastapi\\nuvicorn\\n')
+(comment / 'app' / 'main.py').write_text('# app = FastAPI()\\nVALUE = "app = FastAPI()"\\n')
+
+emit({
+    'fastapi': worker.detect_python_start_command(fa),
+    'flask': worker.detect_python_start_command(fl),
+    'ambiguous': worker.detect_python_start_command(amb),
+    'comment': worker.detect_python_start_command(comment),
+})
+`) as Record<string, [string, string] | null>
+
+    assert.deepEqual(result.fastapi, ['app/main.py', 'uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000}'])
+    assert.deepEqual(result.flask, ['src/app.py', 'gunicorn src.app:application --bind 0.0.0.0:${PORT:-8000}'])
+    assert.equal(result.ambiguous, null)
+    assert.equal(result.comment, null)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

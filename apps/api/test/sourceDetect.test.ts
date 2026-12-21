@@ -105,3 +105,41 @@ test('exampleEnvironmentKeys ignores comments, duplicates and platform-owned nam
   const many = Array.from({ length: 80 }, (_, index) => `K${index}=`).join('\n')
   assert.equal(exampleEnvironmentKeys(many).length, 50)
 })
+
+test('detectSource detects pnpm Turborepo workspace members and nested FastAPI entrypoints', async () => {
+  const mono = repo({
+    'package.json': JSON.stringify({
+      name: 'northstar',
+      private: true,
+      packageManager: 'pnpm@11.25.0',
+      devDependencies: { turbo: '^2.5.4' },
+    }),
+    'pnpm-workspace.yaml': "packages:\n  - 'apps/*'\n  - 'packages/*'\n",
+    'pnpm-lock.yaml': 'lockfileVersion: 9.0',
+    'turbo.json': '{}',
+    apps: null,
+    'apps/api': null,
+    'apps/api/package.json': JSON.stringify({
+      name: '@northstar/api',
+      scripts: { build: 'tsc', start: 'node dist/index.js' },
+      dependencies: { fastify: '^5.0.0', '@northstar/types': 'workspace:*' },
+    }),
+    services: null,
+    'services/analytics': null,
+    'services/analytics/requirements.txt': 'fastapi==0.115.12\nuvicorn==0.34.2\n',
+    'services/analytics/app': null,
+    'services/analytics/app/__init__.py': '',
+    'services/analytics/app/main.py': 'from fastapi import FastAPI\napp = FastAPI()\n',
+  })
+
+  const api = await detectSource(source({ directory: 'apps/api' }), mono.read, mono.list)
+  assert.equal(api?.packageManager, 'pnpm')
+  assert.equal(api?.buildCommand, 'pnpm exec turbo run build --filter=@northstar/api...')
+  assert.equal(api?.startCommand, 'pnpm --filter @northstar/api start')
+  assert.deepEqual(api?.framework, { id: 'fastify', name: 'Fastify' })
+
+  const analytics = await detectSource(source({ directory: 'services/analytics' }), mono.read, mono.list)
+  assert.equal(analytics?.language, 'Python')
+  assert.deepEqual(analytics?.framework, { id: 'fastapi', name: 'FastAPI' })
+  assert.equal(analytics?.startCommand, 'uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000}')
+})
