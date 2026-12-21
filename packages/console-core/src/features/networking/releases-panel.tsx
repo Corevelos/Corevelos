@@ -29,7 +29,7 @@ import { Switch } from '../../components/ui/switch'
 import { useHostedCatalog, type CatalogApp } from '../catalog/hosted-apps'
 import { apiRequest } from '../../lib/api/client'
 import { describeError } from '../../lib/api/errors'
-import { useConsoleFeatures, useUsageGuard } from '../../runtime/console-context'
+import { useConsoleFeatures, useConsoleSlots, useUsageGuard } from '../../runtime/console-context'
 import { ConsoleLink } from '../../runtime/console-link'
 import { useConsoleSessionStore } from '../../runtime/session-bridge'
 import { formatAbsolute, formatRelative, truncateId } from '../../lib/format'
@@ -379,6 +379,11 @@ export function ReleasesPanel({
                   rolling={rolling}
                   actionPending={action.isPending}
                   retryPending={retryRuntime.isPending}
+                  canRedeploy={canRedeploy}
+                  onRedeploy={() => {
+                    if (!guardUsage('deploy-app')) return
+                    redeploy.mutate(crypto.randomUUID())
+                  }}
                   releaseTargetPortsAvailable={Boolean(releaseTargetPortsAvailable)}
                   retryingThis={retry?.releaseId === release.id ? retry : undefined}
                   retryPortValidationError={
@@ -488,6 +493,8 @@ function ReleaseRow({
   rolling,
   actionPending,
   retryPending,
+  canRedeploy,
+  onRedeploy,
   retryingThis,
   retryPortValidationError,
   retryMutationError,
@@ -514,6 +521,8 @@ function ReleaseRow({
   rolling: boolean
   actionPending: boolean
   retryPending: boolean
+  canRedeploy: boolean
+  onRedeploy: () => void
   releaseTargetPortsAvailable: boolean
   retryingThis?: { releaseId: string; requestId: string; port: string }
   retryPortValidationError?: string
@@ -530,7 +539,11 @@ function ReleaseRow({
   onCancelRollback: () => void
   onCancelPending: () => void
 }) {
+  const slots = useConsoleSlots()
   const status = releaseStatusMeta(release)
+  const canRetryRuntime = Boolean(release.builtImage && (release.status === 'failed' || release.status === 'retired'))
+  const failureRetryHandler = canRetryRuntime && !rolling && !retryPending ? onStartRetry : undefined
+  const failureRedeployHandler = canRedeploy && !rolling ? onRedeploy : undefined
   const failurePreview = release.failure && !expanded ? summarizeReleaseFailure(release.failure) : undefined
   const heading = formatReleaseHeading(release, { catalogApp, catalogAppId })
   const relativeTime = formatRelative(release.createdAt)
@@ -585,6 +598,16 @@ function ReleaseRow({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
+          {release.status === 'failed' && slots.releaseFailureAction
+            ? slots.releaseFailureAction({
+                service,
+                release,
+                variant: 'row',
+                ...(failureRetryHandler ? { onRetryRuntime: failureRetryHandler } : {}),
+                ...(failureRedeployHandler ? { onRedeploy: failureRedeployHandler } : {}),
+              })
+            : null}
+
           {release.builtImage && (release.status === 'failed' || release.status === 'retired') ? (
             <Button
               size="xs"
@@ -710,6 +733,8 @@ function ReleaseRow({
           heading={heading}
           queryKey={queryKey}
           path={path}
+          onRetryRuntime={failureRetryHandler}
+          onRedeploy={failureRedeployHandler}
         />
       ) : null}
     </li>
@@ -722,12 +747,16 @@ function ReleaseInspector({
   heading,
   queryKey,
   path,
+  onRetryRuntime,
+  onRedeploy,
 }: {
   service: HostedService
   release: HostedRelease
   heading: ReturnType<typeof formatReleaseHeading>
   queryKey: readonly unknown[]
   path: string
+  onRetryRuntime?: () => void
+  onRedeploy?: () => void
 }) {
   const isGithubSourceBuild =
     release.spec.source.kind === 'github' &&
@@ -764,6 +793,7 @@ function ReleaseInspector({
   })
 
   const features = useConsoleFeatures()
+  const slots = useConsoleSlots()
   const failure = release.failure ? summarizeReleaseFailure(release.failure) : undefined
   const activeOutput = tab === 'runtime' ? runtimeQuery.data?.output : buildQuery.data?.output
   const activeLoading = tab === 'runtime' ? runtimeQuery.isPending : buildQuery.isPending
@@ -780,6 +810,15 @@ function ReleaseInspector({
         >
           {failure.guidance ? <p>{failure.guidance}</p> : null}
           <div className="mt-2 flex flex-wrap items-center gap-2">
+            {release.status === 'failed' && slots.releaseFailureAction
+              ? slots.releaseFailureAction({
+                  service,
+                  release,
+                  variant: 'alert',
+                  ...(onRetryRuntime ? { onRetryRuntime } : {}),
+                  ...(onRedeploy ? { onRedeploy } : {}),
+                })
+              : null}
             {failure.showBillingCta && features.billing ? (
               <Button variant="secondary" size="xs" asChild>
                 <ConsoleLink to="/billing">Add credits in Billing</ConsoleLink>

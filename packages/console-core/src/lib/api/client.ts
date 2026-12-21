@@ -367,8 +367,10 @@ export async function apiRequestVoid(options: RequestOptions): Promise<void> {
 // keepalive-disciplined feed can legitimately outlive any per-request budget.
 
 export interface StreamRequestOptions {
+  method?: 'GET' | 'POST'
   path: string
   query?: Record<string, QueryValue>
+  body?: unknown
   signal?: AbortSignal | undefined
 }
 
@@ -388,12 +390,20 @@ export async function apiStream(options: StreamRequestOptions, allowRenewal = tr
 
   let response: Response
   try {
+    const method = options.method ?? 'GET'
     const headers = new Headers({ accept: 'text/event-stream' })
     if (token !== null) headers.set('authorization', `Bearer ${token}`)
     const csrf = csrfToken()
-    if (useCookieAuth && csrf !== undefined) headers.set('x-csrf-token', csrf)
+    if (useCookieAuth && isUnsafe(method) && csrf !== undefined) headers.set('x-csrf-token', csrf)
+    let payload: string | undefined
+    if (options.body !== undefined) {
+      headers.set('content-type', 'application/json')
+      payload = JSON.stringify(options.body)
+    }
     response = await fetch(buildUrl({ path: options.path, query: options.query }), {
+      method,
       headers,
+      ...(payload === undefined ? {} : { body: payload }),
       ...(options.signal ? { signal: options.signal } : {}),
       credentials: useCookieAuth ? 'include' : 'omit',
       redirect: 'error',

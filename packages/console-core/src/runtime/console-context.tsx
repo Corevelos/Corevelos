@@ -1,5 +1,5 @@
 import { createContext, useContext, type ReactNode } from 'react'
-import type { Project, SandboxDetailDto } from '@corevelos/contract'
+import type { HostedRelease, HostedService, Project, SandboxDetailDto } from '@corevelos/contract'
 
 import type { NavEntry } from '../components/layout/nav'
 
@@ -95,6 +95,14 @@ export interface ConsoleSlots {
   projectMembersTab?: (project: Project) => ReactNode
   /** Optional extra controls rendered inside the live Desktop Studio header bar. */
   desktopHeaderExtra?: (props: { sandboxId: string; paused: boolean; onConfigured?: () => void }) => ReactNode
+  /** Optional action rendered on failed deployments in the Releases panel. */
+  releaseFailureAction?: (props: {
+    service: HostedService
+    release: HostedRelease
+    variant: 'row' | 'alert'
+    onRetryRuntime?: () => void
+    onRedeploy?: () => void
+  }) => ReactNode
 }
 
 export interface ConsoleNavigateOptions {
