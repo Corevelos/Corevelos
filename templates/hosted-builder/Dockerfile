@@ -48,5 +48,68 @@ RUN set -eu; \
     rm -f /tmp/buildkit.tar.gz /tmp/railpack.tar.gz; \
     buildctl --version; buildkitd --version; railpack --version; skopeo --version
 
+# Pre-bake Railpack v0.46.1 base images into a read-only OCI layout mirror served
+# over 127.0.0.1 by corevelos-hosted-build.py so cold builds avoid GHCR downloads.
+# Keep RAILPACK_MISE_TAG and RAILPACK_FRONTEND_DIGEST aligned with Railpack releases.
+ARG RAILPACK_FRONTEND_DIGEST=sha256:b496b103f716c43992c61bb525411f505942136811c336b30329421a038a59ef
+ARG RAILPACK_MISE_TAG=mise-2026.12.3
+RUN set -eu; \
+    arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \
+    cache=/opt/corevelos-railpack-cache/railwayapp; \
+    mkdir -p "$cache"; \
+    retry_copy() { \
+      dest_dir="$1"; \
+      shift; \
+      for attempt in 1 2 3; do \
+        if skopeo "$@"; then return 0; fi; \
+        rm -rf "$dest_dir"; \
+        sleep $((attempt * 2)); \
+      done; \
+      return 1; \
+    }; \
+    retry_copy "${cache}/railpack-frontend" copy --all "docker://ghcr.io/railwayapp/railpack-frontend@${RAILPACK_FRONTEND_DIGEST}" "oci:${cache}/railpack-frontend:pinned"; \
+    skopeo inspect --raw "docker://ghcr.io/railwayapp/railpack-frontend@${RAILPACK_FRONTEND_DIGEST}" > "${cache}/railpack-frontend/raw-index.json"; \
+    retry_copy "${cache}/railpack-builder" --override-os linux --override-arch "${arch}" copy "docker://ghcr.io/railwayapp/railpack-builder:${RAILPACK_MISE_TAG}" "oci:${cache}/railpack-builder:${RAILPACK_MISE_TAG}"; \
+    retry_copy "${cache}/railpack-runtime" --override-os linux --override-arch "${arch}" copy "docker://ghcr.io/railwayapp/railpack-runtime:${RAILPACK_MISE_TAG}" "oci:${cache}/railpack-runtime:${RAILPACK_MISE_TAG}"; \
+    py_script="$(printf '%s\n' \
+      'import hashlib, json, pathlib, sys' \
+      'cache = pathlib.Path(sys.argv[1])' \
+      'entries = [("railpack-frontend", sys.argv[2]), ("railpack-builder", sys.argv[3]), ("railpack-runtime", sys.argv[4])]' \
+      'def index_manifest(blobs, digest, media_type, out):' \
+      '    out[digest] = {"digest": digest, "mediaType": media_type}' \
+      '    p = blobs / digest.split(":", 1)[1]' \
+      '    if not p.is_file(): return' \
+      '    try: data = json.loads(p.read_text())' \
+      '    except Exception: return' \
+      '    for sub in data.get("manifests", []) or []:' \
+      '        sd, sm = sub.get("digest"), sub.get("mediaType")' \
+      '        if isinstance(sd, str) and sd.startswith("sha256:") and isinstance(sm, str) and sd not in out:' \
+      '            index_manifest(blobs, sd, sm, out)' \
+      'for repo, tag in entries:' \
+      '    d = cache / repo' \
+      '    blobs = d / "blobs" / "sha256"' \
+      '    idx = json.loads((d / "index.json").read_text())' \
+      '    manifests = {}' \
+      '    for desc in idx.get("manifests", []):' \
+      '        dig, mt = desc["digest"], desc["mediaType"]' \
+      '        index_manifest(blobs, dig, mt, manifests)' \
+      '        if not tag.startswith("sha256:"):' \
+      '            manifests[tag] = {"digest": dig, "mediaType": mt}' \
+      '    raw_path = d / "raw-index.json"' \
+      '    if raw_path.is_file():' \
+      '        raw = raw_path.read_bytes()' \
+      '        raw_path.unlink()' \
+      '        raw_hex = hashlib.sha256(raw).hexdigest()' \
+      '        raw_digest = "sha256:" + raw_hex' \
+      '        if raw_digest != tag:' \
+      '            raise SystemExit(f"digest mismatch for {repo}: got {raw_digest}, expected {tag}")' \
+      '        raw_mt = json.loads(raw).get("mediaType", "application/vnd.docker.distribution.manifest.list.v2+json")' \
+      '        (blobs / raw_hex).write_bytes(raw)' \
+      '        index_manifest(blobs, raw_digest, raw_mt, manifests)' \
+      '    (d / "refs.json").write_text(json.dumps({"manifests": manifests}, indent=2) + "\n")' \
+      '    print(f"cached {repo}: {len(manifests)} manifest ref(s), primary={tag}")' \
+    )"; \
+    python3 -c "$py_script" "$cache" "$RAILPACK_FRONTEND_DIGEST" "$RAILPACK_MISE_TAG" "$RAILPACK_MISE_TAG"
+
 EXPOSE 49983
 # Inherit base ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/cube-entrypoint.sh"]

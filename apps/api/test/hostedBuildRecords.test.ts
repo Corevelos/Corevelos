@@ -5,6 +5,8 @@ import { test } from 'node:test'
 import { HostedReleaseSpecSchema } from '@corevelos/contract'
 
 import { readHostingEnv } from '@corevelos/control-plane/hosting/config.js'
+import { mergeBuildAndFailureLog } from '@corevelos/control-plane/hosting/releases.js'
+import { redactRuntimeSecrets } from '@corevelos/control-plane/hosting/releaseRunner.js'
 import { HostingService } from '@corevelos/control-plane/hosting/service.js'
 import { parseOssConfig } from '../src/config.js'
 import { createOssApp } from '../src/app.js'
@@ -67,6 +69,31 @@ test('source build records keep 64 KiB logs and expose the last live Railpack pa
     assert.ok(logs.output.endsWith('tail-marker'))
     await assert.rejects(schema.db.query(`UPDATE hosted_releases SET build_log=repeat('y', 65537) WHERE id=$1`, [building.id]),
       /hosted_releases_build_log_check/)
+
+    // Runtime failure logs persist in build_log without overwriting build_phase='complete',
+    // preserve the build header + runtime traceback under 64 KiB, and redact raw + base64 secrets.
+    await hosting.releases.recordBuild(claimed, 'complete', 'railpack-header\n' + 'b'.repeat(60_000) + '\nbuild-end',
+      { image: `registry.example.com/apps/x@sha256:${'d'.repeat(64)}`, commit: 'e'.repeat(40), builder: 'railpack' },
+      { providers: ['python'], packages: [{ name: 'python', version: '3.13.18' }] })
+    const secret = 'sk_live_SuperSecretToken123'
+    const encoded = Buffer.from(secret, 'utf8').toString('base64')
+    const redacted = redactRuntimeSecrets(`boom raw=${secret} b64=${encoded} ok=visible`, [secret, 'tiny'])
+    assert.equal(redacted, 'boom raw=[REDACTED] b64=[REDACTED] ok=visible')
+
+    const merged = mergeBuildAndFailureLog('railpack-header\n' + 'x'.repeat(60_000) + '\nbuild-end', 'traceback-tail')
+    assert.ok(merged.length <= 65_536)
+    assert.ok(merged.startsWith('railpack-header'))
+    assert.ok(merged.includes('build-end'))
+    assert.ok(merged.endsWith('traceback-tail'))
+
+    await hosting.releases.fail(claimed, 'The app did not pass readiness on port 8080 before the deployment deadline.', redacted)
+    const afterFail = await hosting.releases.buildLogs(service.id, building.id)
+    assert.equal(afterFail.phase, 'complete')
+    assert.ok(afterFail.output.length <= 65_536)
+    assert.ok(afterFail.output.includes('Runtime startup log'))
+    assert.ok(afterFail.output.includes('ok=visible'))
+    assert.ok(!afterFail.output.includes(secret))
+    assert.ok(!afterFail.output.includes(encoded))
   } finally {
     await app.close()
     await cube.close()

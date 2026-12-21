@@ -729,12 +729,18 @@ function ReleaseInspector({
   queryKey: readonly unknown[]
   path: string
 }) {
-  const hasBuildLogs =
+  const isGithubSourceBuild =
     release.spec.source.kind === 'github' &&
     !release.rollbackFrom &&
     !release.recoveryFrom &&
     release.trigger !== 'resize'
+  const hasBuildLogs = isGithubSourceBuild || release.status === 'failed'
   const hasRuntimeLogs = Boolean(release.sandboxId)
+  const buildTabLabel = isGithubSourceBuild
+    ? release.status === 'failed' && release.buildPhase === 'complete'
+      ? 'Build & startup logs'
+      : 'Build logs'
+    : 'Startup logs'
 
   const defaultTab = hasBuildLogs && !hasRuntimeLogs ? 'build' : hasRuntimeLogs ? 'runtime' : hasBuildLogs ? 'build' : 'details'
   const [tab, setTab] = useState<'runtime' | 'build' | 'details'>(defaultTab)
@@ -803,7 +809,7 @@ function ReleaseInspector({
           ) : null}
           {hasBuildLogs ? (
             <DrawerTabButton active={tab === 'build'} onClick={() => setTab('build')}>
-              Build logs
+              {buildTabLabel}
             </DrawerTabButton>
           ) : null}
           <DrawerTabButton active={tab === 'details'} onClick={() => setTab('details')}>

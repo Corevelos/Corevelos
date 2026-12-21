@@ -5,6 +5,7 @@ import http.client
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -169,6 +170,44 @@ def bootstrap_grafana_database(spec, image, storage, storage_dir, base_args, com
         shutil.rmtree(bootstrap_dir, ignore_errors=True)
 
 
+SHELL_NAMES = frozenset({'sh', 'bash', 'dash', 'ash'})
+PORT_TOKEN_PATTERN = re.compile(r'\$\{PORT(?::-([0-9]+))?\}|\$PORT\b')
+
+
+def _expand_port_token(value, port):
+    if port is None:
+        return value
+    return PORT_TOKEN_PATTERN.sub(str(port), value)
+
+
+def resolve_container_command(image_config, spec_command, has_env_projection, port=None):
+    """Build (extra_args, command) safely when overriding a shell-entrypoint image.
+
+    Railpack images define `ENTRYPOINT ["/bin/bash", "-c"]` expecting a single
+    command string in `CMD`. Naively appending an argv array such as
+    `["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8080"]` causes
+    bash to execute only `argv[0]` and bind the remaining tokens to `$0`, `$1`, ...
+    """
+    entrypoint = list(image_config.get('Entrypoint') or [])
+    default_cmd = list(image_config.get('Cmd') or [])
+    is_shell_entrypoint = (
+        len(entrypoint) >= 2
+        and entrypoint[-1] == '-c'
+        and Path(entrypoint[0]).name in SHELL_NAMES
+    )
+    if spec_command is not None and len(spec_command) > 0 and is_shell_entrypoint:
+        if len(spec_command) == 1:
+            return [], entrypoint + list(spec_command)
+        is_explicit_shell = Path(spec_command[0]).name in SHELL_NAMES
+        resolved = list(spec_command) if is_explicit_shell else [_expand_port_token(arg, port) for arg in spec_command]
+        if has_env_projection:
+            return [], resolved
+        return ['--entrypoint', resolved[0]], resolved[1:]
+    if spec_command is not None:
+        return [], entrypoint + list(spec_command)
+    return [], entrypoint + default_cmd
+
+
 def start():
     spec = json.loads((root / 'spec.json').read_text())
     image = spec['source']['image']
@@ -193,11 +232,17 @@ def start():
             report(phase)
             storage_dir, volume = data_mount(spec['storage'])
         base_args = [] if spec['port'] is None else ['--env', 'PORT=' + str(spec['port'])]
-        command = spec.get('command', [])
-        if projection.exists():
+        has_env = projection.exists()
+        spec_command = spec.get('command')
+        command = list(spec_command or [])
+        if has_env or spec_command is not None:
             details = runtime.docker('image', 'inspect', image, capture_output=True)
             image_config = json.loads(details.stdout)[0]['Config']
-            command = (image_config.get('Entrypoint') or []) + spec.get('command', image_config.get('Cmd') or [])
+            extra_args, command = resolve_container_command(image_config, spec_command, has_env, spec.get('port'))
+            base_args += extra_args
+            if not command and not (has_env or extra_args):
+                raise ValueError('Image has no application command')
+        if has_env:
             if not command:
                 raise ValueError('Image has no application command')
             base_args += ['--mount', 'type=bind,src=' + str(projection) + ',dst=/.__corevelos-environment,readonly',

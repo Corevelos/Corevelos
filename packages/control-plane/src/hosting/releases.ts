@@ -70,6 +70,35 @@ export interface RecordLossOptions {
 const deployLeaseSeconds = 10 * 60
 export const hostedBuildSeconds = 20 * 60
 const drainSeconds = 35
+const maxBuildLogChars = 65_536
+const maxRuntimeFailureLogChars = 20_000
+const runtimeFailureLogHeader = '\n\n--- Runtime startup log (captured before container shutdown) ---\n'
+
+/**
+ * Appends a bounded tail of redacted runtime logs to `existing` build logs
+ * while keeping total length within Postgres's 64 KiB `build_log` check.
+ * When truncating an existing GitHub build log, preserves both the initial
+ * build plan header and the newest build tail alongside the runtime traceback.
+ */
+export function mergeBuildAndFailureLog(existing: string, runtimeLog: string, maxChars = maxBuildLogChars): string {
+  const cleanExisting = existing.replaceAll('\0', '')
+  const cleanRuntime = runtimeLog.replaceAll('\0', '').trim()
+  if (!cleanRuntime) return cleanExisting.slice(-maxChars)
+
+  const header = cleanExisting ? runtimeFailureLogHeader : runtimeFailureLogHeader.trimStart()
+  const maxRuntimeBody = Math.max(0, Math.min(maxRuntimeFailureLogChars, maxChars - header.length))
+  const runtimeSection = header + (cleanRuntime.length > maxRuntimeBody ? cleanRuntime.slice(-maxRuntimeBody) : cleanRuntime)
+  if (!cleanExisting) return runtimeSection.slice(-maxChars)
+  if (cleanExisting.length + runtimeSection.length <= maxChars) return cleanExisting + runtimeSection
+
+  const budget = maxChars - runtimeSection.length
+  if (budget <= 0) return runtimeSection.slice(-maxChars)
+  const marker = '\n... [truncated] ...\n'
+  if (budget <= marker.length + 128) return cleanExisting.slice(-budget) + runtimeSection
+  const headSize = Math.min(16_000, Math.floor((budget - marker.length) * 0.35))
+  const tailSize = budget - marker.length - headSize
+  return cleanExisting.slice(0, headSize) + marker + cleanExisting.slice(-tailSize) + runtimeSection
+}
 
 export function releaseActor(release: ReleaseWork): AuthActor & { [hostedReleaseActor]: true } {
   return {
@@ -597,16 +626,26 @@ export class HostedReleaseStore {
     return true
   }
 
-  async fail(release: Pick<ReleaseRow, 'id' | 'service_id' | 'lease_token'>, failure: string) {
+  async fail(release: Pick<ReleaseRow, 'id' | 'service_id' | 'lease_token'>, failure: string, runtimeLog?: string) {
+    const cleanRuntimeLog = runtimeLog?.replaceAll('\0', '').trim()
     const didFail = await this.db.withTransaction(async tx => {
       await tx.query('SELECT id FROM hosted_services WHERE id=$1 FOR UPDATE', [release.service_id])
+      const { rows: [current] } = await tx.query<{ build_log: string }>(
+        `SELECT build_log FROM hosted_releases
+         WHERE id=$1 AND lease_token IS NOT DISTINCT FROM $2::uuid AND status IN ('queued','deploying') FOR UPDATE`,
+        [release.id, release.lease_token],
+      )
+      if (!current) return false
+      const nextLog = cleanRuntimeLog
+        ? mergeBuildAndFailureLog(current.build_log, cleanRuntimeLog)
+        : current.build_log
       const { rows: [failed] } = await tx.query<{ sandbox_id: string | null }>(`
-        UPDATE hosted_releases SET status='failed',failure=$3,updated_at=now(),lease_token=NULL,lease_until=NULL,
+        UPDATE hosted_releases SET status='failed',failure=$3,build_log=$4,updated_at=now(),lease_token=NULL,lease_until=NULL,
           build_claim_until=CASE WHEN builder_sandbox_id IS NULL THEN NULL ELSE build_claim_until END,
           build_phase=CASE WHEN spec #>> '{source,kind}'='github' AND built_image IS NULL THEN 'failed' ELSE build_phase END,
           cleanup_at=CASE WHEN sandbox_id IS NOT NULL THEN now() END
         WHERE id=$1 AND lease_token IS NOT DISTINCT FROM $2::uuid AND status IN ('queued','deploying') RETURNING sandbox_id`,
-      [release.id, release.lease_token, failure])
+      [release.id, release.lease_token, failure, nextLog])
       if (failed?.sandbox_id) await tx.query(`UPDATE hosted_services SET candidate_sandbox_id=NULL,candidate_hash=NULL
         WHERE id=$1 AND candidate_sandbox_id=$2`, [release.service_id, failed.sandbox_id])
       return Boolean(failed)

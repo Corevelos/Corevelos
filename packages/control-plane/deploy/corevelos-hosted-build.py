@@ -7,6 +7,7 @@ The module has no import-time side effects so its helpers can be unit tested;
 import base64
 import ctypes
 import hashlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
@@ -16,6 +17,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 
 
@@ -35,6 +37,14 @@ max_cache_bytes = 1536 * 1024 * 1024
 cache_prefetch_state = root / 'cache-prefetch.json'
 buildkit_config_path = Path('/run/corevelos-build/buildkitd.toml')
 buildkit_log_path = Path('/run/corevelos-build/buildkitd.log')
+railpack_cache_dir = Path('/opt/corevelos-railpack-cache')
+allowed_mirror_repos = frozenset({'railwayapp/railpack-frontend', 'railwayapp/railpack-builder', 'railwayapp/railpack-runtime'})
+mirror_manifest_pattern = re.compile(r'^/v2/(railwayapp/[a-z0-9-]+)/(manifests|blobs)/([A-Za-z0-9._:@-]+)$')
+digest_pattern = re.compile(r'^sha256:([a-f0-9]{64})$')
+fsverity_warning_marker = 'msg="failed check for fsverity support"'
+cache_lock_error_pattern = re.compile(r'msg="\(\*service\)\.Write failed".*ingest ref \\?"layer-sha256:[a-f0-9]{64}\\?" is locked: unavailable')
+build_step_error_pattern = re.compile(r'error: failed to solve: process "(.*?)" did not complete successfully: exit code: (\d+)')
+custom_railpack_cmd_vars = ('RAILPACK_INSTALL_CMD', 'RAILPACK_BUILD_CMD', 'RAILPACK_START_CMD')
 log_path = root / 'build.log'
 max_log_bytes = 256 * 1024
 env = {
@@ -387,11 +397,11 @@ def railpack_cache_key(scope=''):
     return 'corevelos-' + digest.hexdigest()[:16]
 
 
-def buildkit_config_toml(cpu_count=None):
+def buildkit_config_toml(cpu_count=None, mirror_addr=None):
     """BuildKit daemon configuration tuned for single-shot disposable MicroVMs."""
     cpus = cpu_count if cpu_count is not None else (os.cpu_count() or 2)
     parallelism = min(4, max(2, int(cpus)))
-    return (
+    config = (
         '[worker.oci]\n'
         '  enabled = true\n'
         '  snapshotter = "overlayfs"\n'
@@ -401,6 +411,202 @@ def buildkit_config_toml(cpu_count=None):
         '[worker.containerd]\n'
         '  enabled = false\n'
     )
+    if mirror_addr:
+        config += (
+            '\n'
+            '[registry."ghcr.io"]\n'
+            f'  mirrors = ["{mirror_addr}"]\n'
+            '\n'
+            f'[registry."{mirror_addr}"]\n'
+            '  http = true\n'
+        )
+    return config
+
+
+def load_railpack_mirror_repos(cache_dir=railpack_cache_dir):
+    """Load pre-baked read-only OCI layout metadata for public Railpack images."""
+    repos = {}
+    if not cache_dir.is_dir():
+        return repos
+    for repo in sorted(allowed_mirror_repos):
+        repo_dir = cache_dir / repo
+        refs_path = repo_dir / 'refs.json'
+        blobs_dir = repo_dir / 'blobs' / 'sha256'
+        if not (refs_path.is_file() and blobs_dir.is_dir()):
+            continue
+        try:
+            refs = json.loads(refs_path.read_text())
+        except (OSError, ValueError):
+            continue
+        manifests = refs.get('manifests') if isinstance(refs, dict) else None
+        if not isinstance(manifests, dict) or not manifests:
+            continue
+        repos[repo] = {'dir': repo_dir, 'blobs': blobs_dir, 'manifests': manifests}
+    return repos
+
+
+def start_local_registry_mirror(cache_dir=railpack_cache_dir):
+    """Serve pre-baked public Railpack images over loopback HTTP for BuildKit.
+
+    Returns `(server, '127.0.0.1:<port>')`, or `(None, None)` when no pre-baked
+    cache is present (preserving full compatibility with older builder templates).
+    Any uncached manifest/blob returns a standard 404 so BuildKit falls back to ghcr.io.
+    """
+    repos = load_railpack_mirror_repos(cache_dir)
+    if not repos:
+        return None, None
+
+    class MirrorHandler(BaseHTTPRequestHandler):
+        protocol_version = 'HTTP/1.1'
+
+        def log_message(self, _fmt, *_args):
+            return
+
+        def _send_json(self, code, payload, extra_headers=None):
+            body = json.dumps(payload).encode('utf-8')
+            self.send_response(code)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(body)))
+            self.send_header('Docker-Distribution-Api-Version', 'registry/2.0')
+            if extra_headers:
+                for key, value in extra_headers.items():
+                    self.send_header(key, value)
+            self.end_headers()
+            if self.command != 'HEAD':
+                self.wfile.write(body)
+
+        def _send_file(self, path, content_type, digest_header=None):
+            size = path.stat().st_size
+            self.send_response(200)
+            self.send_header('Content-Type', content_type)
+            self.send_header('Content-Length', str(size))
+            self.send_header('Docker-Distribution-Api-Version', 'registry/2.0')
+            if digest_header:
+                self.send_header('Docker-Content-Digest', digest_header)
+            self.end_headers()
+            if self.command == 'HEAD':
+                return
+            with path.open('rb') as handle:
+                while True:
+                    chunk = handle.read(65536)
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+
+        def _handle_read(self):
+            path = self.path.split('?', 1)[0]
+            if path in ('/v2', '/v2/'):
+                self._send_json(200, {})
+                return
+            match = mirror_manifest_pattern.fullmatch(path)
+            if not match:
+                self._send_json(404, {'errors': [{'code': 'NAME_UNKNOWN', 'message': 'repository not cached'}]})
+                return
+            repo, kind, ref = match.groups()
+            meta = repos.get(repo)
+            if meta is None:
+                self._send_json(404, {'errors': [{'code': 'NAME_UNKNOWN', 'message': 'repository not cached'}]})
+                return
+            if kind == 'manifests':
+                entry = meta['manifests'].get(ref)
+                digest_match = digest_pattern.fullmatch(entry['digest']) if isinstance(entry, dict) and isinstance(entry.get('digest'), str) else None
+                media_type = entry.get('mediaType') if isinstance(entry, dict) and isinstance(entry.get('mediaType'), str) else None
+                if not digest_match or not media_type or (ref.startswith('sha256:') and entry['digest'] != ref):
+                    self._send_json(404, {'errors': [{'code': 'MANIFEST_UNKNOWN', 'message': 'manifest unknown'}]})
+                    return
+                blob_path = meta['blobs'] / digest_match.group(1)
+                if not blob_path.is_file():
+                    self._send_json(404, {'errors': [{'code': 'MANIFEST_UNKNOWN', 'message': 'manifest unknown'}]})
+                    return
+                self._send_file(blob_path, media_type, entry['digest'])
+                return
+            digest_match = digest_pattern.fullmatch(ref)
+            if not digest_match:
+                self._send_json(404, {'errors': [{'code': 'BLOB_UNKNOWN', 'message': 'blob unknown'}]})
+                return
+            blob_path = meta['blobs'] / digest_match.group(1)
+            if not blob_path.is_file():
+                self._send_json(404, {'errors': [{'code': 'BLOB_UNKNOWN', 'message': 'blob unknown'}]})
+                return
+            self._send_file(blob_path, 'application/octet-stream', ref)
+
+        def do_GET(self):
+            self._handle_read()
+
+        def do_HEAD(self):
+            self._handle_read()
+
+    server = ThreadingHTTPServer(('127.0.0.1', 0), MirrorHandler)
+    server.daemon_threads = True
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host, port = server.server_address[:2]
+    return server, f'{host}:{port}'
+
+
+def filter_buildkit_log_chunk(raw_data, pending, suppressed):
+    """Filter benign BuildKit noise lines while preserving them in `suppressed` for failures."""
+    combined = pending + raw_data
+    lines = combined.splitlines(keepends=True)
+    if lines and not lines[-1].endswith((b'\n', b'\r')):
+        next_pending = lines.pop()
+    else:
+        next_pending = b''
+    kept = []
+    for line in lines:
+        text = line.decode('utf-8', errors='replace')
+        if fsverity_warning_marker in text:
+            continue
+        if cache_lock_error_pattern.search(text):
+            suppressed.append(line)
+            continue
+        kept.append(line)
+    return b''.join(kept), next_pending
+
+
+def classify_railpack_failure(log_text, has_runtime_command=False):
+    """Map Railpack planning output into an actionable, secret-free error message."""
+    lower = log_text.lower()
+    if 'no start command detected' in lower:
+        if 'detected python' in lower and not has_runtime_command:
+            return ('Railpack could not detect a start command. For Python apps under a package path '
+                    '(such as app/main.py), set Start Command to '
+                    'uvicorn app.main:app --host 0.0.0.0 --port 8080 (or add a Procfile).')
+        return ('Railpack could not detect a start command. Set an explicit Start Command '
+                '(binding to 0.0.0.0 on $PORT), or add a Procfile / railpack.json.')
+    if 'could not determine how to build' in lower:
+        return ('Railpack could not detect a language or framework in this directory. '
+                'For monorepos, set Root Directory (for example backend or frontend), or add a Dockerfile.')
+    return 'Railpack could not plan the app. Check the detected framework, start command, and build logs.'
+
+
+def classify_buildkit_failure(log_text, entry_names=(), oom_killed=False):
+    """Distinguish user/app command failures from actual BuildKit daemon/export errors."""
+    if oom_killed:
+        return 'The builder recorded an out-of-memory kill during BuildKit execution. See the build log.'
+    names = set(entry_names or ())
+    lower = log_text.lower()
+    if 'packages field missing or empty' in lower and 'pnpm' in lower:
+        return ('pnpm failed because pnpm-workspace.yaml is missing a non-empty packages field. '
+                'Fix pnpm-workspace.yaml or remove it if this is not a workspace.')
+    matches = build_step_error_pattern.findall(log_text)
+    if matches:
+        command, code = matches[-1]
+        clean_cmd = re.sub(r'^sh -c\s+', '', command).strip()
+        if len(clean_cmd) > 140:
+            clean_cmd = clean_cmd[:137] + '...'
+        if 'RAILPACK_INSTALL_CMD' in names and (
+            'unrecognized subcommand' in lower
+            or 'required arguments were not provided' in lower
+            or 'install' in clean_cmd.lower()
+        ):
+            return (f'Your custom RAILPACK_INSTALL_CMD failed (`{clean_cmd}`, exit code {code}). '
+                    'Remove it to let Railpack install dependencies automatically, or fix the command.')
+        if 'RAILPACK_BUILD_CMD' in names and 'build' in clean_cmd.lower():
+            return (f'Your custom RAILPACK_BUILD_CMD failed (`{clean_cmd}`, exit code {code}). '
+                    'Fix the command or remove the override.')
+        return f'Build step failed: `{clean_cmd}` (exit code {code}). See the build log.'
+    return 'BuildKit could not build or export the image. See the build log.'
 
 
 def buildctl_build_command(context, frontend, secret_args, *, use_cache_in=False, export_cache=False, cache_mode='min'):
@@ -495,8 +701,10 @@ def railpack_prepare_command(context, plan, entries, previous, has_runtime_comma
     return command
 
 
-def run(args, extra_env=None, *, check=True, exporting=False):
+def run(args, extra_env=None, *, check=True, exporting=False, filter_buildkit_noise=False):
     run_env = {**env, **extra_env} if extra_env else env
+    pending = b''
+    suppressed = []
     with subprocess.Popen(args, env=run_env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT, start_new_session=True) as proc:
         try:
@@ -510,11 +718,25 @@ def run(args, extra_env=None, *, check=True, exporting=False):
                     for key, _ in selector.select(0.5):
                         data = os.read(key.fd, 65536)
                         if data:
-                            log.append(data)
+                            if filter_buildkit_noise:
+                                filtered, pending = filter_buildkit_log_chunk(data, pending, suppressed)
+                                if filtered:
+                                    log.append(filtered)
+                            else:
+                                log.append(data)
                         else:
                             selector.unregister(key.fileobj)
                     log.maybe_flush()
             code = proc.wait(timeout=max(1, deadline - time.monotonic()))
+            if filter_buildkit_noise:
+                if pending:
+                    filtered, _ = filter_buildkit_log_chunk(pending + b'\n', b'', suppressed)
+                    if filtered:
+                        log.append(filtered)
+                if code and suppressed:
+                    log.append(b''.join(suppressed))
+                elif suppressed:
+                    log.append(f'Cache export retried {len(suppressed)} concurrent layer write(s).\n'.encode())
             if check and code:
                 raise RuntimeError(f'{args[0]} failed. See the build log.')
             return code
@@ -606,7 +828,8 @@ def prepare_railpack(context, plan, entries, previous):
         if code == 0:
             return
         if code != 75:
-            raise RuntimeError('Railpack could not plan the app. Check the detected framework, start command, and build logs.')
+            rendered = log.rendered(final=True).decode('utf-8', errors='replace')
+            raise RuntimeError(classify_railpack_failure(rendered, has_runtime_command=bool(spec.get('hasRuntimeCommand'))))
         if wait is None or time.monotonic() + wait >= deadline:
             raise RuntimeError('Railpack could not finish planning after a temporary dependency or network failure. See the build log.')
         note('Railpack reported a temporary planning failure. Retrying in the same builder.')
@@ -722,6 +945,9 @@ def build(entries):
             raise RuntimeError('The Dockerfile was not found in the build directory.')
         frontend = ['--frontend', 'dockerfile.v0', '--local', 'dockerfile=' + str(context), '--opt', 'filename=' + dockerfile]
     else:
+        overrides = [name for name, _ in entries if name in custom_railpack_cmd_vars]
+        if overrides:
+            note('Using custom Railpack override(s): ' + ', '.join(sorted(overrides)))
         plan = root / 'plan'
         plan.mkdir()
         prepare_railpack(context, plan, entries, validate_previous(spec.get('previous')))
@@ -760,12 +986,17 @@ def build(entries):
     buildkit_root = root / 'buildkit'
     buildkit_image = prepare_buildkit_root(buildkit_root)
     swap = None
+    mirror_server = None
+    mirror_addr = None
     daemon = None
     daemon_log_handle = None
     try:
         swap = prepare_build_swap()
+        mirror_server, mirror_addr = start_local_registry_mirror()
+        if mirror_addr:
+            note('Using pre-cached local Railpack base images.')
         buildkit_config_path.parent.mkdir(parents=True, exist_ok=True)
-        buildkit_config_path.write_text(buildkit_config_toml())
+        buildkit_config_path.write_text(buildkit_config_toml(mirror_addr=mirror_addr))
         daemon_log_handle = buildkit_log_path.open('wb')
         daemon = subprocess.Popen(['buildkitd', '--config', str(buildkit_config_path),
                                    '--addr', socket, '--root', str(buildkit_root),
@@ -788,15 +1019,25 @@ def build(entries):
         previous_kills = oom_kills()
         code = run(buildctl_build_command(context, frontend, secret_args,
                                           use_cache_in=use_cache, export_cache=export_cache, cache_mode=cache_mode),
-                   secret_env, check=False, exporting=True)
+                   secret_env, check=False, exporting=True, filter_buildkit_noise=True)
         if code:
             current_kills = oom_kills()
-            if previous_kills is not None and current_kills is not None and current_kills > previous_kills:
-                raise RuntimeError('The builder recorded an out-of-memory kill during BuildKit execution. See the build log.')
-            raise RuntimeError('BuildKit could not build or export the image. See the build log.')
+            oom_killed = previous_kills is not None and current_kills is not None and current_kills > previous_kills
+            rendered = log.rendered(final=True).decode('utf-8', errors='replace')
+            raise RuntimeError(classify_buildkit_failure(
+                rendered,
+                entry_names=[name for name, _ in entries],
+                oom_killed=oom_killed,
+            ))
     finally:
         if daemon is not None:
             stop(daemon)
+        if mirror_server is not None:
+            try:
+                mirror_server.shutdown()
+                mirror_server.server_close()
+            except OSError:
+                pass
         if daemon_log_handle is not None:
             try:
                 daemon_log_handle.close()

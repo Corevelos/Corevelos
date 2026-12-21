@@ -56,6 +56,31 @@ function releaseFailureMessage(error: unknown, fallback: string, expired: boolea
 
 const supervisorAsset = new URL('../../deploy/corevelos-hosted-supervisor.py', import.meta.url)
 
+const minRedactedSecretLength = 6
+
+/**
+ * Redacts raw secret values (>= 6 chars) along with standard and URL-safe
+ * base64 encodings so runtime logs never expose secrets in plain or encoded form.
+ */
+export function redactRuntimeSecrets(output: string, secrets: readonly string[]): string {
+  const patterns = new Set<string>()
+  for (const secret of secrets) {
+    if (!secret || secret.length < minRedactedSecretLength) continue
+    patterns.add(secret)
+    const raw = Buffer.from(secret, 'utf8')
+    for (const encoded of [raw.toString('base64'), raw.toString('base64url')]) {
+      if (encoded.length >= minRedactedSecretLength) patterns.add(encoded)
+      const unpadded = encoded.replace(/=+$/, '')
+      if (unpadded.length >= minRedactedSecretLength) patterns.add(unpadded)
+    }
+  }
+  if (patterns.size === 0) return output
+  const escaped = [...patterns]
+    .sort((a, b) => b.length - a.length)
+    .map(value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+  return output.replace(new RegExp(escaped.join('|'), 'g'), '[REDACTED]')
+}
+
 export async function readHostedReleaseLogs(sandboxes: CubeSandboxService, actor: AuthActor,
   sandboxId: string, kind: 'template' | 'image', secrets: string[]) {
   // Include enough preceding context to redact a secret crossing the displayed tail boundary.
@@ -83,10 +108,7 @@ else:
   const result = await sandboxes.runCommand(logActor, sandboxId,
     { command, timeoutMs: 5000, background: false, stdin: false })
   if (result.exitCode !== 0) throw conflict('Release logs are temporarily unavailable.')
-  const literals = [...new Set(secrets.filter(Boolean))].sort((a, b) => b.length - a.length)
-    .map(value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
-  const output = literals.length ? result.stdout.replace(new RegExp(literals.join('|'), 'g'), '[REDACTED]') : result.stdout
-  return output.slice(-32_768)
+  return redactRuntimeSecrets(result.stdout, secrets).slice(-32_768)
 }
 
 export class HostedReleaseRunner {
@@ -243,6 +265,10 @@ export class HostedReleaseRunner {
 
   private async deploy(release: ReleaseWork) {
     let failure = 'Sandbox provisioning failed unexpectedly.'
+    let runtimeSandboxId: string | undefined
+    let runtimeKind: 'template' | 'image' | undefined
+    let runtimeSecrets: string[] = []
+    let runtimeStarted = false
     const actor = releaseActor(release)
     try {
       if (release.key_id) {
@@ -318,12 +344,16 @@ export class HostedReleaseRunner {
       this.stopSignal.signal.throwIfAborted()
       failure = 'The release environment could not be loaded. Check the revision and encryption key.'
       const environment = await this.hosting.environment.runtimeValues(release.service_id, release.environment_revision_id)
+      runtimeSecrets = environment.filter(entry => entry.kind === 'secret').map(entry => entry.value)
       failure = guestStartupFailure
       if (!await this.prepareGuest(release, actor, sandboxId)) {
         failure = 'The release template needs Python 3.11 and writable runtime storage.'
         throw conflict(failure)
       }
       failure = 'The release runtime could not start. Check the image digest, registry access, or executable.'
+      runtimeSandboxId = sandboxId
+      runtimeKind = source.kind === 'template' ? 'template' : 'image'
+      runtimeStarted = true
       await this.startApplication(runtime, actor, sandboxId, environment,
         catalog && volumeId ? catalogMount(catalog) : undefined, catalog)
       if (release.spec.readinessTimeoutSeconds > 120) {
@@ -359,7 +389,14 @@ export class HostedReleaseRunner {
         ...(error instanceof AppError ? { code: error.code, statusCode: error.statusCode } : {}),
       }, 'hosting release failed')
       const expired = Boolean(release.expires_at && release.expires_at.getTime() <= Date.now())
-      await this.hosting.releases.fail(release, releaseFailureMessage(error, failure, expired))
+      let capturedRuntimeLog: string | undefined
+      if (runtimeStarted && runtimeSandboxId && runtimeKind) {
+        const fetched = await readHostedReleaseLogs(
+          this.sandboxes, actor, runtimeSandboxId, runtimeKind, runtimeSecrets,
+        ).catch(() => undefined)
+        if (fetched?.trim()) capturedRuntimeLog = fetched.trim()
+      }
+      await this.hosting.releases.fail(release, releaseFailureMessage(error, failure, expired), capturedRuntimeLog)
     } finally {
       if (release.build_claim_until) await this.hosting.releases.releaseUnusedBuildClaim(release.id)
       // Immediately drain the next queued GitHub build or built runtime without waiting for the 3s timer.

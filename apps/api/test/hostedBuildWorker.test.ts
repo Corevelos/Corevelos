@@ -352,3 +352,177 @@ emit({
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('buildkit noise filter, error classifiers, and loopback Railpack mirror work accurately', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'corevelos-worker-mirror-'))
+  try {
+    const result = await python(`
+import hashlib, http.client
+from pathlib import Path
+
+suppressed = []
+p1, pending = worker.filter_buildkit_log_chunk(
+    b'time="2026-12-20T11:01:39Z" level=warning msg="failed check for fsverity support" error="x"\\n'
+    b'#24 exporting layers done\\n'
+    b'time="2026-12-20T11:02:24Z" level=error msg="(*service).Write failed" error="rpc error: code = Unavailable desc = ingest ref \\"layer-sha256:' + (b'a' * 64) + b'\\" is locked: unavailable"\\n'
+    b'time="2026-12-21T04:13:11Z" level=error msg="(*service).Write failed" error="rpc error: code = Unavailable desc = ingest ref \\\\\\"layer-sha256:' + (b'b' * 64) + b'\\\\\\" is locked: unavailable"\\n'
+    b'partial line',
+    b'', suppressed,
+)
+p2, pending = worker.filter_buildkit_log_chunk(b' continued\\n', pending, suppressed)
+
+rp_py = worker.classify_railpack_failure('Detected Python\\nNo start command detected.', False)
+rp_mono = worker.classify_railpack_failure('Railpack could not determine how to build the app.', False)
+rp_other = worker.classify_railpack_failure('unexpected failure', True)
+bk_oom = worker.classify_buildkit_failure('anything', [], oom_killed=True)
+bk_install = worker.classify_buildkit_failure(
+    'error: failed to solve: process "sh -c uv install" did not complete successfully: exit code: 2\\nunrecognized subcommand \\'install\\'',
+    ['RAILPACK_INSTALL_CMD'],
+)
+bk_install_args = worker.classify_buildkit_failure(
+    'error: failed to solve: process "sh -c uv pip install" did not complete successfully: exit code: 2\\nrequired arguments were not provided',
+    ['RAILPACK_INSTALL_CMD'],
+)
+bk_pnpm = worker.classify_buildkit_failure(
+    'ERROR packages field missing or empty\\nerror: failed to solve: process "pnpm install --frozen-lockfile" did not complete successfully: exit code: 1',
+    [],
+)
+bk_step = worker.classify_buildkit_failure(
+    'error: failed to solve: process "npm run build" did not complete successfully: exit code: 1',
+    [],
+)
+bk_daemon = worker.classify_buildkit_failure('fatal transport error', [])
+toml_mirror = worker.buildkit_config_toml(2, '127.0.0.1:4567')
+
+cache = Path(${JSON.stringify(dir)}) / 'cache'
+repo = cache / 'railwayapp' / 'railpack-builder'
+blobs = repo / 'blobs' / 'sha256'
+blobs.mkdir(parents=True)
+manifest_bytes = b'{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json"}'
+manifest_hex = hashlib.sha256(manifest_bytes).hexdigest()
+blob_bytes = b'layer-data-bytes'
+blob_hex = hashlib.sha256(blob_bytes).hexdigest()
+(blobs / manifest_hex).write_bytes(manifest_bytes)
+(blobs / blob_hex).write_bytes(blob_bytes)
+(repo / 'refs.json').write_text(json.dumps({
+    'manifests': {
+        'mise-2026.12.3': {'digest': 'sha256:' + manifest_hex, 'mediaType': 'application/vnd.oci.image.manifest.v1+json'},
+        'sha256:' + manifest_hex: {'digest': 'sha256:' + manifest_hex, 'mediaType': 'application/vnd.oci.image.manifest.v1+json'},
+        'sha256:' + ('f' * 64): {'digest': 'sha256:' + manifest_hex, 'mediaType': 'application/vnd.oci.image.manifest.v1+json'},
+    }
+}))
+server, addr = worker.start_local_registry_mirror(cache)
+try:
+    conn = http.client.HTTPConnection(addr, timeout=5)
+    conn.request('GET', '/v2/')
+    r_v2 = conn.getresponse(); r_v2.read()
+    conn.request('GET', '/v2/railwayapp/railpack-builder/manifests/mise-2026.12.3')
+    r_man = conn.getresponse(); man_body = r_man.read()
+    conn.request('GET', '/v2/railwayapp/railpack-builder/manifests/sha256:' + ('f' * 64))
+    r_mismatch = conn.getresponse(); r_mismatch.read()
+    conn.request('HEAD', '/v2/railwayapp/railpack-builder/blobs/sha256:' + blob_hex)
+    r_head = conn.getresponse(); r_head.read()
+    conn.request('GET', '/v2/railwayapp/railpack-builder/blobs/sha256:' + blob_hex)
+    r_blob = conn.getresponse(); blob_body = r_blob.read()
+    conn.request('GET', '/v2/railwayapp/railpack-builder/manifests/missing-tag')
+    r_miss = conn.getresponse(); r_miss.read()
+    conn.request('GET', '/v2/railwayapp/../secrets/manifests/latest')
+    r_trav = conn.getresponse(); r_trav.read()
+    conn.request('PUT', '/v2/railwayapp/railpack-builder/manifests/mise-2026.12.3')
+    r_put = conn.getresponse(); r_put.read()
+    conn.close()
+finally:
+    server.shutdown()
+    server.server_close()
+
+emit({
+  'filtered': (p1 + p2).decode(),
+  'pending': pending.decode(),
+  'suppressed_count': len(suppressed),
+  'rp_py': rp_py, 'rp_mono': rp_mono, 'rp_other': rp_other,
+  'bk_oom': bk_oom, 'bk_install': bk_install, 'bk_install_args': bk_install_args,
+  'bk_pnpm': bk_pnpm, 'bk_step': bk_step, 'bk_daemon': bk_daemon,
+  'toml_mirror': toml_mirror,
+  'v2_status': r_v2.status,
+  'man_status': r_man.status,
+  'man_ct': r_man.getheader('Content-Type'),
+  'man_digest': r_man.getheader('Docker-Content-Digest'),
+  'man_ok': man_body == manifest_bytes,
+  'mismatch_status': r_mismatch.status,
+  'head_status': r_head.status,
+  'head_len': r_head.getheader('Content-Length'),
+  'blob_status': r_blob.status,
+  'blob_ok': blob_body == blob_bytes,
+  'miss_status': r_miss.status,
+  'trav_status': r_trav.status,
+  'put_status': r_put.status,
+})
+`) as Record<string, string | number | boolean>
+
+    assert.equal(result.filtered, '#24 exporting layers done\npartial line continued\n')
+    assert.equal(result.pending, '')
+    assert.equal(result.suppressed_count, 2)
+    assert.match(result.rp_py as string, /uvicorn app\.main:app --host 0\.0\.0\.0 --port 8080/)
+    assert.match(result.rp_mono as string, /Root Directory/)
+    assert.match(result.rp_other as string, /Railpack could not plan/)
+    assert.match(result.bk_oom as string, /out-of-memory/)
+    assert.match(result.bk_install as string, /RAILPACK_INSTALL_CMD failed \(`uv install`, exit code 2\)/)
+    assert.match(result.bk_install_args as string, /RAILPACK_INSTALL_CMD failed \(`uv pip install`, exit code 2\)/)
+    assert.match(result.bk_pnpm as string, /pnpm-workspace\.yaml/)
+    assert.match(result.bk_step as string, /Build step failed: `npm run build` \(exit code 1\)/)
+    assert.match(result.bk_daemon as string, /BuildKit could not build or export/)
+    assert.match(result.toml_mirror as string, /\[registry\."ghcr\.io"\]\n  mirrors = \["127\.0\.0\.1:4567"\]\n\n\[registry\."127\.0\.0\.1:4567"\]\n  http = true/)
+    assert.equal(result.v2_status, 200)
+    assert.equal(result.man_status, 200)
+    assert.equal(result.man_ct, 'application/vnd.oci.image.manifest.v1+json')
+    assert.match(result.man_digest as string, /^sha256:[a-f0-9]{64}$/)
+    assert.equal(result.man_ok, true)
+    assert.equal(result.mismatch_status, 404)
+    assert.equal(result.head_status, 200)
+    assert.equal(result.head_len, '16')
+    assert.equal(result.blob_status, 200)
+    assert.equal(result.blob_ok, true)
+    assert.equal(result.miss_status, 404)
+    assert.equal(result.trav_status, 404)
+    assert.equal(result.put_status, 501)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('runtime resolve_container_command bypasses Railpack bash -c entrypoint for multi-token custom commands', async () => {
+  const runtimePath = fileURLToPath(new URL('../../../packages/control-plane/deploy/corevelos-hosted-runtime.py', import.meta.url))
+  const result = await new Promise<Record<string, unknown>>((resolve, reject) => {
+    const code = `
+import importlib.util, json, sys, types
+sys.modules['docker'] = types.ModuleType('docker')
+spec = importlib.util.spec_from_file_location('rt', ${JSON.stringify(runtimePath)})
+rt = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(rt)
+rp = {'Entrypoint': ['/bin/bash', '-c'], 'Cmd': ['uvicorn main:app --host 0.0.0.0 --port \${PORT:-8000}']}
+df = {'Entrypoint': [], 'Cmd': ['python3', 'server.py']}
+print(json.dumps({
+  'rp_default': rt.resolve_container_command(rp, None, True, 8000),
+  'rp_custom_env': rt.resolve_container_command(rp, ['uvicorn', 'app.main:app', '--host', '0.0.0.0', '--port', '$PORT'], True, 8080),
+  'rp_custom_no_env': rt.resolve_container_command(rp, ['uvicorn', 'app.main:app', '--host', '0.0.0.0', '--port', '8080'], False, 8080),
+  'rp_single_str': rt.resolve_container_command(rp, ['uvicorn app.main:app --host 0.0.0.0 --port 8080'], True, 8080),
+  'rp_explicit_sh': rt.resolve_container_command(rp, ['sh', '-c', 'uvicorn app.main:app --port $PORT'], False, 8080),
+  'df_custom': rt.resolve_container_command(df, ['python3', 'alt.py'], False, 8080),
+}))
+`
+    const child = spawn('python3', ['-c', code], { stdio: ['ignore', 'pipe', 'pipe'] })
+    let out = '', err = ''
+    child.stdout.on('data', c => { out += c })
+    child.stderr.on('data', c => { err += c })
+    child.on('close', exitCode => {
+      if (exitCode !== 0) return reject(new Error(`python exited ${exitCode}: ${err}`))
+      resolve(JSON.parse(out.trim()))
+    })
+  })
+  assert.deepEqual(result.rp_default, [[], ['/bin/bash', '-c', 'uvicorn main:app --host 0.0.0.0 --port ${PORT:-8000}']])
+  assert.deepEqual(result.rp_custom_env, [[], ['uvicorn', 'app.main:app', '--host', '0.0.0.0', '--port', '8080']])
+  assert.deepEqual(result.rp_custom_no_env, [['--entrypoint', 'uvicorn'], ['app.main:app', '--host', '0.0.0.0', '--port', '8080']])
+  assert.deepEqual(result.rp_single_str, [[], ['/bin/bash', '-c', 'uvicorn app.main:app --host 0.0.0.0 --port 8080']])
+  assert.deepEqual(result.rp_explicit_sh, [['--entrypoint', 'sh'], ['-c', 'uvicorn app.main:app --port $PORT']])
+  assert.deepEqual(result.df_custom, [[], ['python3', 'alt.py']])
+})
