@@ -24,6 +24,7 @@ import {
   HostedGitHubRepositoryNameSchema,
   HostedHostnameSchema,
   HostedPortSuggestionRequestSchema,
+  HostedReleaseSpecSchema,
   InsertTableRowBodySchema,
   ListDatabaseTableRowsQuerySchema,
   ListSandboxGroupsQuerySchema,
@@ -1182,12 +1183,13 @@ const CORE_TOOLS: readonly CoreToolDef[] = [
   },
   {
     name: 'deploy_hosted_service',
-    description: 'Queue a GitHub, pinned OCI image digest, or template release for a hosted service.',
+    description:
+      'Queue a GitHub repository, pinned OCI image digest, or template release on a hosted service. Async: poll get_hosted_release (then get_hosted_build_logs / get_hosted_release_logs on failure; use retry_hosted_runtime if builtImage exists). For private GitHub repos or auto-linking sourceConfig (autoDeploy/prPreviews), include installationId and a branch ref. Fork PRs never build.',
     readOnly: false,
     profiles: ['agent', 'full'],
     inputSchema: {
       serviceId: z.string().min(1),
-      spec: z.record(z.string(), z.unknown()),
+      spec: HostedReleaseSpecSchema,
       requestId: z.uuid().optional(),
       autoDeploy: z.boolean().optional(),
       prPreviews: z.boolean().optional(),
@@ -1196,6 +1198,28 @@ const CORE_TOOLS: readonly CoreToolDef[] = [
       const { serviceId, requestId, ...raw } = args
       const body = CreateHostedReleaseSchema.parse({ requestId: requestId ?? randomUUID(), ...raw })
       return callApi('POST', `/api/v1/hosting/services/${encodeURIComponent(String(serviceId))}/releases`, body)
+    },
+  },
+  {
+    name: 'list_hosted_previews',
+    description:
+      'List active pull request preview services linked to a parent hosted service (sorted by pullRequestNumber).',
+    readOnly: true,
+    profiles: ['agent', 'full'],
+    inputSchema: { serviceId: z.string().min(1) },
+    run: async (args, callApi) => {
+      const parent = (await callApi(
+        'GET',
+        `/api/v1/hosting/services/${encodeURIComponent(String(args.serviceId))}`,
+      )) as { id: string; projectId: string }
+      const listing = (await callApi(
+        'GET',
+        `/api/v1/hosting/services?projectId=${encodeURIComponent(parent.projectId)}`,
+      )) as { services: Array<{ previewOfServiceId?: string | null; pullRequestNumber?: number | null }> }
+      const previews = listing.services
+        .filter((svc) => svc.previewOfServiceId === parent.id)
+        .sort((a, b) => (a.pullRequestNumber ?? 0) - (b.pullRequestNumber ?? 0))
+      return { parentServiceId: parent.id, previews }
     },
   },
   {
@@ -1617,12 +1641,13 @@ const CORE_TOOLS: readonly CoreToolDef[] = [
   },
   {
     name: 'set_hosted_service_source',
-    description: 'Link or update GitHub repository source configuration (branch, builder, autoDeploy, prPreviews, sizing) on a hosted service.',
+    description:
+      'Link or update GitHub repository source configuration (installationId, repository, branch, directory, builder, dockerfile, readinessPath, targetPort, command, cpu, memory, rootfsSize, autoDeploy, prPreviews) on a hosted service. Pass null on nullable fields to clear them.',
     readOnly: false,
     profiles: ['agent', 'full'],
     inputSchema: {
       serviceId: z.string().min(1),
-      source: z.record(z.string(), z.unknown()),
+      source: UpdateHostedServiceSourceSchema,
     },
     run: (args, callApi) => {
       const body = UpdateHostedServiceSourceSchema.parse(args.source)
@@ -1745,7 +1770,8 @@ const CORE_TOOLS: readonly CoreToolDef[] = [
   },
   {
     name: 'suggest_github_port',
-    description: 'Detect the suggested listening port for a GitHub repository.',
+    description:
+      'Inspect a GitHub repository before building: returns the suggested listening port plus detection metadata (builder, railpackConfig, language, framework, packageManager, buildCommand, startCommand, envFile, envKeys, and monorepo workspaces).',
     readOnly: true,
     profiles: ['agent', 'full'],
     inputSchema: HostedPortSuggestionRequestSchema.shape,
@@ -1754,7 +1780,8 @@ const CORE_TOOLS: readonly CoreToolDef[] = [
   },
   {
     name: 'start_github_connect',
-    description: 'Generate the GitHub App installation/connection URL for App Hosting.',
+    description:
+      'Generate the GitHub App installation/connection URL for human browser approval (no OAuth callback/code tool exists in MCP). Requires an interactive workspace owner/admin session; API keys receive 403 forbidden.',
     readOnly: false,
     profiles: ['agent', 'full'],
     inputSchema: {
@@ -1765,7 +1792,8 @@ const CORE_TOOLS: readonly CoreToolDef[] = [
   },
   {
     name: 'disconnect_github_installation',
-    description: 'Disconnect a GitHub App installation from this workspace.',
+    description:
+      'Disconnect a GitHub App installation from this workspace and disable autoDeploy/prPreviews on linked services. Requires an interactive workspace owner/admin session; API keys receive 403 forbidden.',
     readOnly: false,
     profiles: ['agent', 'full'],
     inputSchema: { installationId: z.number().int().positive() },

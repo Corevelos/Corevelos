@@ -137,7 +137,7 @@ test('OSS /mcp covers full VM networking, webhooks, snapshots, hosting, binding,
       'content-type': 'application/json',
       accept: 'application/json, text/event-stream',
     }
-    const callAdminRest = async (method: 'POST' | 'PATCH' | 'GET' | 'DELETE', url: string, payload?: unknown) => {
+    const callAdminRest = async (method: 'POST' | 'PATCH' | 'GET' | 'DELETE', url: string, payload?: Record<string, unknown>) => {
       const res = await app.inject({
         method,
         url,
@@ -155,7 +155,7 @@ test('OSS /mcp covers full VM networking, webhooks, snapshots, hosting, binding,
     // 1. Catalog count & strict tool registration
     const listed = await rpc('tools/list')
     const toolNames = new Set((listed.result.tools as Array<{ name: string }>).map((t) => t.name))
-    assert.equal(toolNames.size, 150)
+    assert.equal(toolNames.size, 151)
     for (const required of [
       'get_sandbox_summary',
       'list_sandbox_groups',
@@ -164,6 +164,7 @@ test('OSS /mcp covers full VM networking, webhooks, snapshots, hosting, binding,
       'create_webhook',
       'rotate_webhook_secret',
       'create_hosted_service',
+      'list_hosted_previews',
       'bind_hosted_service',
       'rotate_hosted_client_config',
       'add_hosted_domain',
@@ -327,6 +328,18 @@ test('OSS /mcp covers full VM networking, webhooks, snapshots, hosting, binding,
 
         const domains = await callTool('list_hosted_domains', { serviceId })
         assert.ok(Array.isArray(domains))
+        const previews = await callTool('list_hosted_previews', { serviceId })
+        assert.equal(previews.parentServiceId, serviceId)
+        assert.deepEqual(previews.previews, [])
+        // Typed GitHub spec & source schemas reject invalid dockerfile + railpack combo
+        await callToolExpectError('deploy_hosted_service', {
+          serviceId,
+          spec: { source: { kind: 'github', repository: 'acme/app', ref: 'main', builder: 'railpack', dockerfile: 'Dockerfile' } },
+        })
+        await callToolExpectError('set_hosted_service_source', {
+          serviceId,
+          source: { installationId: 1, repository: 'acme/app', branch: 'main', builder: 'railpack', dockerfile: 'Dockerfile' },
+        })
         await callTool('unbind_hosted_service', { serviceId })
       } finally {
         // API key cannot delete a service that holds hosted environment values; interactive admin session is required

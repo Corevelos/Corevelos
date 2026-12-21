@@ -9,13 +9,13 @@ metadata:
 
 # App Hosting, Source Builds, Encrypted Env & Rollbacks
 
-Use `corevelos` for auth checks and idempotency discipline. Distinguish **App Hosting** (durable services with release history, encrypted environment revisions, wildcard/custom domains, and zero-downtime cutovers) from temporary **sandbox previews** (`corevelos-networking`). Read [references/hosting-cli-and-api.md](references/hosting-cli-and-api.md) for the full CLI flag reference, release states, and REST endpoints.
+Use `corevelos` for auth checks and idempotency discipline. Distinguish **App Hosting** (durable services with release history, encrypted environment revisions, wildcard/custom domains, and zero-downtime cutovers) from temporary **sandbox previews** (`corevelos-networking`). Read [references/hosting-cli-and-api.md](references/hosting-cli-and-api.md) for the full CLI flag reference, release states, and REST endpoints, and [references/github-deploy-workflow.md](references/github-deploy-workflow.md) for the complete Deploy from GitHub runbook (public vs private repos, pre-build stack/monorepo detection, push auto-deploy, PR previews, and what stays out of CLI/MCP).
 
 ## 1. Choose Surface & Inspect First
 
-- **CLI (`corevelos hosting ...`):** Full lifecycle for services (`create`/`get`/`list`/`delete`/`stop`/`resize`), VM binding & private clients (`bind`/`client-create`/`client-revoke`), custom domains (`domains`/`domain-add`/`domain-check`/`domain-dns-connect`/`domain-delete`), deploys (`deploy`/`redeploy`/`retry-runtime`/`rollback`/`cancel`), GitHub sources & discovery (`source-set`/`source-delete`/`github-*`), private registries (`registries`/`registry-set`/`registry-delete`), OCI digest resolution (`image-resolve`), 1-click catalog (`catalog`/`deploy-catalog`), logs, build logs, and encrypted `.env` revision management (`env`/`env-set`/`env-unset`/`env-import`/`env-revisions`/`env-revoke`/`env-revoke-older`).
-- **TypeScript & Python SDKs (`new Hosting(client)` / `Hosting(client)`):** Mirror every CLI operation plus `completeDnsConnect` / callback helpers where applicable.
-- **MCP (`hosting` group):** Both self-hosted OSS `/mcp` and Cloud MCP expose the full `hosting` tool family (`list_hosted_services`, `get_hosted_service`, `create_hosted_service`, `delete_hosted_service`, `stop_hosted_service`, `resize_hosted_service`, `deploy_hosted_service`, `redeploy_hosted_service`, `bind_hosted_service`, `unbind_hosted_service`, `rotate_hosted_client_config`, `revoke_hosted_client_config`, `list_hosted_domains`, `add_hosted_domain`, `check_hosted_domain`, `dns_connect_hosted_domain`, `delete_hosted_domain`, `get_hosted_environment`, `patch_hosted_environment`, `import_hosted_environment`, `list_hosted_registries`, `put_hosted_registry`, `delete_hosted_registry`, `set_hosted_service_source`, `delete_hosted_service_source`, `list_github_*`, `resolve_hosted_image`, `list_hosted_catalog`, `deploy_hosted_catalog_app`). Private client and manual connector tokens are never returned in MCP output (pass `secretSandboxId` to write a `0600` file directly into an authorized VM).
+- **CLI (`corevelos hosting ...`):** Full lifecycle for services (`create`/`get`/`list`/`delete`/`stop`/`resize`), VM binding & private clients (`bind`/`client-create`/`client-revoke`), custom domains (`domains`/`domain-add`/`domain-check`/`domain-dns-connect`/`domain-delete`), deploys (`deploy`/`redeploy`/`watch`/`retry-runtime`/`rollback`/`cancel`), PR previews (`previews`), GitHub sources & discovery (`source`/`source-set`/`source-delete`/`github-*`), private registries (`registries`/`registry-set`/`registry-delete`), OCI digest resolution (`image-resolve`), 1-click catalog (`catalog`/`deploy-catalog`), logs, build logs (`--raw`), and encrypted `.env` revision management (`env`/`env-set`/`env-unset`/`env-import`/`env-revisions`/`env-revoke`/`env-revoke-older`).
+- **TypeScript & Python SDKs (`new Hosting(client)` / `Hosting(client)`):** Mirror every CLI operation including `previews(...)` and fixed `suggestGitHubPort` / `suggest_github_port`.
+- **MCP (`hosting` group):** Both self-hosted OSS `/mcp` and Cloud MCP expose the full `hosting` tool family (`list_hosted_services`, `get_hosted_service`, `create_hosted_service`, `delete_hosted_service`, `stop_hosted_service`, `resize_hosted_service`, `deploy_hosted_service`, `redeploy_hosted_service`, `list_hosted_previews`, `bind_hosted_service`, `unbind_hosted_service`, `rotate_hosted_client_config`, `revoke_hosted_client_config`, `list_hosted_domains`, `add_hosted_domain`, `check_hosted_domain`, `dns_connect_hosted_domain`, `delete_hosted_domain`, `get_hosted_environment`, `patch_hosted_environment`, `import_hosted_environment`, `list_hosted_registries`, `put_hosted_registry`, `delete_hosted_registry`, `set_hosted_service_source`, `delete_hosted_service_source`, `list_github_*`, `suggest_github_port`, `resolve_hosted_image`, `list_hosted_catalog`, `deploy_hosted_catalog_app`). MCP keeps deploys async (queue + poll, never long-blocking) and never returns private client/manual connector tokens (pass `secretSandboxId` to write a `0600` file directly into an authorized VM).
 
 Always inspect existing services first:
 ```bash
@@ -40,33 +40,35 @@ corevelos hosting list --project <projectId>
 Pass a unique `--request-id <uuid>` (auto-generated by CLI if omitted; save and reuse **only** on exact retries) and pick **exactly one** source:
 
 ```bash
-# 1. GitHub repository (Railpack auto-detect or Dockerfile inside a disposable build MicroVM)
+# 1. GitHub repository (public or private with --installation-id; Railpack auto-detect or Dockerfile)
+#    Inspect first: corevelos hosting github-port-suggestion --repo owner/repo --ref main [--installation-id <n>]
 corevelos hosting deploy <serviceId> \
-  --github owner/repo --ref main --builder auto \
-  --health-path /health --target-port auto
+  --github owner/repo [--installation-id <n>] --ref main --builder auto \
+  --health-path /health --target-port auto --readiness-timeout-seconds 90 \
+  [--auto-deploy true] [--pr-previews true] [--wait]
 
 # 2. Pinned OCI image digest (resolve a tag to digest first with `hosting image-resolve` if needed)
 corevelos hosting image-resolve ghcr.io/org/app:latest --project <projectId>
 corevelos hosting deploy <serviceId> \
-  --image ghcr.io/org/app@sha256:... --health-path /health --target-port 8080 [--rootfs-size 20Gi]
+  --image ghcr.io/org/app@sha256:... --health-path /health --target-port 8080 [--rootfs-size 20Gi] [--wait]
 
 # 3. Existing Corevelos template
-corevelos hosting deploy <serviceId> --template <templateId> --command '["node","server.js"]'
+corevelos hosting deploy <serviceId> --template <templateId> --command '["node","server.js"]' [--wait]
 ```
 
 ## 4. Monitor, Debug, Retry & Roll Back
 
-1. **Poll release state:** `corevelos hosting status <serviceId> <releaseId>` and `corevelos hosting releases <serviceId> [--before <releaseId>]`.
+1. **Watch or poll release state:** Use `corevelos hosting watch <serviceId> [<releaseId>] [--wait-timeout-seconds <n>] [--quiet]` (or `--wait` on `deploy`/`redeploy`/`rollback`/`retry-runtime`) to stream build phases, Railpack packages, incremental build logs, live endpoint URL, and failure tails on `stderr` while keeping `stdout` pure JSON. For discrete polling, use `corevelos hosting status <serviceId> <releaseId>`, `corevelos hosting releases <serviceId> [--before <releaseId>]`, and `corevelos hosting previews <serviceId>`.
 2. **Diagnose failures cleanly by phase:**
-   - **Source build failure:** Read `corevelos hosting build-logs <serviceId> <releaseId>` (bounded last 64 KiB tail + build phase). Common causes: missing lockfile/Dockerfile, symlink escaping checkout, or build-time env missing.
+   - **Source build failure:** Read `corevelos hosting build-logs <serviceId> <releaseId> [--raw]` (bounded last 64 KiB tail + build phase). Common causes: missing lockfile/Dockerfile, symlink escaping checkout, or build-time env missing.
    - **Runtime / readiness failure:** Read `corevelos hosting logs <serviceId> <releaseId>` (bounded runtime log tail). If the image built and published cleanly and only runtime config/port failed, relaunch without rebuilding via:
      ```bash
-     corevelos hosting retry-runtime <serviceId> <releaseId> --target-port 8080
+     corevelos hosting retry-runtime <serviceId> <releaseId> --target-port 8080 [--wait]
      ```
    - **Cancel a stuck pending release:** `corevelos hosting cancel <serviceId> <releaseId>`.
 3. **Zero-downtime rollback:** Queue a new release pointing to a previously active release ID:
    ```bash
-   corevelos hosting rollback <serviceId> <previousReleaseId> [--use-current-environment]
+   corevelos hosting rollback <serviceId> <previousReleaseId> [--use-current-environment] [--wait]
    ```
    By default rollback restores the target release's environment revision; pass `--use-current-environment` only when intentionally keeping rotated secrets.
 4. **Revoke compromised/obsolete env revisions:**
