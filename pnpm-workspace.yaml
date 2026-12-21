@@ -13,7 +13,14 @@ overrides:
   '@e2b/code-interpreter@2.7.2>e2b': '2.53.1'
   'e2b@2.53.1>tar': '8.0.4'
   '@fastify/websocket@11.3.8>ws': '8.23.1'
-  dompurify: '3.4.17'
+  'ws@^8': '8.23.1'
+  'cross-spawn@^7': '7.1.1'
+  'seroval@^1': '1.8.6'
+  'seroval-plugins@^1': '1.8.1'
+  'semver@^6': '6.3.2'
+  'semver@^7': '7.8.6'
+  glob: '14.0.8'
+  dompurify: '3.5.2'
   'undici@^7': '7.30.1'
   'undici@^8': '8.12.3'
   undici8: 'npm:undici@8.12.3'
@@ -26,7 +33,7 @@ overrides:
 packageExtensions:
   'monaco-editor@0.57.0':
     dependencies:
-      dompurify: '3.4.17'
+      dompurify: '3.5.2'
 
 patchedDependencies:
   monaco-editor@0.57.0: patches/monaco-editor@0.57.0.patch
