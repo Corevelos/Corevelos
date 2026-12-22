@@ -1,0 +1,35 @@
+name: Bug report
+description: Report a bug in the Corevelos control plane, web console, API, or self-hosting setup.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! For security vulnerabilities, please use [GitHub Security Advisories](https://github.com/Corevelos/Corevelos/security/advisories) instead of a public issue.
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Concise description of the bug and expected behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Minimal commands, API request, or steps to reproduce. Never include real API keys or secrets.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Version/commit SHA, OS, Docker/Compose version, Node version (if from source), auth mode, and runtime version.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs or `./scripts/doctor.sh` output
+      render: text

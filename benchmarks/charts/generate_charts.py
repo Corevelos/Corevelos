@@ -136,8 +136,8 @@ def gen_lifecycle_chart(summary: dict, out_path: Path) -> None:
         )
 
     svg.append(
-        f'<text x="28" y="{h-14}" class="val-muted">Measured live on Corevelos Runtime v0.9.0-corevelos.7 · '
-        "AMD EPYC 9V45 Turin · 100% success rate (N=30 lifecycle, N=50 warm exec) · Includes 14ms cross-cloud WireGuard RTT</text>"
+        f'<text x="28" y="{h-14}" class="val-muted">Corevelos Runtime v0.9.0-corevelos.7 · '
+        "AMD EPYC 9V45 · 100% ok (N=30 lifecycle, N=50 warm) · Includes 14ms WireGuard RTT</text>"
     )
     svg.append("</svg>")
     out_path.write_text("\n".join(svg), encoding="utf-8")
@@ -373,7 +373,7 @@ def gen_cloud_api_chart(summary: dict, out_path: Path) -> None:
         ("Time-to-First-Cmd Python 3 (envd)", bp["cold_ttfc_python_envd_ms"]["p50_ms"], bp["cold_ttfc_python_envd_ms"]["p95_ms"]),
     ]
 
-    w = 880
+    w = 920
     row_h = 36
     top = 92
     bottom = 54
@@ -386,8 +386,8 @@ def gen_cloud_api_chart(summary: dict, out_path: Path) -> None:
     svg = svg_header(
         w,
         h,
-        "Corevelos Public Cloud API Latency (https://api.corevelos.com · US-East)",
-        "External client (Azure eastus2) -> corevelos-base (1 vCPU / 2048 MiB KVM, NVMe XFS + virgin single-tenant warm pool) · Lower is faster (ms)",
+        "Corevelos Public Cloud API Latency (US-East)",
+        "External client (Azure eastus2) -> https://api.corevelos.com (1 vCPU / 2048 MiB KVM, virgin warm pool) · Lower is faster (ms)",
     )
 
     svg.append(f'<rect x="{w-240}" y="22" width="12" height="12" rx="3" fill="url(#brandGrad)"/>')

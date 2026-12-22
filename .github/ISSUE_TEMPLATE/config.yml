@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Self-Hosting Documentation
+    url: https://corevelos.com/docs/self-hosting
+    about: Step-by-step Docker Compose, runtime, TLS, and troubleshooting guides.
+  - name: Corevelos Runtime Issues
+    url: https://github.com/Corevelos/Corevelos-runtime/issues
+    about: Report KVM/PVM MicroVM runtime, CubeAPI, or networking issues directly on Corevelos-runtime.
+  - name: Security Advisories
+    url: https://github.com/Corevelos/Corevelos/security/advisories
+    about: Report security vulnerabilities privately.

@@ -14,6 +14,31 @@
     "type": "git",
     "url": "https://github.com/Corevelos/Corevelos.git"
   },
+  "homepage": "https://corevelos.com",
+  "bugs": {
+    "url": "https://github.com/Corevelos/Corevelos/issues"
+  },
+  "keywords": [
+    "microvm",
+    "kvm",
+    "sandbox",
+    "ai-sandbox",
+    "ai-agents",
+    "e2b-alternative",
+    "cloud-hypervisor",
+    "mcp",
+    "self-hosted",
+    "paas",
+    "code-execution",
+    "code-interpreter",
+    "evals",
+    "control-plane",
+    "open-source",
+    "docker",
+    "typescript",
+    "fastify",
+    "react"
+  ],
   "scripts": {
     "preinstall": "node scripts/check-workspace.mjs",
     "build": "tsc -b && pnpm --filter @corevelos/oss-console run build",

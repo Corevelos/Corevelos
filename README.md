@@ -3,11 +3,11 @@
 <h1>Corevelos</h1>
 
 <p>
-  <strong>Open-Source MicroVM Sandbox &amp; Cloud PaaS Control Plane</strong>
+  <strong>Open-Source KVM MicroVM Sandbox &amp; Self-Hosted Cloud PaaS</strong>
 </p>
 
 <p>
-  Hardware-isolated MicroVM sandboxes, app hosting, persistent volumes, snapshots, MCP, and the Velos AI coding agent — powered by <a href="https://github.com/Corevelos/Corevelos-runtime"><strong>Corevelos Runtime</strong></a>.
+  Self-hosted, hardware-isolated Linux MicroVM sandboxes for AI agents, untrusted code execution, parallel evals, MCP, and production app hosting — an Apache-2.0 <strong>E2B &amp; Firecracker-style alternative</strong> powered by <a href="https://github.com/Corevelos/Corevelos-runtime"><strong>Corevelos Runtime</strong></a>.
 </p>
 
 <p>
@@ -17,8 +17,11 @@
   <a href="./LICENSE">
     <img src="https://img.shields.io/badge/License-Apache_2.0-2ea44f?style=flat-square" alt="Apache 2.0 License" />
   </a>
-  <a href="https://github.com/Corevelos/Corevelos-runtime">
-    <img src="https://img.shields.io/badge/Runtime-Corevelos--runtime-0969da?style=flat-square" alt="Corevelos Runtime" />
+  <a href="./benchmarks/README.md">
+    <img src="https://img.shields.io/badge/Cloud_Create-76.3ms_p50-16C99C?style=flat-square" alt="Cloud API Create 76.3ms p50" />
+  </a>
+  <a href="./benchmarks/README.md">
+    <img src="https://img.shields.io/badge/KVM_Cold_Boot-62.2ms_node-0969da?style=flat-square" alt="Runtime Cold Boot 62.2ms" />
   </a>
   <a href="https://corevelos.com">
     <img src="https://img.shields.io/badge/Cloud-corevelos.com-16C99C?style=flat-square" alt="Corevelos Cloud" />
@@ -27,16 +30,18 @@
 
 <p>
   <a href="#why-corevelos"><strong>Why Corevelos</strong></a> ·
+  <a href="#benchmarks"><strong>Benchmarks</strong></a> ·
   <a href="#use-cases"><strong>Use Cases</strong></a> ·
   <a href="#features"><strong>Features</strong></a> ·
-  <a href="#quickstart"><strong>Quickstart</strong></a> ·
+  <a href="#60-second-sdk--mcp-quickstart"><strong>SDK Quickstart</strong></a> ·
+  <a href="#self-hosting-quickstart"><strong>Self-Host</strong></a> ·
   <a href="#architecture"><strong>Architecture</strong></a> ·
-  <a href="./benchmarks/README.md"><strong>Benchmarks</strong></a> ·
-  <a href="#documentation"><strong>Docs</strong></a> ·
-  <a href="https://corevelos.com"><strong>Cloud</strong></a>
+  <a href="#documentation"><strong>Docs</strong></a>
 </p>
 
 </div>
+
+> **Building AI agent sandboxes or self-hosted MicroVMs?** [Star `Corevelos/Corevelos`](https://github.com/Corevelos/Corevelos/stargazers) to follow releases, benchmarks, and new agent templates.
 
 ---
 
@@ -49,6 +54,28 @@ Corevelos delivers hardware-isolated Linux MicroVMs with sub-second resume, a fu
 - **Real VM isolation, container speed** — Every sandbox boots its own Linux kernel via KVM/PVM with live CPU/RAM hotplug and instant pause/resume.
 - **Zero lock-in, zero telemetry** — Apache 2.0, local authentication built in, no forced third-party identity providers, and no phone-home.
 - **Self-host or go managed** — Run on your own hardware in minutes, or launch managed multi-region MicroVMs immediately on [**corevelos.com**](https://corevelos.com).
+
+---
+
+## Benchmarks
+
+Every number below comes from unedited logs and zero-dependency Python 3 harnesses in [`benchmarks/`](./benchmarks/README.md) — measured on **real hardware-isolated KVM Linux MicroVMs** (never shared-kernel containers).
+
+<p align="center">
+  <img src="./benchmarks/charts/lifecycle-latency.svg" alt="Corevelos KVM MicroVM Lifecycle Latency Benchmarks (Zero Warm Pool)" width="760" />
+</p>
+
+| Platform / Runtime | Isolation | Create / Cold Boot | Time to First Command | Warm Exec | Hardware Guest Kernel | Open-Source Self-Host |
+| :--- | :--- | :--- | :--- | :--- | :---: | :---: |
+| **Corevelos Cloud (`api.corevelos.com`)**\* | KVM MicroVM + eBPF | **76.3 ms** p50 | **363.8 ms** (`envd`) | **35.2 ms** echo / **46.6 ms** py | Yes | Yes (Apache 2.0) |
+| **Corevelos Self-Hosted (`CubeAPI`)**\*\* | KVM MicroVM + eBPF | **62.2 ms** node / **84.8 ms** API | **241.5 ms** | **32.0 ms** py | Yes | Yes (Apache 2.0) |
+| E2B (managed cloud) | Firecracker VM | ~264 ms | ~442–717 ms | ~200 ms | Yes | Partial / OSS runtime |
+| Fly.io Machines / Sprites | Firecracker VM | ~1.0–2.0 s fresh | ~1.0–2.0 s | ~57 ms | Yes | Managed SaaS |
+| Daytona (VM / Kata tier) | Linux VM / Kata | ~742–819 ms | ~742–819 ms | ~60–90 ms | Yes (VM tier) | Partial |
+| Modal Sandboxes | gVisor user-space | ~929 ms – 2.4 s | ~929 ms – 2.4 s | ~534 ms | No | Managed SaaS |
+| Vercel Sandbox | Firecracker VM | ~1,852 ms | ~1,852 ms | ~313 ms | Yes | Managed SaaS |
+
+<sub>\*External US-East client (`Azure eastus2`) against `api.corevelos.com` (`corevelos-base`, `1 vCPU / 2 GiB`, virgin single-tenant warm pool — claimed once and destroyed on teardown, never recycled). \*\*Zero warm pool on a 4 vCPU AMD EPYC 9V45 / 32 GiB RAM node (`23.96 VMs/s` peak burst, `150` simultaneous live KVM VMs, `97.3%` native SHA-256 CPU). Third-party figures are publicly published vendor specs and 2025–2026 independent evaluations. Full logs, tails (`p95`/`p99`/`max`), and reproduce commands: [benchmarks/README.md](./benchmarks/README.md).</sub>
 
 ---
 
@@ -75,7 +102,43 @@ Corevelos delivers hardware-isolated Linux MicroVMs with sub-second resume, a fu
 
 ---
 
-## Quickstart
+## 60-Second SDK & MCP Quickstart
+
+Use the exact same API and Apache-2.0 clients against your **self-hosted instance** (`export COREVELOS_API_URL=http://localhost:8787`) or [**Corevelos Cloud**](https://corevelos.com):
+
+```bash
+pip install corevelos            # Python SDK (sync Sandbox + pooled AsyncSandbox)
+npm install corevelos            # TypeScript SDK (+ corevelos/e2b compatibility facade)
+npm install -g @corevelos/cli    # Developer CLI
+npx skills add Corevelos/skills  # Portable Agent Skills (agentskills.io)
+```
+
+```python
+from corevelos import Sandbox
+
+sb = Sandbox.create(template="corevelos-base", timeout_seconds=300)
+try:
+    res = sb.commands.run("python3 -c 'print(21 * 2)'")
+    print(res["stdout"])
+finally:
+    sb.kill()
+```
+
+```ts
+import { Sandbox } from 'corevelos'
+
+const sb = await Sandbox.create({ metadata: { env: 'dev' } })
+try {
+  const res = await sb.commands.run('echo hello from KVM microVM')
+  console.log(res.stdout)
+} finally {
+  await sb.kill()
+}
+```
+
+---
+
+## Self-Hosting Quickstart
 
 > [!IMPORTANT]
 > **Prerequisites:** Docker Engine + Docker Compose v2. Running [**Corevelos Runtime**](https://github.com/Corevelos/Corevelos-runtime) requires **Linux** (KVM or any x86_64 cloud VM via PVM) or **Windows WSL2**; on **macOS**, run the Control Plane locally with Docker Desktop pointed at a remote Linux runtime host — or skip server setup completely on [**corevelos.com**](https://corevelos.com).
@@ -178,6 +241,7 @@ SDK · CLI · MCP Clients · Web Console (:8787)
 | [**corevelos-sdk-python**](https://github.com/Corevelos/corevelos-sdk-python) | Python SDK (Apache 2.0) |
 | [**corevelos-cli**](https://github.com/Corevelos/corevelos-cli) | Developer CLI (Apache 2.0) |
 | [**corevelos-mcp**](https://github.com/Corevelos/corevelos-mcp) | Local stdio / Streamable HTTP MCP bridge (Apache 2.0) |
+| [**skills**](https://github.com/Corevelos/skills) | Portable Agent Skills (`agentskills.io`) mirror (Apache 2.0) |
 
 ### Documentation
 
@@ -193,8 +257,20 @@ SDK · CLI · MCP Clients · Web Console (:8787)
 
 ---
 
+## Self-Hosted vs. Corevelos Cloud
+
+| | Self-Hosted (`Corevelos/Corevelos`) | Corevelos Cloud ([corevelos.com](https://corevelos.com)) |
+| :--- | :--- | :--- |
+| **Control plane, console, REST API & `/mcp`** | Free (Apache-2.0, Docker Compose) | Managed (`app.corevelos.com` / `api.corevelos.com`) |
+| **MicroVM compute** | Your own Linux KVM / PVM nodes | Managed multi-region KVM fleet or BYOC Nodes |
+| **Auth & telemetry** | Built-in local auth (`scrypt`), zero telemetry | Team workspaces, SSO/RBAC & usage metering |
+| **Velos AI models** | Bring-Your-Own-Credentials (encrypted) | Managed model access on one balance |
+
+---
+
 ## Contributing, Security & License
 
-- **Contributing:** PRs welcome under Apache 2.0 — see [CONTRIBUTING.md](./CONTRIBUTING.md) for local setup, tests, and DCO sign-off (`git commit -s`).
+- **Contributing:** PRs and issues welcome under Apache 2.0 — check [CONTRIBUTING.md](./CONTRIBUTING.md) for local setup, tests, and DCO sign-off (`git commit -s`).
+- **Star & follow:** If Corevelos helps you build isolated AI agents or self-hosted platforms, give the repo a ⭐ [star](https://github.com/Corevelos/Corevelos/stargazers) so others can discover it.
 - **Security:** Report vulnerabilities privately via GitHub Security Advisories — see [SECURITY.md](./SECURITY.md).
 - **License:** [Apache License, Version 2.0](./LICENSE).
