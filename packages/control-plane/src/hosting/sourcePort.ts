@@ -1,5 +1,6 @@
 import { DockerContextPathSchema, type HostedPortSuggestion, type HostedPortSuggestionRequest } from '@corevelos/contract'
 import { nodeServerPort } from './nodeServerPort.js'
+import { detectNestedPythonStartCommand } from './sourceDetect.js'
 
 type Source = HostedPortSuggestionRequest['source']
 type ReadFile = (path: string) => Promise<string | undefined>
@@ -199,19 +200,25 @@ async function railpackPort(read: ReadFile, override?: readonly string[]): Promi
   if (provider === 'staticfile') return defaultCaddyPort(read)
   if (provider && provider !== 'node' && provider !== 'python' && !delegation) return unknownPort
 
-  const [packageFile, requirements] = await Promise.all([
+  const [packageFile, requirements, pyproject] = await Promise.all([
     provider === 'python' ? Promise.resolve(undefined) : read('package.json'),
     provider === 'node' || delegation ? Promise.resolve(undefined) : read('requirements.txt'),
+    provider === 'node' || delegation ? Promise.resolve(undefined) : read('pyproject.toml'),
   ])
-  if (requirements !== undefined) {
-    // Railpack checks Python before Node. Only mirror the documented generated
-    // web commands when their dependency and entrypoint requirements are present.
-    const dependencies = new Set(requirements.split(/\r?\n/).flatMap(line =>
-      /^\s*([a-z][a-z0-9_-]*)(?:\s|[;[=<>!~@]|$)/i.exec(line)?.[1]?.toLowerCase() ?? []))
-    const usesUvicorn = (dependencies.has('fastapi') || dependencies.has('python-fasthtml')) && dependencies.has('uvicorn')
-    const usesGunicorn = dependencies.has('flask') && dependencies.has('gunicorn')
-    if ((usesUvicorn || usesGunicorn) && (await read('main.py')) !== undefined) return { kind: 'environment', port: 8000 }
-    return unknownPort
+  if (requirements !== undefined || pyproject !== undefined) {
+    // Railpack checks Python before Node. Mirror both top-level requirements.txt
+    // web commands and nested ASGI/WSGI apps declared in requirements.txt or pyproject.toml.
+    const pythonText = [requirements, pyproject].filter((text): text is string => text !== undefined).join('\n')
+    if (requirements !== undefined) {
+      const dependencies = new Set(requirements.split(/\r?\n/).flatMap(line =>
+        /^\s*([a-z][a-z0-9_-]*)(?:\s|[;[=<>!~@]|$)/i.exec(line)?.[1]?.toLowerCase() ?? []))
+      const usesUvicorn = (dependencies.has('fastapi') || dependencies.has('python-fasthtml')) && dependencies.has('uvicorn')
+      const usesGunicorn = dependencies.has('flask') && dependencies.has('gunicorn')
+      if ((usesUvicorn || usesGunicorn) && (await read('main.py')) !== undefined) return { kind: 'environment', port: 8000 }
+    }
+    const nestedStart = await detectNestedPythonStartCommand(path => path, read, pythonText)
+    if (nestedStart) return commandPort(nestedStart) ?? unknownPort
+    if (requirements !== undefined || provider === 'python') return unknownPort
   }
 
   if (packageFile !== undefined) {

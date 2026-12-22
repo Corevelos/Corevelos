@@ -1532,9 +1532,9 @@ def publish():
         if cache_ref and has_valid_local_cache(cache_out) and dir_size(cache_out) <= max_cache_bytes:
             try:
                 cache_res = subprocess.run(
-                    ['skopeo', '--command-timeout=60s', 'copy', '--authfile', str(temp_auth / 'config.json'),
+                    ['skopeo', '--command-timeout=120s', 'copy', '--authfile', str(temp_auth / 'config.json'),
                      'oci:' + str(cache_out) + ':latest', 'docker://' + cache_ref],
-                    env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=65,
+                    env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=130,
                 )
                 if cache_res.returncode:
                     detail = scrub_registry_stderr(cache_res.stderr, max_chars=256)

@@ -310,7 +310,7 @@ export const ResizeHostedServiceSchema = z.strictObject({
   path: ['cpu'], message: 'Specify both cpu and memory, or set both to null to use the template default.',
 })
 export const RetryHostedReleaseSchema = RedeployHostedServiceSchema.extend({
-  targetPort: HostedAppPortSchema.optional(),
+  targetPort: HostedTargetPortSchema.optional(),
 })
 export const HostedBuiltImageSchema = z.strictObject({
   image: HostedImageReferenceSchema, commit: gitCommit, builder: z.enum(['dockerfile', 'railpack']),

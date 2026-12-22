@@ -215,7 +215,7 @@ export class HostedReleaseStore {
       prNumber?: number | null
       supersedeQueued?: boolean
       retryPublished?: boolean
-      retryTargetPort?: number
+      retryTargetPort?: number | 'auto'
       resizeCompute?: { cpu: number | null; memory: number | null; rootfsSize: string | null }
       catalogTransaction?: Queryable
       catalogRedeploy?: boolean

@@ -158,7 +158,7 @@ function workspaceHasTurbo(rootNames: ReadonlySet<string>, rootManifest: Record<
   return false
 }
 
-async function detectNestedPythonStartCommand(at: (path: string) => string, read: ReadFile, pythonText: string): Promise<string | undefined> {
+export async function detectNestedPythonStartCommand(at: (path: string) => string, read: ReadFile, pythonText: string): Promise<string | undefined> {
   const wantsUvicorn = /\buvicorn\b/i.test(pythonText) && /\b(?:fastapi|starlette|litestar|python-fasthtml)\b/i.test(pythonText)
   const wantsGunicorn = /\bgunicorn\b/i.test(pythonText) && /\bflask\b/i.test(pythonText)
   if (!wantsUvicorn && !wantsGunicorn) return undefined

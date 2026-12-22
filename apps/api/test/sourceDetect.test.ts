@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { detectSource, exampleEnvironmentKeys } from '@corevelos/control-plane/hosting/sourceDetect.js'
+import { suggestSourcePort } from '@corevelos/control-plane/hosting/sourcePort.js'
 import type { SourceDirectoryEntry } from '@corevelos/control-plane/hosting/github.js'
 
 type Tree = Record<string, string | null>
@@ -142,4 +143,24 @@ test('detectSource detects pnpm Turborepo workspace members and nested FastAPI e
   assert.equal(analytics?.language, 'Python')
   assert.deepEqual(analytics?.framework, { id: 'fastapi', name: 'FastAPI' })
   assert.equal(analytics?.startCommand, 'uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000}')
+  assert.deepEqual(
+    await suggestSourcePort(source({ directory: 'services/analytics' }), mono.read),
+    { kind: 'environment', port: 8000 },
+  )
+
+  const nestedFlask = repo({
+    'svc/requirements.txt': 'flask==3.1\ngunicorn==23.0\n',
+    'svc/src/app.py': 'from flask import Flask\napp = Flask(__name__)\n',
+  })
+  assert.deepEqual(
+    await suggestSourcePort(source({ directory: 'svc' }), nestedFlask.read),
+    { kind: 'environment', port: 8000 },
+  )
+
+  const ambiguous = repo({
+    'pyproject.toml': 'dependencies = ["fastapi", "uvicorn"]\n',
+    'app/main.py': 'from fastapi import FastAPI\napp = FastAPI()\n',
+    'src/main.py': 'from fastapi import FastAPI\napp = FastAPI()\n',
+  })
+  assert.deepEqual(await suggestSourcePort(source(), ambiguous.read), { kind: 'unknown', port: null })
 })
