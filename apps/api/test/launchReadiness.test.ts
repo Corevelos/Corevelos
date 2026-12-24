@@ -4,7 +4,14 @@ import { test } from 'node:test'
 import Fastify from 'fastify'
 import { serializerCompiler, validatorCompiler } from 'fastify-type-provider-zod'
 
-import { defaultRequestSchemas } from '@corevelos/contract'
+import {
+  CreateSnapshotBodySchema,
+  ListSnapshotsQuerySchema,
+  RollbackBodySchema,
+  StorageBackendSchema,
+  StoredStorageBackendSchema,
+  defaultRequestSchemas,
+} from '@corevelos/contract'
 import { isCapacityRefusal, mapSdkError } from '@corevelos/control-plane/errors.js'
 import { readHostingEnv } from '@corevelos/control-plane/hosting/config.js'
 import { HostingService } from '@corevelos/control-plane/hosting/service.js'
@@ -116,6 +123,22 @@ test('/ready stays 200 when canary is throttled after a prior success, and fails
   }
 })
 
+test('removed CubeS3lvol backend is rejected on inputs while stored responses tolerate legacy rows', () => {
+  assert.equal(StorageBackendSchema.safeParse('s3').success, false)
+  assert.equal(StorageBackendSchema.safeParse('cubestor').success, true)
+  assert.equal(StoredStorageBackendSchema.safeParse('s3').success, true)
+
+  for (const [name, schema, payload] of [
+    ['snapshot create', CreateSnapshotBodySchema, (backend: string) => ({ backend })],
+    ['rollback', RollbackBodySchema, (backend: string) => ({ snapshotId: 'snap-1', backend })],
+    ['snapshot list', ListSnapshotsQuerySchema, (backend: string) => ({ backend })],
+  ] as const) {
+    assert.equal(schema.safeParse(payload('s3')).success, false, `${name} must reject s3`)
+    assert.equal(schema.safeParse(payload('S3')).success, false, `${name} must reject S3`)
+    assert.equal(schema.safeParse(payload('cubestor')).success, true, `${name} must accept cubestor`)
+  }
+})
+
 test('rootfsSize schema validates 512Mi multiples up to 1Pi and forwards rootfsSize to driver.create', async () => {
   const { CreateSandboxBodySchema } = defaultRequestSchemas
   for (const ok of ['512Mi', '2560Mi', '4Gi', '20Gi', '1Ti', '1Pi']) {
@@ -124,9 +147,11 @@ test('rootfsSize schema validates 512Mi multiples up to 1Pi and forwards rootfsS
   for (const bad of ['0Gi', '256Mi', '1000Mi', '2Pi', '4G', 'invalid']) {
     assert.equal(CreateSandboxBodySchema.safeParse({ rootfsSize: bad }).success, false, `expected invalid: ${bad}`)
   }
-  for (const backend of ['xfs', 's3', 'jfs', 'cubestor']) {
+  for (const backend of ['xfs', 'jfs', 'cubestor']) {
     assert.equal(CreateSandboxBodySchema.safeParse({ backend }).success, true, `expected valid backend: ${backend}`)
   }
+  // CubeS3lvol / backend "s3" was removed upstream in CubeSandbox v0.9.1.
+  assert.equal(CreateSandboxBodySchema.safeParse({ backend: 's3' }).success, false)
 
   const schema = await createOssSchemaDb({ connectionString: TEST_DB_URL })
   const driver = new InMemorySandboxDriver()
@@ -215,7 +240,8 @@ test('rootfsSize schema validates 512Mi multiples up to 1Pi and forwards rootfsS
     assert.equal(seenRootfsSize, undefined)
     assert.equal(seenRequestedRootfsMib, 6 * 1024)
 
-    // Legacy s3 backend rejects create-time rootfs scale-up cleanly with 400.
+    // The legacy s3 backend was removed upstream in v0.9.1 and is rejected by
+    // schema validation before reaching the runtime.
     const s3ResizeRes = await app.inject({
       method: 'POST',
       url: '/api/v1/sandboxes',
@@ -223,7 +249,6 @@ test('rootfsSize schema validates 512Mi multiples up to 1Pi and forwards rootfsS
       payload: { rootfsSize: '20Gi', backend: 's3' },
     })
     assert.equal(s3ResizeRes.statusCode, 400, s3ResizeRes.body)
-    assert.match(s3ResizeRes.body, /legacy s3 storage backend/i)
 
     // Scale-up above baseline (20Gi > 6Gi) on cubestor forwards both rootfsSize and backend upstream.
     const res = await app.inject({

@@ -1,4 +1,4 @@
-import { StorageBackendSchema, TemplateLifecycleSchema, TemplateQosSchema } from './runtime.js'
+import { StorageBackendSchema, StoredStorageBackendSchema, TemplateLifecycleSchema, TemplateQosSchema } from './runtime.js'
 /**
  * Templates — the images a sandbox can boot from, and the snapshots taken of one.
  *
@@ -88,7 +88,7 @@ export const TemplateSummarySchema = z.object({
 })
 
 export const TemplateDetailSchema = TemplateSummarySchema.extend({
-  storageBackend: StorageBackendSchema.optional(),
+  storageBackend: StoredStorageBackendSchema.optional(),
   configuredQos: TemplateQosSchema.optional(),
   networkType: z.string().optional().describe('Guest network mode chosen at build time, e.g. "tap".'),
   allowInternetAccess: z
@@ -174,9 +174,10 @@ export const DeleteSnapshotResponseSchema = z.object({
  *
  * Not a Dockerfile pipeline: CubeMaster pulls an OCI image, unpacks it into a
  * rootfs artifact, boots it once and snapshots the result, so what a caller
- * supplies here is a container spec rather than build steps. The phases observed
- * on a live host are `PULLING` (0%) → `UNPACKING` (20%) → `CREATING_TEMPLATE`
- * (85%) → `READY` (100%), and a rebuild skips straight to `SNAPSHOTTING`.
+ * supplies here is a container spec rather than build steps. The build phases
+ * observed on a live host are `PULLING` → `UNPACKING` → `BUILDING_EXT4` →
+ * `GENERATING_JSON` → `DISTRIBUTING` → `CREATING_TEMPLATE` → `REGISTERING` →
+ * `READY`, and a rebuild skips straight to `SNAPSHOTTING`.
  *
  * Two measurements shape the fields below more than the upstream spec does:
  * `writableLayerSize` is documented as optional and is in fact **required** (a
@@ -402,13 +403,51 @@ export const TemplateBuildStateSchema = z
   .enum(['queued', 'building', 'ready', 'failed', 'unknown'])
   .describe('Derived from `status`. `unknown` means upstream reported something this build of the service does not recognise.')
 
+/**
+ * Upstream build phases reported in `phase` / `message`.
+ *
+ * A create/reuse build walks `PULLING` → `UNPACKING` → `BUILDING_EXT4` →
+ * `GENERATING_JSON` → `DISTRIBUTING` → `CREATING_TEMPLATE` → `REGISTERING` →
+ * `READY` (a remote build may resume or stop at `BUILDING_EXT4`/`DISTRIBUTING`).
+ * A rebuild or sandbox capture skips straight to `SNAPSHOTTING`. Phases are
+ * reported verbatim rather than enum-validated: upstream adds phases, and an
+ * unrecognised one should show as itself rather than fail the read.
+ */
 export const TemplateBuildJobSchema = z.object({
   templateId: z.string().describe('Server-generated `tpl-…` id. Present from the first response, before the build finishes.'),
   buildId: z.string().describe('Poll `GET /templates/{templateId}/builds/{buildId}/status` with this.'),
   status: z.string().describe('Upstream status verbatim, e.g. PENDING.'),
   state: TemplateBuildStateSchema,
-  phase: z.string().optional().describe('Build stage, e.g. PULLING | UNPACKING | CREATING_TEMPLATE | SNAPSHOTTING.'),
+  phase: z
+    .string()
+    .optional()
+    .describe(
+      'Build stage, e.g. PULLING | UNPACKING | BUILDING_EXT4 | GENERATING_JSON | DISTRIBUTING | CREATING_TEMPLATE | REGISTERING | SNAPSHOTTING | READY.',
+    ),
   progress: z.number().int().min(0).max(100),
+})
+
+/**
+ * Failure diagnostics attached to a build status (CubeSandbox v0.9.1+).
+ *
+ * Upstream reports the phase and step a build failed in plus a bounded tail of
+ * node/container output and an operator hint. Fields are optional because an
+ * older runtime sends no `diagnostics` object at all, and some causes only
+ * populate a subset.
+ */
+export const TemplateBuildDiagnosticsSchema = z.object({
+  cause: z.string().optional().describe('The line or message upstream identified as the failure cause.'),
+  phase: z.string().optional().describe('Build phase in which the failure was recorded.'),
+  lastCompletedStep: z.string().optional().describe('Last build step that completed before the failure.'),
+  failingStep: z.string().optional().describe('Step that was running when the build failed.'),
+  budgetMs: z.number().int().nonnegative().optional().describe('Timeout budget for the failing step, in milliseconds.'),
+  errors: z.array(z.string()).optional().describe('Upstream error lines.'),
+  stderr: z.array(z.string()).optional().describe('Bounded tail of guest/container stderr or host output.'),
+  hint: z.string().optional().describe('Upstream remedy hint, e.g. checking the entrypoint shebang or interpreter path.'),
+  availability: z
+    .string()
+    .optional()
+    .describe('Whether failure output was available, truncated, rotated, unsupported or unavailable.'),
 })
 
 export const TemplateBuildStatusSchema = z.object({
@@ -421,20 +460,134 @@ export const TemplateBuildStatusSchema = z.object({
     .string()
     .optional()
     .describe('The current phase while building, and the reason once a build has failed.'),
+  diagnostics: TemplateBuildDiagnosticsSchema.optional().describe(
+    'Failure diagnosis from CubeSandbox v0.9.1+: cause, failing step, budget, bounded stderr/errors and a hint. Absent on older runtimes.',
+  ),
 })
 
+/**
+ * One structured build log event from `GET /templates/{id}/builds/{id}/logs`.
+ *
+ * CubeSandbox v0.9.1 emits timestamped, cursor-addressed events — container
+ * stdout/stderr tails, per-node steps and CubeMaster status messages — rather
+ * than only the current phase. `lines` carries the same events pre-formatted;
+ * `events` keeps the structured form. Every field except `message` is optional
+ * so an event emitted by a newer runtime still decodes.
+ */
+export const TemplateBuildLogEventSchema = z.object({
+  cursor: z
+    .number()
+    .int()
+    .nonnegative()
+    .optional()
+    .describe('Stable event cursor; pass the page `nextCursor` back as `since` to continue.'),
+  ts: z.string().optional().describe('Event timestamp (RFC 3339), when upstream reports one.'),
+  component: z.string().optional().describe('Emitter, e.g. CubeMaster, CubeTemplateCenter or container.'),
+  phase: z.string().optional().describe('Build phase the event belongs to.'),
+  level: z.string().optional().describe('Severity, e.g. info | warn | error.'),
+  nodeID: z.string().optional().describe('Node that produced the event, when it is node-specific.'),
+  nodeIP: z.string().optional().describe('Node IP that produced the event, when it is node-specific.'),
+  stream: z.string().optional().describe('Captured stream, e.g. stdout | stderr, for container log events.'),
+  message: z.string().describe('Event message.'),
+})
+
+/**
+ * A page of build logs (CubeSandbox v0.9.1+).
+ *
+ * `lines` is the formatted event transcript; `events` is the same content with
+ * timestamp/component/phase/level/node/stream metadata intact. `nextCursor` and
+ * `hasMore` page with the `since` query parameter. `live` carries transient
+ * in-flight tails (e.g. a running container's output) that never advance the
+ * durable cursor. Older runtimes return only `lines` with the current phase, so
+ * every new metadata field is optional.
+ */
 export const TemplateBuildLogsSchema = z.object({
   templateId: z.string(),
   buildId: z.string(),
   status: z.string(),
   state: TemplateBuildStateSchema,
   progress: z.number().int().min(0).max(100),
+  phase: z
+    .string()
+    .optional()
+    .describe('Upstream build phase when logs were read, e.g. BUILDING_EXT4 | DISTRIBUTING | REGISTERING | READY.'),
   lines: z
     .array(z.string())
     .describe(
-      'What upstream has to say about the build. Measured to be the current phase rather than a transcript — CubeMaster reports build progress, not a captured build log — so do not expect image-build output here.',
+      'Formatted build events, one line per event. From v0.9.1 this includes container stdout/stderr tails and build-step progress as well as phase status lines; older runtimes report only the current phase.',
     ),
+  events: z
+    .array(TemplateBuildLogEventSchema)
+    .optional()
+    .describe('Structured build events. Omitted on older runtimes that only report phase progress.'),
+  live: z
+    .array(TemplateBuildLogEventSchema)
+    .optional()
+    .describe('Transient live events (e.g. a running container tail) that are not part of the durable cursor.'),
+  nextCursor: z
+    .number()
+    .int()
+    .nonnegative()
+    .optional()
+    .describe('Cursor of the last returned durable event; pass it back as `since` to page.'),
+  hasMore: z.boolean().optional().describe('True when more durable events exist after `nextCursor`.'),
+  availability: z
+    .string()
+    .optional()
+    .describe('Log availability verdict: available | truncated | rotated | empty | unsupported | unavailable.'),
 })
+
+/**
+ * Query string for `GET /templates/{id}/builds/{id}/logs`.
+ *
+ * Mirrors CubeAPI v0.9.1's pagination: `limit` is 1–500 (upstream default 100),
+ * `offset` counts from the start (max 100000) and cannot be combined with a
+ * non-zero `since` cursor — `since` is an exclusive durable cursor and
+ * `nextCursor` tells the caller where to continue.
+ *
+ * `follow=1` asks upstream for an SSE live tail. This JSON API does not proxy
+ * SSE; the parameter is accepted by the schema only so the route can reject it
+ * with an explicit explanation instead of silently ignoring it. Poll with
+ * `since` + `hasMore` instead.
+ */
+export const TemplateBuildLogsQuerySchema = z
+  .object({
+    offset: z
+      .coerce.number()
+      .int()
+      .min(0)
+      .max(100_000)
+      .optional()
+      .describe('Skip this many durable events from the start. Mutually exclusive with a non-zero `since`.'),
+    limit: z.coerce.number().int().min(1).max(500).optional().describe('Events per page, 1–500 (default 100).'),
+    since: z
+      .coerce.number()
+      .int()
+      .min(0)
+      .max(Number.MAX_SAFE_INTEGER)
+      .optional()
+      .describe('Exclusive durable event cursor: return events after this id. Mutually exclusive with a non-zero `offset`.'),
+    level: z.string().min(1).max(64).optional().describe('Only events with this level, e.g. info | warn | error.'),
+    component: z
+      .string()
+      .min(1)
+      .max(128)
+      .optional()
+      .describe('Only events from this component, e.g. container | CubeMaster.'),
+    node: z.string().min(1).max(256).optional().describe('Only events for this node ID or node IP.'),
+    follow: z
+      .coerce.number()
+      .int()
+      .min(0)
+      .max(1)
+      .optional()
+      .describe('Upstream SSE live tail (1). Not supported by this JSON API; page with `since` + `hasMore` instead.'),
+  })
+  .strict()
+  .refine((query) => !((query.since ?? 0) > 0 && (query.offset ?? 0) > 0), {
+    message: 'since and offset are mutually exclusive',
+    path: ['since'],
+  })
 
 export const DeleteTemplateResponseSchema = z.object({
   status: z.literal('deleted'),

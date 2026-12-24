@@ -1031,7 +1031,8 @@ const CORE_TOOLS: readonly CoreToolDef[] = [
   },
   {
     name: 'get_template_build_status',
-    description: 'Poll build state and progress for a template build job.',
+    description:
+      'Poll build state and progress for a template build job. Includes structured failure diagnostics (cause, failing step, bounded stderr/errors, hint) on CubeSandbox v0.9.1+.',
     readOnly: true,
     profiles: ['agent', 'full'],
     inputSchema: {
@@ -1046,18 +1047,33 @@ const CORE_TOOLS: readonly CoreToolDef[] = [
   },
   {
     name: 'get_template_build_logs',
-    description: 'Read phase progress logs for a template build job.',
+    description:
+      'Read paged build logs, structured events and failure output for a template build job. Page with `since` = previous `nextCursor` while `hasMore` is true (limit 1-500).',
     readOnly: true,
     profiles: ['agent', 'full'],
     inputSchema: {
       templateId: z.string().min(1),
       buildId: z.string().min(1),
+      offset: z.number().int().min(0).max(100_000).optional(),
+      limit: z.number().int().min(1).max(500).optional(),
+      since: z.number().int().min(0).optional(),
+      level: z.string().min(1).max(64).optional(),
+      component: z.string().min(1).max(128).optional(),
+      node: z.string().min(1).max(256).optional(),
     },
-    run: (args, callApi) =>
-      callApi(
+    run: (args, callApi) => {
+      const query = new URLSearchParams()
+      for (const key of ['offset', 'limit', 'since', 'level', 'component', 'node'] as const) {
+        const value = args[key]
+        if (typeof value === 'number' && Number.isFinite(value)) query.set(key, String(value))
+        else if (typeof value === 'string' && value.length > 0) query.set(key, value)
+      }
+      const queryString = query.toString()
+      return callApi(
         'GET',
-        `/api/v1/templates/${encodeURIComponent(String(args.templateId))}/builds/${encodeURIComponent(String(args.buildId))}/logs`,
-      ),
+        `/api/v1/templates/${encodeURIComponent(String(args.templateId))}/builds/${encodeURIComponent(String(args.buildId))}/logs${queryString ? `?${queryString}` : ''}`,
+      )
+    },
   },
   {
     name: 'set_template_alias',

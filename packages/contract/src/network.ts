@@ -323,6 +323,15 @@ export const MaskRequestHostSchema = z
  * CubeMaster — `allowInternetAccess: false`, or `0.0.0.0/0` in `denyOut`, and
  * nothing else will do; `allowPublicTraffic: false` does not satisfy it, because
  * that field governs inbound reachability. See the refinement below.
+ *
+ * Node-level policy (CubeSandbox v0.9.1+) sits above this object: an operator's
+ * `common.global_egress_policy.deny_out` takes precedence over every sandbox
+ * allow rule, L7 rule, and `common.operator_allow_out` entry, while
+ * `common.operator_allow_out` and static resolver grants can add reachability
+ * beyond this object except for destinations matched by the global denylist.
+ * Domain learning trusts only configured/platform DNS resolvers; `/etc/hosts`
+ * aliases never authorize `allowOut` or L7 rules. Treat this schema as the
+ * sandbox's requested policy, not the node's complete effective policy.
  */
 export const SandboxNetworkPolicySchema = z
   .object({
@@ -330,7 +339,7 @@ export const SandboxNetworkPolicySchema = z
       .boolean()
       .optional()
       .describe('false is equivalent to denying 0.0.0.0/0.'),
-    allowOut: z.array(EgressTargetSchema).max(256).optional().describe('Destination IP/CIDR or DNS-learned IP reachability. Shared destination IPs are not strict hostname isolation; use L7 rules for supported HTTP(S) identity checks.'),
+    allowOut: z.array(EgressTargetSchema).max(256).optional().describe('Destination IP/CIDR or DNS-learned IP reachability. Shared destination IPs are not strict hostname isolation; use L7 rules for supported HTTP(S) identity checks. A node-level global denylist still overrides this list.'),
     denyOut: z.array(EgressTargetSchema).max(256).optional(),
     allowPublicTraffic: z
       .boolean()
@@ -420,7 +429,9 @@ export const SandboxNetworkPolicyViewSchema = z.object({
  *
  * The alternative — reporting an empty policy — would read as "egress is wide
  * open", and being wrong about that in either direction is worse than admitting
- * the gap.
+ * the gap. This view also cannot see node-level denylist/operator-allowlist
+ * overrides (CubeSandbox v0.9.1+), which may further restrict or allow traffic
+ * beyond the sandbox's stored policy.
  */
 export const SandboxNetworkStateSchema = z.object({
   sandboxId: z.string(),

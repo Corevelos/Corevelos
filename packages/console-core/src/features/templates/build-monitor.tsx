@@ -13,7 +13,7 @@ import { useCoreAction as useAction } from '../../lib/actions/core-use-action'
 import { describeError } from '../../lib/api/errors'
 import { useTemplateBuild, useTemplateBuildLogs } from '../../lib/api/core-hooks'
 import { truncateId } from '../../lib/format'
-import { buildPhaseSteps, validateOptionalAlias } from '../../lib/template-builder'
+import { buildLogDisplayLines, buildPhaseSteps, validateOptionalAlias } from '../../lib/template-builder'
 import { cn } from '../../lib/utils'
 
 /**
@@ -21,8 +21,11 @@ import { cn } from '../../lib/utils'
  *
  * The build status route is the only read that answers before the template exists
  * (GET /templates/:id returns 404 until materialisation finishes), so this watches
- * the build job and stops polling once terminal. When ready, it offers immediate
- * post-build actions (assign alias, launch VM) without hunting through the grid.
+ * the build job and stops polling once terminal. Failure diagnostics come from the
+ * status document (v0.9.1+) while the log transcript comes from the logs endpoint
+ * as structured events, falling back to formatted lines on older runtimes. When
+ * ready, it offers immediate post-build actions (assign alias, launch VM) without
+ * hunting through the grid.
  */
 
 const STATE_BADGE: Record<TemplateBuildState, 'neutral' | 'info' | 'running' | 'error' | 'unknown'> =
@@ -62,12 +65,32 @@ export function BuildMonitor({
 }) {
   const build = useTemplateBuild(templateId, buildId)
   const logs = useTemplateBuildLogs(templateId, buildId, {
-    enabled: build.data?.state === 'failed' || build.data?.state === 'ready',
+    enabled: build.data !== undefined,
   })
 
   const state = build.data?.state ?? 'queued'
   const progress = build.data?.progress ?? 0
-  const lines = logs.data?.lines ?? []
+  const diagnostics = build.data?.diagnostics
+  const diagnosticErrors = diagnostics?.errors ?? []
+  const diagnosticStderr = diagnostics?.stderr ?? []
+  const diagnosticMeta = diagnostics
+    ? [
+        diagnostics.phase,
+        diagnostics.failingStep ? `failing step: ${diagnostics.failingStep}` : undefined,
+        diagnostics.lastCompletedStep ? `last completed: ${diagnostics.lastCompletedStep}` : undefined,
+        diagnostics.budgetMs !== undefined ? `budget: ${diagnostics.budgetMs} ms` : undefined,
+        diagnostics.availability ? `output: ${diagnostics.availability}` : undefined,
+      ].filter((part): part is string => part !== undefined)
+    : []
+  const hasDiagnostics = Boolean(
+    diagnostics &&
+      (diagnostics.cause ||
+        diagnostics.hint ||
+        diagnosticErrors.length > 0 ||
+        diagnosticStderr.length > 0 ||
+        diagnosticMeta.length > 0),
+  )
+  const lines = buildLogDisplayLines(logs.data)
   const settled = build.isError || state === 'ready' || state === 'failed' || state === 'unknown'
   const steps = buildPhaseSteps(state, build.data?.message, progress)
 
@@ -218,8 +241,14 @@ export function BuildMonitor({
         </Alert>
       ) : state === 'failed' ? (
         <Alert variant="danger" title="The image build failed">
-          {build.data?.message ??
-            'The runtime reported a failure without additional detail. Inspect the diagnostics below or retry with a fresh build machine.'}
+          <div className="flex flex-col gap-0.5">
+            <span>
+              {diagnostics?.cause ??
+                build.data?.message ??
+                'The runtime reported a failure without additional detail. Inspect the diagnostics below or retry with a fresh build machine.'}
+            </span>
+            {diagnostics?.hint ? <span className="text-tone-warning">{diagnostics.hint}</span> : null}
+          </div>
         </Alert>
       ) : null}
 
@@ -285,18 +314,49 @@ export function BuildMonitor({
         </form>
       ) : null}
 
-      {lines.length > 0 ? (
+      {lines.length > 0 || hasDiagnostics ? (
         <details open={state === 'failed'} className="text-xs">
           <summary className="cursor-pointer select-none font-medium text-text-muted hover:text-text-primary">
-            Phase diagnostics ({lines.length})
+            Build logs &amp; diagnostics{lines.length > 0 ? ` (${lines.length})` : ''}
           </summary>
-          <ol className="mt-2 flex flex-col gap-0.5 rounded-md bg-surface-sunken p-2.5 font-mono text-xs text-text-secondary">
-            {lines.map((line, index) => (
-              <li key={`${index}-${line}`} className="[overflow-wrap:anywhere]">
-                {line}
-              </li>
-            ))}
-          </ol>
+          <div className="mt-2 flex flex-col gap-2">
+            {hasDiagnostics ? (
+              <div className="flex flex-col gap-1 rounded-md border border-border-subtle bg-surface-base p-2.5 [overflow-wrap:anywhere]">
+                {diagnosticMeta.length > 0 ? (
+                  <p className="font-mono text-[0.7rem] text-text-muted">{diagnosticMeta.join(' · ')}</p>
+                ) : null}
+                {diagnostics?.cause ? <p className="font-medium text-tone-danger">{diagnostics.cause}</p> : null}
+                {diagnostics?.hint ? <p className="text-text-secondary">{diagnostics.hint}</p> : null}
+                {diagnosticErrors.length > 0 ? (
+                  <ul className="flex flex-col gap-0.5 font-mono text-xs text-tone-danger">
+                    {diagnosticErrors.map((item, index) => (
+                      <li key={`error-${index}`} className="[overflow-wrap:anywhere]">
+                        {item}
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
+                {diagnosticStderr.length > 0 ? (
+                  <ul className="flex flex-col gap-0.5 font-mono text-xs text-text-secondary">
+                    {diagnosticStderr.map((item, index) => (
+                      <li key={`stderr-${index}`} className="[overflow-wrap:anywhere]">
+                        {item}
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
+              </div>
+            ) : null}
+            {lines.length > 0 ? (
+              <ol className="flex flex-col gap-0.5 rounded-md bg-surface-sunken p-2.5 font-mono text-xs text-text-secondary">
+                {lines.map((line, index) => (
+                  <li key={`${index}-${line}`} className="[overflow-wrap:anywhere]">
+                    {line}
+                  </li>
+                ))}
+              </ol>
+            ) : null}
+          </div>
         </details>
       ) : null}
     </section>

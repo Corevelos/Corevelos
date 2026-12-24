@@ -40,6 +40,8 @@ VELOS_DEFAULT_MODEL_ID=claude-sonnet-4-5
 
 When using a local inference server (`localhost`, `127.0.0.1`, or `host.docker.internal`), set `VELOS_MCP_ALLOW_HOST=true` in development so the MicroVM sandbox can reach the host IP on your local machine.
 
+> **Node-level egress policy (CubeSandbox v0.9.1+):** if the runtime node enables the global egress denylist (`common.global_egress_policy.deny_enabled: true`), its `deny_out` CIDRs override the Velos host-egress `allowOut` rule and also override `operator_allow_out`. Narrow or remove the host's CIDR (for example `<hostIp>/32`) from `deny_out` before enabling the denylist.
+
 ## Runtime Template
 
 Point `VELOS_TEMPLATE_ID` to a MicroVM template that includes `opencode` (or fall back to your default `CUBE_TEMPLATE_ID`). If the configured template does not have `opencode` installed, Velos reports a clear startup error guiding you to configure `VELOS_TEMPLATE_ID`.

@@ -258,6 +258,19 @@ export interface CubeTemplateBuildJob {
   errorMessage?: string | null
 }
 
+/** Failure diagnosis attached to a build status (CubeSandbox v0.9.1+). */
+export interface CubeBuildDiagnostics {
+  cause?: string
+  phase?: string
+  lastCompletedStep?: string
+  failingStep?: string
+  budgetMs?: number
+  errors?: string[]
+  stderr?: string[]
+  hint?: string
+  availability?: string
+}
+
 /** `models::TemplateBuildStatus` — `GET /templates/{id}/builds/{buildID}/status`. */
 export interface CubeTemplateBuildStatus {
   buildID: string
@@ -265,17 +278,108 @@ export interface CubeTemplateBuildStatus {
   status: string
   progress: number
   message?: string | null
+  /** Present on CubeSandbox v0.9.1+; `null`/absent on older runtimes. */
+  diagnostics?: CubeBuildDiagnostics | null
 }
 
 /**
- * `GET /templates/{id}/builds/{buildID}/logs`. Undocumented body; measured to be
- * the status document with a `lines` array holding the current phase.
+ * One structured event from `GET /templates/{id}/builds/{buildID}/logs` (v0.9.1+).
+ *
+ * Field names are CubeMaster's JSON tags: `cursor`, `ts`, `component`, `phase`,
+ * `level`, `nodeID`, `nodeIP`, `stream`, `message`. Older runtimes omit
+ * `events` entirely and report only `lines`.
+ */
+export interface CubeBuildLogEvent {
+  cursor?: number
+  ts?: string
+  component?: string
+  phase?: string
+  level?: string
+  nodeID?: string
+  nodeIP?: string
+  stream?: string
+  message?: string
+}
+
+/**
+ * `GET /templates/{id}/builds/{buildID}/logs` — a `BuildLogPage` on v0.9.1+.
+ *
+ * Older runtimes returned only `{buildID, status, progress, lines}` with a line
+ * or two describing the current phase; those fields stay accepted so a mixed
+ * fleet keeps working.
  */
 export interface CubeTemplateBuildLogs {
+  templateID?: string | null
   buildID?: string | null
   status?: string | null
+  phase?: string | null
   progress?: number | null
   lines?: string[] | null
+  events?: CubeBuildLogEvent[] | null
+  live?: CubeBuildLogEvent[] | null
+  nextCursor?: number | null
+  hasMore?: boolean | null
+  availability?: string | null
+}
+
+/**
+ * Query parameters CubeAPI v0.9.1 accepts on the build logs route.
+ *
+ * `follow=1` asks upstream for an SSE stream; this client parses JSON, so the
+ * public route rejects it and callers must leave it unset.
+ */
+export interface CubeTemplateBuildLogsQuery {
+  offset?: number
+  limit?: number
+  since?: number
+  level?: string
+  component?: string
+  node?: string
+  follow?: number
+}
+
+/** Which kind of conflict CubeAPI reported on a template/snapshot path. */
+export type TemplateDeleteConflictKind = 'in-use' | 'ambiguous' | 'in-progress' | 'other'
+
+/**
+ * Classify a CubeAPI 409 on a `/templates/...` path from the upstream message.
+ *
+ * A 409 here is not one thing: the template/snapshot may still be the
+ * copy-on-write base of a running sandbox, a snapshot operation may already be
+ * running (delete/create/rollback), or a name may resolve ambiguously to
+ * several snapshots or to both a template alias and a snapshot name. CubeAPI
+ * gives no machine-readable subtype, so the message is the only discriminator
+ * — classified once here for both this client's error prose and
+ * `CubeSandboxService`'s delete-specific conflicts.
+ */
+export function classifyTemplateDeleteConflict(upstream: string): TemplateDeleteConflictKind {
+  if (/active runtime ref|still (?:has|holds) \d+ runtime ref|runtime references?\b|copy-on-write base of a running sandbox/i.test(upstream)) {
+    return 'in-use'
+  }
+  if (/ambiguous|matches multiple|matches more than one snapshot|matches both a template alias and a snapshot name/i.test(upstream)) {
+    return 'ambiguous'
+  }
+  if (
+    /already deleting|still creating|already has an active snapshot operation|active snapshot operation|snapshot operation in progress|operation is already in progress|deletion is blocked while|definition creation is still active|template attempt is already in progress/i.test(
+      upstream,
+    )
+  ) {
+    return 'in-progress'
+  }
+  return 'other'
+}
+
+function templateConflictMessage(where: string, upstream: string): string {
+  switch (classifyTemplateDeleteConflict(upstream)) {
+    case 'in-use':
+      return `CubeAPI refused ${where} as a conflict because the template or snapshot is still the copy-on-write base of a running sandbox: ${upstream}`
+    case 'ambiguous':
+      return `CubeAPI refused ${where} as a conflict because the name is ambiguous — it matches multiple snapshots or both a template alias and a snapshot name: ${upstream}`
+    case 'in-progress':
+      return `CubeAPI refused ${where} as a conflict because a snapshot or template operation is already in progress: ${upstream}`
+    default:
+      return `CubeAPI refused ${where} as a conflict: ${upstream}`
+  }
 }
 
 export interface ResumeSandboxRequest {
@@ -459,11 +563,14 @@ export class CubeApiClient {
     const retry = retryAfter !== undefined && retryAfter > 0 ? Math.ceil(retryAfter / 1000) : undefined
 
     const detail = { upstreamStatus: response.status, upstreamMessage: upstream }
-    // Volumes share this mapper with sandboxes but not their failure modes: a 409 on
-    // a sandbox path means a lifecycle operation is already in flight, while on a
-    // volume path it means the name is taken or the volume is still mounted. One
-    // message cannot describe both without pointing the caller at the wrong thing.
+    // Templates, volumes and sandboxes share this mapper but not their 409 failure
+    // modes: on a sandbox path a conflict means a lifecycle operation is already
+    // in flight; on a volume path the name is taken or the volume is still
+    // mounted; on a template/snapshot path it can be a running child, an
+    // in-progress snapshot operation, or an ambiguous name. One message cannot
+    // describe all of them without pointing the caller at the wrong thing.
     const isVolume = options.path.startsWith('/volumes') || options.path.startsWith('/v2/volumes')
+    const isTemplate = options.path.startsWith('/templates')
     // CubeMaster refuses a create no node can fit with scheduler code 130597
     // and the string "no more resource", and CubeAPI passes master failures
     // through as an opaque internal 500 — matched here (and in `mapSdkError`,
@@ -508,9 +615,11 @@ export class CubeApiClient {
         return new AppError(
           409,
           'conflict',
-          isVolume
-            ? `CubeAPI refused ${where} as a conflict: ${upstream}`
-            : `The sandbox is busy with another lifecycle operation (${where}): ${upstream}`,
+          isTemplate
+            ? templateConflictMessage(where, upstream)
+            : isVolume
+              ? `CubeAPI refused ${where} as a conflict: ${upstream}`
+              : `The sandbox is busy with another lifecycle operation (${where}): ${upstream}`,
           { details: detail, ...(retry === undefined ? {} : { retryAfterSeconds: retry }) },
         )
       case 429:
@@ -838,10 +947,20 @@ export class CubeApiClient {
   async getTemplateBuildLogs(
     templateId: string,
     buildId: string,
+    query: CubeTemplateBuildLogsQuery = {},
   ): Promise<CubeTemplateBuildLogs> {
     const raw = await this.send({
       method: 'GET',
       path: `/templates/${encodeURIComponent(templateId)}/builds/${encodeURIComponent(buildId)}/logs`,
+      query: {
+        offset: query.offset,
+        limit: query.limit,
+        since: query.since,
+        level: query.level,
+        component: query.component,
+        node: query.node,
+        follow: query.follow,
+      },
       timeoutMs: this.requestTimeoutMs,
       expect: [200],
     })

@@ -453,13 +453,16 @@ export function BuildImageView({
         const logTail = logs?.lines.length
           ? `${params.priorLog}${params.priorLog ? '\n' : ''}${logs.lines.join('\n')}`
           : params.priorLog
+        const failureMessage =
+          status.diagnostics?.cause ?? status.message ?? 'Template build failed on the runtime.'
+        const failureHint = status.diagnostics?.hint
         setExecution((prev) =>
           prev
             ? {
                 ...prev,
                 stage: 'failed',
                 log: logTail,
-                error: status.message ?? 'Template build failed on the runtime.',
+                error: failureHint ? `${failureMessage} (${failureHint})` : failureMessage,
               }
             : prev,
         )

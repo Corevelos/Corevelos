@@ -20,14 +20,17 @@ import {
   STARTER_RECIPES,
   TEMPLATE_BUILD_MAX_TIMEOUT_SECONDS,
   buildPhaseSteps,
+  buildLogDisplayLines,
   buildRecipeExecutionCommand,
   eligibleCaptureSandboxes,
+  formatBuildLogEvent,
   formatBinarySize,
   parseBuildQueueBusyError,
   resolveDefaultBuildMode,
   resolveTemplateBuildSizing,
   validateOptionalAlias,
 } from '@corevelos/console-core/lib/template-builder'
+import { isTemplateBuilding } from '@corevelos/console-core/lib/templates'
 
 async function renderWithRouter(node: () => ReactNode, queryClient: QueryClient): Promise<string> {
   const root = createRootRoute({ component: () => node() })
@@ -131,6 +134,59 @@ test('template-builder resolves modes, filters eligible capture VMs, validates a
     failedSteps.map((s) => s.status),
     ['complete', 'failed', 'pending', 'pending'],
   )
+
+  // CubeSandbox v0.9.1 phases between unpacking and ready all belong to the
+  // final "Snapshotting" stage rather than falling back to "Preparing".
+  for (const [phase, progress] of [
+    ['BUILDING_EXT4', 40],
+    ['GENERATING_JSON', 55],
+    ['DISTRIBUTING', 65],
+    ['REGISTERING', 95],
+  ] as const) {
+    const phaseSteps = buildPhaseSteps('building', phase, progress)
+    assert.deepEqual(
+      phaseSteps.map((s) => s.status),
+      ['complete', 'complete', 'active', 'pending'],
+      phase,
+    )
+  }
+  for (const phase of ['BUILDING_EXT4', 'GENERATING_JSON', 'DISTRIBUTING', 'REGISTERING', 'PULLING', 'UNPACKING']) {
+    assert.equal(isTemplateBuilding(phase), true, phase)
+  }
+  assert.equal(isTemplateBuilding('READY'), false)
+
+  // Structured v0.9.1 events render like upstream's formatted lines, and
+  // BuildMonitor prefers events over lines (avoiding duplicate rows) while
+  // still falling back to lines from older runtimes.
+  const structuredEvent = {
+    cursor: 4,
+    ts: '2026-12-24T10:00:05Z',
+    component: 'container',
+    phase: 'SNAPSHOTTING',
+    level: 'error',
+    nodeID: 'node-1',
+    nodeIP: '192.0.2.1',
+    stream: 'stderr',
+    message: 'bash: /app/start.sh: /bin/bash^M: bad interpreter',
+  }
+  assert.equal(
+    formatBuildLogEvent(structuredEvent),
+    '[error] [container] [SNAPSHOTTING] node-1 192.0.2.1 bash: /app/start.sh: /bin/bash^M: bad interpreter',
+  )
+  assert.equal(formatBuildLogEvent({ message: 'plain message' }), 'plain message')
+  assert.deepEqual(
+    buildLogDisplayLines({
+      lines: ['[error] stale formatted line'],
+      events: [structuredEvent],
+      live: [{ component: 'CubeTemplateCenter', phase: 'BUILDING_EXT4', level: 'info', message: 'Building: mkfs' }],
+    }),
+    [
+      '[error] [container] [SNAPSHOTTING] node-1 192.0.2.1 bash: /app/start.sh: /bin/bash^M: bad interpreter',
+      '[info] [CubeTemplateCenter] [BUILDING_EXT4] Building: mkfs',
+    ],
+  )
+  assert.deepEqual(buildLogDisplayLines({ lines: ['[building] UNPACKING'] }), ['[building] UNPACKING'])
+  assert.deepEqual(buildLogDisplayLines(undefined), [])
 
   const parsedSearch = TemplatesSearchSchema.parse({ create: 'image' })
   assert.equal(parsedSearch.create, 'image')
@@ -257,4 +313,73 @@ test('BuildImageView and BuildMonitor render cleanly for enabled and disabled ca
   assert.match(monitorHtml, /aria-label="Build stages"/)
   assert.match(monitorHtml, /Set alias/)
   assert.match(monitorHtml, /Create VM/)
+
+  // A failed build shows structured v0.9.1 diagnostics (cause/hint/errors/stderr)
+  // and formatted log events rather than only `logs.lines`.
+  const failedClient = new QueryClient()
+  failedClient.setQueryData(queryKeys.templates.build('tpl-failed-1', 'job-failed-1'), {
+    templateId: 'tpl-failed-1',
+    buildId: 'job-failed-1',
+    status: 'error',
+    state: 'failed',
+    progress: 100,
+    message: 'BUILDING_EXT4: mkfs failed',
+    diagnostics: {
+      cause: 'mkdir /app: read-only file system',
+      hint: 'Check the image rootfs is writable',
+      phase: 'BUILDING_EXT4',
+      failingStep: 'mkfs.ext4',
+      lastCompletedStep: 'apply_layers',
+      budgetMs: 30_000,
+      errors: ['mkdir /app: read-only file system'],
+      stderr: ['mkfs.ext4: Device or resource busy'],
+      availability: 'available',
+    },
+  })
+  failedClient.setQueryData(queryKeys.templates.buildLogs('tpl-failed-1', 'job-failed-1'), {
+    templateId: 'tpl-failed-1',
+    buildId: 'job-failed-1',
+    status: 'error',
+    state: 'failed',
+    progress: 100,
+    phase: 'BUILDING_EXT4',
+    lines: ['[error] [container] [BUILDING_EXT4] node-1 mkdir /app: read-only file system'],
+    events: [
+      {
+        cursor: 1,
+        component: 'container',
+        phase: 'BUILDING_EXT4',
+        level: 'error',
+        nodeID: 'node-1',
+        stream: 'stderr',
+        message: 'mkdir /app: read-only file system',
+      },
+    ],
+    nextCursor: 1,
+    hasMore: false,
+    availability: 'available',
+  })
+  const failedHtml = renderToStaticMarkup(
+    createElement(
+      QueryClientProvider,
+      { client: failedClient },
+      createElement(BuildMonitor, {
+        templateId: 'tpl-failed-1',
+        buildId: 'job-failed-1',
+        onDismiss: () => {},
+      }),
+    ),
+  )
+  assert.ok(failedHtml.includes('mkdir /app: read-only file system'), failedHtml)
+  assert.ok(failedHtml.includes('Check the image rootfs is writable'), failedHtml)
+  assert.ok(failedHtml.includes('mkfs.ext4: Device or resource busy'), failedHtml)
+  assert.ok(failedHtml.includes('failing step: mkfs.ext4'), failedHtml)
+  assert.ok(failedHtml.includes('budget: 30000 ms'), failedHtml)
+  assert.ok(failedHtml.includes('Build logs &amp; diagnostics'), failedHtml)
+  assert.ok(
+    failedHtml.includes(
+      '[error] [container] [BUILDING_EXT4] node-1 mkdir /app: read-only file system',
+    ),
+    failedHtml,
+  )
 })

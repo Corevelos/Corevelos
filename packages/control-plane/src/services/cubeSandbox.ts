@@ -120,7 +120,10 @@ import type {
   SendStdinResponse,
   StartCommandResponse,
   TemplateBuildJob,
+  TemplateBuildDiagnostics,
+  TemplateBuildLogEvent,
   TemplateBuildLogs,
+  TemplateBuildLogsQuery,
   TemplateBuildState,
   TemplateBuildStatus,
   TemplateDetail,
@@ -145,7 +148,9 @@ import type {
   CubeTemplateBuildJob,
   CubeTemplateDetail,
   CubeTemplateSummary,
+  TemplateDeleteConflictKind,
 } from './cubeApiClient.js'
+import { classifyTemplateDeleteConflict } from './cubeApiClient.js'
 import type {
   DriverPtyOptions,
   DriverPtySession,
@@ -202,24 +207,134 @@ function matchesMetadata(
 }
 
 /**
- * Did upstream refuse a template delete because a live sandbox still boots from it?
+ * The upstream text that identifies a CubeAPI conflict.
  *
- * CubeMaster answers this as `130409: template ... still has 1 active runtime ref(s)`,
- * and the HTTP status it wraps that in is not one this service can rely on, so the
- * upstream message is what identifies the case. Matching on text is unpleasant, but
- * the alternative is telling the caller "upstream error" for the one reclaim failure
- * that is both expected and entirely their own to resolve.
+ * The client puts the raw upstream message in `details.upstreamMessage` and also
+ * in its own error prose; both are included so a predicate still works when it
+ * only receives one of them. The raw message is appended first so a
+ * client-generated phrase can never shadow it.
  */
-function isSnapshotInUse(error: unknown): boolean {
+function upstreamErrorText(error: unknown): string {
   const parts: string[] = []
-  if (error instanceof Error) parts.push(error.message)
   if (error instanceof AppError) {
     const detail = error.details
     if (detail !== null && typeof detail === 'object' && 'upstreamMessage' in detail) {
-      parts.push(String((detail as { upstreamMessage?: unknown }).upstreamMessage))
+      const upstream = (detail as { upstreamMessage?: unknown }).upstreamMessage
+      if (typeof upstream === 'string' && upstream.length > 0) parts.push(upstream)
     }
   }
-  return /active runtime ref|130409/i.test(parts.join(' '))
+  if (error instanceof Error) parts.push(error.message)
+  return parts.join(' ')
+}
+
+/**
+ * Which kind of template/snapshot conflict upstream reported.
+ *
+ * CubeMaster wraps more than one failure in 409 and the HTTP status alone cannot
+ * tell them apart: a live sandbox still booting from the copy-on-write base, a
+ * snapshot operation already deleting/creating, or a name that matches multiple
+ * snapshots (or both a template alias and a snapshot name). They need different
+ * remedies, so the upstream message — the only discriminator CubeAPI provides —
+ * is classified once and reused by both delete paths.
+ */
+function templateDeleteConflictKind(error: unknown): TemplateDeleteConflictKind {
+  return classifyTemplateDeleteConflict(upstreamErrorText(error))
+}
+
+/**
+ * Did upstream refuse a delete because a live sandbox still boots from the
+ * template/snapshot?
+ *
+ * The old fabric answered `130409: template ... still has 1 active runtime ref(s)`.
+ * `130409` alone is not matched any more: it is CubeMaster's generic
+ * attempt-in-progress code, so a snapshot that is "already deleting" also
+ * carries it and must not be reported as a running-sandbox conflict.
+ */
+function isSnapshotInUse(error: unknown): boolean {
+  return templateDeleteConflictKind(error) === 'in-use'
+}
+
+/** The client already extracted `Retry-After`; keep it when rewriting a 409. */
+function retryAfterOption(error: unknown): { retryAfterSeconds?: number } {
+  const retryAfterSeconds = error instanceof AppError ? error.retryAfterSeconds : undefined
+  return retryAfterSeconds === undefined ? {} : { retryAfterSeconds }
+}
+
+function asStringArray(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  return value.filter((item): item is string => typeof item === 'string')
+}
+
+/** Narrow whatever upstream sent for `diagnostics` into the contract's shape. */
+function toBuildDiagnostics(raw: unknown): TemplateBuildDiagnostics | undefined {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const value = raw as Record<string, unknown>
+  const diagnostics: TemplateBuildDiagnostics = {}
+  let seen = false
+  if (typeof value.cause === 'string') {
+    diagnostics.cause = value.cause
+    seen = true
+  }
+  if (typeof value.phase === 'string') {
+    diagnostics.phase = value.phase
+    seen = true
+  }
+  if (typeof value.lastCompletedStep === 'string') {
+    diagnostics.lastCompletedStep = value.lastCompletedStep
+    seen = true
+  }
+  if (typeof value.failingStep === 'string') {
+    diagnostics.failingStep = value.failingStep
+    seen = true
+  }
+  if (typeof value.budgetMs === 'number' && Number.isInteger(value.budgetMs) && value.budgetMs >= 0) {
+    diagnostics.budgetMs = value.budgetMs
+    seen = true
+  }
+  const errors = asStringArray(value.errors)
+  if (errors !== undefined) {
+    diagnostics.errors = errors
+    seen = true
+  }
+  const stderr = asStringArray(value.stderr)
+  if (stderr !== undefined) {
+    diagnostics.stderr = stderr
+    seen = true
+  }
+  if (typeof value.hint === 'string') {
+    diagnostics.hint = value.hint
+    seen = true
+  }
+  if (typeof value.availability === 'string') {
+    diagnostics.availability = value.availability
+    seen = true
+  }
+  return seen ? diagnostics : undefined
+}
+
+function toBuildLogEvent(raw: unknown): TemplateBuildLogEvent | undefined {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const value = raw as Record<string, unknown>
+  if (typeof value.message !== 'string') return undefined
+  const event: TemplateBuildLogEvent = { message: value.message }
+  if (typeof value.cursor === 'number' && Number.isInteger(value.cursor) && value.cursor >= 0) {
+    event.cursor = value.cursor
+  }
+  if (typeof value.ts === 'string') event.ts = value.ts
+  if (typeof value.component === 'string') event.component = value.component
+  if (typeof value.phase === 'string') event.phase = value.phase
+  if (typeof value.level === 'string') event.level = value.level
+  if (typeof value.nodeID === 'string') event.nodeID = value.nodeID
+  if (typeof value.nodeIP === 'string') event.nodeIP = value.nodeIP
+  if (typeof value.stream === 'string') event.stream = value.stream
+  return event
+}
+
+function toBuildLogEvents(raw: unknown): TemplateBuildLogEvent[] | undefined {
+  if (!Array.isArray(raw)) return undefined
+  return raw
+    .map(toBuildLogEvent)
+    .filter((event): event is TemplateBuildLogEvent => event !== undefined)
 }
 
 /** The four levels upstream documents. Anything else is not relabelled — see below. */
@@ -2076,7 +2191,6 @@ export class CubeSandboxService {
     let requestedCpuMilli: number | undefined = body.cpu
     let requestedMemoryMib: number | undefined = body.memory
     let baseDiskMib: number | undefined
-    let baseStorageBackend: StorageBackend | undefined
     let cachedTemplateDetail: CubeTemplateDetail | undefined
     const requestedRootfsSizeMib = body.rootfsSize !== undefined ? parseRootfsSizeMib(body.rootfsSize) : undefined
     if (
@@ -2096,7 +2210,6 @@ export class CubeSandboxService {
       requestedCpuMilli = body.cpu ?? baseCpu
       requestedMemoryMib = body.memory ?? baseMem
       baseDiskMib = templateDiskMib(tplDetail?.createRequest)
-      baseStorageBackend = tplDetail?.storageBackend
       if (tplDetail && (body.cpu !== undefined || body.memory !== undefined)) {
         const bootCpuCeil = baseCpu === undefined ? undefined : Math.ceil(baseCpu / 1_000) * 1_000
         const effectiveMaxCpu = maxCpu !== undefined && bootCpuCeil !== undefined
@@ -2142,12 +2255,6 @@ export class CubeSandboxService {
       (baseDiskMib === undefined || requestedRootfsSizeMib === undefined || requestedRootfsSizeMib > baseDiskMib)
         ? body.rootfsSize
         : undefined
-    const effectiveStorageBackend = body.backend ?? baseStorageBackend
-    if (upstreamRootfsSize !== undefined && effectiveStorageBackend === 's3') {
-      throw badRequest(
-        'Root disk resize is not supported on the legacy s3 storage backend. Use cubestor, xfs, or jfs.',
-      )
-    }
     const timeoutSeconds = body.timeoutSeconds ?? this.defaultSandboxTimeoutSeconds
     const isTemplateBuilder =
       !isBuilder &&
@@ -5956,28 +6063,32 @@ export class CubeSandboxService {
       progress: status.progress ?? 0,
     }
     if (status.message) mapped.message = status.message
+    const diagnostics = toBuildDiagnostics(status.diagnostics)
+    if (diagnostics) mapped.diagnostics = diagnostics
     return mapped
   }
 
   /**
    * What upstream has to say about a build.
    *
-   * Not a build log in the Docker sense, and the response schema says so: CubeMaster
-   * reports the phase it is in, so `lines` is one or two entries like
-   * `[building] UNPACKING` rather than a transcript. It is exposed anyway because it
-   * is the only place a failure reason appears alongside the phase it failed in, and
-   * because a client polling for progress should not have to guess which endpoint
-   * will eventually carry real output if upstream starts capturing it.
+   * On CubeSandbox v0.9.1+ this is a real, cursor-paginated build transcript:
+   * `lines` is formatted events, `events`/`live` keep their timestamp, component,
+   * phase, level, node and stream metadata, and `phase`/`nextCursor`/`hasMore`/
+   * `availability` describe the page. Older runtimes return only one or two phase
+   * lines; the mapping keeps those responses working by filling the metadata only
+   * when upstream sends it. `query` is forwarded as pagination/filter parameters
+   * (`offset`, `limit`, `since`, `level`, `component`, `node`, `follow`).
    */
   async getTemplateBuildLogs(
     user: AuthenticatedUser,
     templateId: string,
     buildId: string,
+    query: TemplateBuildLogsQuery = {},
   ): Promise<TemplateBuildLogs> {
     const record = await this.assertOwnedTemplate(user, templateId)
     if (record.buildId !== buildId) throw notFound('Template build was not found.')
-    const logs = await this.cubeApi.getTemplateBuildLogs(record.templateId, buildId)
-    return {
+    const logs = await this.cubeApi.getTemplateBuildLogs(record.templateId, buildId, query)
+    const mapped: TemplateBuildLogs = {
       templateId,
       buildId: logs.buildID || buildId,
       status: logs.status ?? 'unknown',
@@ -5985,6 +6096,17 @@ export class CubeSandboxService {
       progress: logs.progress ?? 0,
       lines: (logs.lines ?? []).filter((line): line is string => typeof line === 'string'),
     }
+    if (typeof logs.phase === 'string') mapped.phase = logs.phase
+    const events = toBuildLogEvents(logs.events)
+    if (events !== undefined) mapped.events = events
+    const live = toBuildLogEvents(logs.live)
+    if (live !== undefined && live.length > 0) mapped.live = live
+    if (typeof logs.nextCursor === 'number' && Number.isInteger(logs.nextCursor) && logs.nextCursor >= 0) {
+      mapped.nextCursor = logs.nextCursor
+    }
+    if (typeof logs.hasMore === 'boolean') mapped.hasMore = logs.hasMore
+    if (typeof logs.availability === 'string') mapped.availability = logs.availability
+    return mapped
   }
 
   private toTemplateDetail(detail: CubeTemplateDetail): TemplateDetail {
@@ -6139,6 +6261,11 @@ export class CubeSandboxService {
    * only trace of a mistyped image would make the catalog grow forever.
    *
    * `sync=true` again, so a 200 means the extents are gone rather than queued.
+   * CubeAPI can answer 409 for several distinct reasons (a child sandbox still
+   * booting from the template, a build/snapshot operation in progress, or an
+   * ambiguous name) and those are remapped into different conflict messages below;
+   * a 400 invalid deletion request or a retryable 503 passes through unchanged.
+   * Ownership is only dropped once upstream confirms deletion (or 404).
    */
   async deleteTemplate(
     user: AuthenticatedUser,
@@ -6149,12 +6276,29 @@ export class CubeSandboxService {
     try {
       await this.cubeApi.deleteTemplate(templateId)
     } catch (error) {
-      if (isSnapshotInUse(error)) {
+      const conflictKind = templateDeleteConflictKind(error)
+      if (conflictKind === 'in-use') {
         throw new AppError(
           409,
           'conflict',
           `Template ${templateId} is still the copy-on-write base of a running sandbox. Kill the sandboxes booted from it first, then reclaim the template.`,
           { cause: error, details: { templateId } },
+        )
+      }
+      if (conflictKind === 'ambiguous') {
+        throw new AppError(
+          409,
+          'conflict',
+          `Template ${templateId} cannot be deleted because the name is ambiguous — it matches multiple snapshots or both a template alias and a snapshot name. Use its canonical template ID instead.`,
+          { cause: error, details: { templateId }, ...retryAfterOption(error) },
+        )
+      }
+      if (conflictKind === 'in-progress') {
+        throw new AppError(
+          409,
+          'conflict',
+          `Template ${templateId} cannot be deleted while a build or snapshot operation is already in progress. Wait for it to finish, then retry the delete.`,
+          { cause: error, details: { templateId }, ...retryAfterOption(error) },
         )
       }
       // Retain durable ownership on ambiguous/transient upstream failure.
@@ -6212,7 +6356,8 @@ export class CubeSandboxService {
     try {
       await this.cubeApi.deleteTemplate(snapshotId)
     } catch (error) {
-      if (isSnapshotInUse(error)) {
+      const conflictKind = templateDeleteConflictKind(error)
+      if (conflictKind === 'in-use') {
         this.log.info(
           { snapshotId, ownerSub: user.sub },
           'snapshot reclaim refused: still the boot base of a running sandbox',
@@ -6228,6 +6373,22 @@ export class CubeSandboxService {
           'conflict',
           `Snapshot ${snapshotId} is still the copy-on-write base of a running sandbox — most likely one forked from it. Kill that sandbox first, then reclaim the snapshot.`,
           { cause: error, details: { snapshotId } },
+        )
+      }
+      if (conflictKind === 'ambiguous') {
+        throw new AppError(
+          409,
+          'conflict',
+          `Snapshot ${snapshotId} cannot be deleted because the name is ambiguous — it matches multiple snapshots or both a template alias and a snapshot name. Delete using its snapshot ID instead.`,
+          { cause: error, details: { snapshotId }, ...retryAfterOption(error) },
+        )
+      }
+      if (conflictKind === 'in-progress') {
+        throw new AppError(
+          409,
+          'conflict',
+          `A snapshot operation for ${snapshotId} is already in progress. Wait for it to finish, then retry the delete.`,
+          { cause: error, details: { snapshotId }, ...retryAfterOption(error) },
         )
       }
       if (!(error instanceof AppError && error.statusCode === 404)) throw error

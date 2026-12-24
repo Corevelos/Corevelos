@@ -1,7 +1,20 @@
 import { z } from 'zod'
 
 export const SnapshotModeSchema = z.enum(['full', 'fs-only'])
-export const StorageBackendSchema = z.enum(['xfs', 's3', 'jfs', 'cubestor'])
+// CubeS3lvol / backend "s3" was removed upstream in CubeSandbox v0.9.1; only
+// the supported CoW backends remain selectable.
+export const StorageBackendSchema = z.enum(['xfs', 'jfs', 'cubestor'])
+/** Stored/response form: legacy rows may still report s3 when an operator confirms old data cleanup. */
+export const StoredStorageBackendSchema = z.enum(['xfs', 'jfs', 'cubestor', 's3'])
+/** Free-form snapshot/rollback/list backend input; rejects the removed s3 backend. */
+export const SnapshotBackendInputSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(64)
+  .refine(value => value.toLowerCase() !== 's3', {
+    message: 'CubeS3lvol (backend "s3") was removed in CubeSandbox v0.9.1; use "cubestor", "jfs", or "xfs".',
+  })
 export const RestartPolicySchema = z.enum(['Never', 'OnFailure', 'Always'])
 const timing = z.number().int().min(0).max(2147483647).optional()
 export const RestartBackoffSchema = z.strictObject({

@@ -238,9 +238,45 @@ export interface InMemoryCubeDouble {
   client: CubeApiClient
   templates: CubeTemplateSummary[]
   templateDetails: Map<string, CubeTemplateDetail>
+  /** Mutable build records, keyed by build/job id. Tests may replace or extend them. */
+  builds: Map<string, InMemoryBuildRecord>
+  /** Query strings each `GET .../logs` call forwarded, in call order. */
+  buildLogQueries: Array<Record<string, string>>
+  /** Canned failures a test can attach to `DELETE /templates/{id}` by id. */
+  deleteTemplateResponses: Map<string, InMemoryDeleteResponse>
+  /** Every `DELETE /templates/{id}` call with its query, in call order. */
+  templateDeleteCalls: Array<{ templateId: string; query: Record<string, string> }>
   pauseCalls: string[]
   resumeCalls: string[]
   close: () => Promise<void>
+}
+
+/** A simulated template build job (v0.9.1 shape plus a legacy-mode escape hatch). */
+export interface InMemoryBuildRecord {
+  templateID: string
+  buildID: string
+  status: string
+  progress: number
+  message: string
+  phase?: string
+  diagnostics?: Record<string, unknown>
+  lines?: string[]
+  events?: unknown[]
+  live?: unknown[]
+  nextCursor?: number
+  hasMore?: boolean
+  availability?: string
+  /** Answer the pre-v0.9.1 minimal logs shape (only buildID/status/progress/lines). */
+  legacyLogs?: boolean
+}
+
+/** A canned `DELETE /templates/{id}` failure: status + CubeAPI `{code,message}` body. */
+export interface InMemoryDeleteResponse {
+  status: number
+  code?: number
+  message?: string
+  /** Emitted as a `Retry-After` response header when set. */
+  retryAfter?: number
 }
 
 async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
@@ -257,7 +293,12 @@ async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknow
 export async function startInMemoryCubeDouble(
   driver: InMemorySandboxDriver,
   initialTemplates: CubeTemplateSummary[] = [],
-  options: { requiredApiKey?: string; clientApiKey?: string } = {},
+  options: {
+    requiredApiKey?: string
+    clientApiKey?: string
+    builds?: InMemoryBuildRecord[]
+    deleteTemplateResponses?: Record<string, InMemoryDeleteResponse>
+  } = {},
 ): Promise<InMemoryCubeDouble> {
   const templates: CubeTemplateSummary[] = [...initialTemplates]
   const templateDetails = new Map<string, CubeTemplateDetail>()
@@ -265,7 +306,13 @@ export async function startInMemoryCubeDouble(
   const resumeCalls: string[] = []
   const snapshots = new Map<string, { snapshotID: string; sandboxID: string; createdAt: string }>()
   const volumes = new Map<string, { volumeID: string; name: string; driver: string; createdAt: string }>()
-  const builds = new Map<string, { templateID: string; buildID: string; status: string; progress: number; message: string }>()
+  const builds = new Map<string, InMemoryBuildRecord>()
+  for (const record of options.builds ?? []) builds.set(record.buildID, record)
+  const buildLogQueries: Array<Record<string, string>> = []
+  const deleteTemplateResponses = new Map<string, InMemoryDeleteResponse>(
+    Object.entries(options.deleteTemplateResponses ?? {}),
+  )
+  const templateDeleteCalls: Array<{ templateId: string; query: Record<string, string> }> = []
   let snapSeq = 0
   let volSeq = 0
   let tplSeq = 0
@@ -459,18 +506,43 @@ export async function startInMemoryCubeDouble(
       const buildID = decodeURIComponent(buildStatusMatch[2]!)
       const job = builds.get(buildID)
       if (!job) return sendJson(res, 404, { message: 'build not found' })
-      return sendJson(res, 200, job)
+      return sendJson(res, 200, {
+        buildID: job.buildID,
+        templateID: job.templateID,
+        status: job.status,
+        progress: job.progress,
+        message: job.message,
+        ...(job.diagnostics === undefined ? {} : { diagnostics: job.diagnostics }),
+      })
     }
     const buildLogsMatch = /^\/templates\/([^/]+)\/builds\/([^/]+)\/logs$/.exec(path)
     if (method === 'GET' && buildLogsMatch) {
       const buildID = decodeURIComponent(buildLogsMatch[2]!)
       const job = builds.get(buildID)
       if (!job) return sendJson(res, 404, { message: 'build not found' })
+      const query: Record<string, string> = {}
+      for (const [key, value] of url.searchParams) query[key] = value
+      buildLogQueries.push(query)
+      if (job.legacyLogs) {
+        return sendJson(res, 200, {
+          buildID: job.buildID,
+          status: job.status,
+          progress: job.progress,
+          lines: job.lines ?? [`[${job.status}] ${job.message}`],
+        })
+      }
       return sendJson(res, 200, {
+        templateID: job.templateID,
         buildID: job.buildID,
         status: job.status,
+        phase: job.phase ?? 'READY',
         progress: job.progress,
-        lines: [`[${job.status}] ${job.message}`],
+        lines: job.lines ?? [`[${job.status}] ${job.message}`],
+        events: job.events ?? [],
+        nextCursor: job.nextCursor ?? 0,
+        hasMore: job.hasMore ?? false,
+        availability: job.availability ?? 'available',
+        ...(job.live === undefined ? {} : { live: job.live }),
       })
     }
     if (method === 'GET' && path === '/templates') {
@@ -479,6 +551,22 @@ export async function startInMemoryCubeDouble(
     const templateDetailMatch = /^\/templates\/([^/]+)$/.exec(path)
     if (method === 'DELETE' && templateDetailMatch) {
       const id = decodeURIComponent(templateDetailMatch[1]!)
+      const query: Record<string, string> = {}
+      for (const [key, value] of url.searchParams) query[key] = value
+      templateDeleteCalls.push({ templateId: id, query })
+      const rejection = deleteTemplateResponses.get(id)
+      if (rejection) {
+        const headers: Record<string, string> = { 'content-type': 'application/json' }
+        if (rejection.retryAfter !== undefined) headers['retry-after'] = String(rejection.retryAfter)
+        res.writeHead(rejection.status, headers)
+        res.end(
+          JSON.stringify({
+            code: rejection.code ?? rejection.status,
+            message: rejection.message ?? 'conflict',
+          }),
+        )
+        return
+      }
       const idx = templates.findIndex((t) => t.templateID === id)
       if (idx >= 0) templates.splice(idx, 1)
       templateDetails.delete(id)
@@ -556,6 +644,10 @@ export async function startInMemoryCubeDouble(
     client,
     templates,
     templateDetails,
+    builds,
+    buildLogQueries,
+    deleteTemplateResponses,
+    templateDeleteCalls,
     pauseCalls,
     resumeCalls,
     close: () => new Promise<void>((resolve) => server.close(() => resolve())),

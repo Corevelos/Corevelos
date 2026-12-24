@@ -136,7 +136,10 @@ import {
   RebuildTemplateBodySchema,
   SetTemplateAliasBodySchema,
   SnapshotIdParamsSchema,
+  TemplateBuildDiagnosticsSchema,
   TemplateBuildJobSchema,
+  TemplateBuildLogEventSchema,
+  TemplateBuildLogsQuerySchema,
   TemplateBuildLogsSchema,
   TemplateBuildStateSchema,
   TemplateBuildStatusSchema,
@@ -382,6 +385,9 @@ export type TemplateBuildState = z.infer<typeof TemplateBuildStateSchema>
 export type TemplateBuildJob = z.infer<typeof TemplateBuildJobSchema>
 export type TemplateBuildStatus = z.infer<typeof TemplateBuildStatusSchema>
 export type TemplateBuildLogs = z.infer<typeof TemplateBuildLogsSchema>
+export type TemplateBuildLogsQuery = z.infer<typeof TemplateBuildLogsQuerySchema>
+export type TemplateBuildDiagnostics = z.infer<typeof TemplateBuildDiagnosticsSchema>
+export type TemplateBuildLogEvent = z.infer<typeof TemplateBuildLogEventSchema>
 export type DeleteTemplateResponse = z.infer<typeof DeleteTemplateResponseSchema>
 export type HealthResponse = z.infer<typeof HealthResponseSchema>
 export type CanarySnapshot = z.infer<typeof CanarySnapshotSchema>

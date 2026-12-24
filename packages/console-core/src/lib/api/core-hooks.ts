@@ -687,7 +687,8 @@ export function useTemplate(
  * Where a build has got to. The one read that answers before the template exists.
  *
  * Polling stops as soon as the state is terminal, so a finished build costs nothing to
- * leave on screen.
+ * leave on screen. CubeSandbox v0.9.1+ attaches structured failure `diagnostics` to
+ * the status document.
  */
 export function useTemplateBuild(
   templateId: string,
@@ -708,11 +709,13 @@ export function useTemplateBuild(
 }
 
 /**
- * What upstream has to say about a build.
+ * Build logs and failure output for one build job.
  *
- * Not a transcript, and the panel that renders it says so: CubeMaster reports build
- * *progress*, so this is one or two phase lines, plus the failure reason when there
- * is one. Fetched only when the operator opens it.
+ * CubeSandbox v0.9.1+ returns a cursor-paginated transcript: formatted `lines`,
+ * structured `events`/`live` (timestamp/component/phase/level/node/stream), plus
+ * `phase`, `nextCursor`, `hasMore` and `availability`. Older runtimes return only
+ * phase lines. Polled while the build is in flight so live tails appear as the
+ * build progresses, and stopped when state is terminal or unknown.
  */
 export function useTemplateBuildLogs(
   templateId: string,

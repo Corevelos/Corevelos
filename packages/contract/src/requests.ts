@@ -1,4 +1,4 @@
-import { SnapshotModeSchema, StorageBackendSchema, RestartPolicySchema, RestartBackoffSchema, LivenessProbeSchema } from './runtime.js'
+import { SnapshotModeSchema, SnapshotBackendInputSchema, StorageBackendSchema, RestartPolicySchema, RestartBackoffSchema, LivenessProbeSchema } from './runtime.js'
 /**
  * Request bodies and query strings for the public REST API.
  *
@@ -510,7 +510,7 @@ export const CreateSnapshotBodySchema = z
   .object({
     name: z.string().min(1).max(256).regex(/^(?!tpl-|snap-)/, 'Snapshot names must not start with tpl- or snap-').optional().describe('Human-readable snapshot label.'),
     mode: SnapshotModeSchema.optional(),
-    backend: z.string().min(1).max(64).optional().describe('Storage backend override.'),
+    backend: SnapshotBackendInputSchema.optional().describe('Storage backend override (xfs, jfs, or cubestor; s3 was removed in CubeSandbox v0.9.1).'),
     ttlSeconds: z
       .number()
       .int()
@@ -532,7 +532,7 @@ export const AttachSandboxVolumeBodySchema = z
 export const RollbackBodySchema = z
   .object({
     snapshotId: z.string().min(1).max(256).describe('Snapshot to restore in place.'),
-    backend: z.string().min(1).max(64).optional(),
+    backend: SnapshotBackendInputSchema.optional(),
   })
   .strict()
 
@@ -706,6 +706,6 @@ export const ListSnapshotsQuerySchema = z
     name: z.string().min(1).max(256).optional().describe('Filter by snapshot name or ID.'),
     limit: z.coerce.number().int().positive().max(100).optional(),
     nextToken: z.string().min(1).max(4096).optional(),
-    backend: z.string().min(1).max(64).optional(),
+    backend: SnapshotBackendInputSchema.optional(),
   })
   .strict()

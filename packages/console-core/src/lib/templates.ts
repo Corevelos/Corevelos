@@ -4,7 +4,8 @@ import type { TemplateSummary } from '@corevelos/contract'
 // must not keep the whole catalog refreshing forever.
 const ACTIVE_STATUSES = new Set([
   'PENDING', 'QUEUED', 'ACCEPTED', 'BUILDING', 'RUNNING', 'PULLING',
-  'UNPACKING', 'CREATING_TEMPLATE', 'SNAPSHOTTING',
+  'UNPACKING', 'BUILDING_EXT4', 'GENERATING_JSON', 'DISTRIBUTING',
+  'CREATING_TEMPLATE', 'SNAPSHOTTING', 'REGISTERING',
 ])
 export function isTemplateBuilding(status: string): boolean {
   return ACTIVE_STATUSES.has(status.toUpperCase())

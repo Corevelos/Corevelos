@@ -1,6 +1,8 @@
 import {
   SetTemplateAliasBodySchema,
   type SandboxDto,
+  type TemplateBuildLogEvent,
+  type TemplateBuildLogs,
   type TemplateBuildState,
   type TemplateDetail,
 } from '@corevelos/contract'
@@ -135,6 +137,10 @@ export function buildPhaseSteps(
   } else if (
     upper.includes('SNAPSHOT') ||
     upper.includes('CREATING_TEMPLATE') ||
+    upper.includes('BUILDING_EXT4') ||
+    upper.includes('GENERATING_JSON') ||
+    upper.includes('DISTRIBUTING') ||
+    upper.includes('REGISTERING') ||
     upper.includes('COMMIT') ||
     progress >= 75
   ) {
@@ -167,6 +173,43 @@ export function buildPhaseSteps(
     if (index === activeIndex) return { ...step, status: 'active' }
     return { ...step, status: 'pending' }
   })
+}
+
+/**
+ * Format one structured build log event as a readable line.
+ *
+ * Follows CubeMaster's own `lines` layout (`[level] [component] [phase] node
+ * message`), falling back to just `message` when a field is absent, so events
+ * look the same as the formatted lines an older runtime would send.
+ */
+export function formatBuildLogEvent(event: TemplateBuildLogEvent): string {
+  const node = [event.nodeID, event.nodeIP]
+    .filter((part): part is string => typeof part === 'string' && part.trim().length > 0)
+    .join(' ')
+  const meta = [
+    event.level ? `[${event.level}]` : undefined,
+    event.component ? `[${event.component}]` : undefined,
+    event.phase ? `[${event.phase}]` : undefined,
+    node || undefined,
+  ].filter((part): part is string => part !== undefined)
+  return [...meta, event.message].join(' ')
+}
+
+/**
+ * Lines the BuildMonitor should show for one logs page.
+ *
+ * Prefers structured `events`/`live` (v0.9.1+) so nothing is lost to
+ * pre-formatting; falls back to `lines` for older runtimes that send only phase
+ * progress. Never returns the two views together, which would duplicate every
+ * event.
+ */
+export function buildLogDisplayLines(
+  logs: Pick<TemplateBuildLogs, 'events' | 'live' | 'lines'> | undefined,
+): string[] {
+  if (!logs) return []
+  const events = [...(logs.events ?? []), ...(logs.live ?? [])]
+  if (events.length > 0) return events.map(formatBuildLogEvent)
+  return logs.lines ?? []
 }
 
 export function formatBinarySize(bytes: number): string {
