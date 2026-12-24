@@ -29,6 +29,13 @@ export class SourceBuildError extends Error {}
 
 const defaultBuilderUnreachableMs = 180_000
 const defaultBuilderPollTimeoutMs = 15_000
+const transientBuilderProvisioningPattern = /CubeMaster returned error code|Input\/output error/i
+
+function isTransientBuilderProvisioningError(error: unknown): boolean {
+  return error instanceof Error
+    && !(error instanceof SandboxPlacementRefused)
+    && transientBuilderProvisioningPattern.test(error.message)
+}
 
 export async function buildHostedSource(settings: HostingConfig, hosting: HostingService, sandboxes: CubeSandboxService,
   release: ReleaseWork, actor: AuthActor, signal: AbortSignal,
@@ -89,14 +96,27 @@ export async function buildHostedSource(settings: HostingConfig, hosting: Hostin
       discarded: (sandboxId: string) => hosting.releases.forgetBuilder(release.id, sandboxId),
     },
   } : actor
-  const { sandboxId } = await sandboxes.createSandbox(builderActor, {
-    template, projectId: release.project_id, exposure: 'restricted', autoPause: false,
-    timeoutSeconds: lifetime, metadata: { corevelosHostedRelease: release.id },
-  }, true).catch(async error => {
-    // A definite scheduler refusal never created a builder or ran user code.
-    if (error instanceof SandboxPlacementRefused) await hosting.releases.waivePlacementRefusal(release)
-    throw error
-  })
+  let sandboxId: string
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      ({ sandboxId } = await sandboxes.createSandbox(builderActor, {
+        template, projectId: release.project_id, exposure: 'restricted', autoPause: false,
+        timeoutSeconds: lifetime, metadata: { corevelosHostedRelease: release.id },
+      }, true))
+      break
+    } catch (error) {
+      // A definite scheduler refusal never created a builder or ran user code.
+      if (error instanceof SandboxPlacementRefused) {
+        await hosting.releases.waivePlacementRefusal(release)
+        throw error
+      }
+      // Cubestor NVMe attach failures are transient node-level faults. Retry a
+      // bounded number of times before consuming the build attempt.
+      if (attempt >= 3 || signal.aborted || !isTransientBuilderProvisioningError(error)) throw error
+      if (!await hosting.releases.ownsDeployment(release)) return
+      await delay(1_000 * attempt, undefined, { signal })
+    }
+  }
   try {
     if (!await record(sandboxId)) return
     const run = (command: string, timeoutMs = 8000) =>

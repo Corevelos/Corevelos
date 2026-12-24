@@ -170,3 +170,61 @@ test('source builds fail fast when the builder guest stays unreachable instead o
     await schema.drop()
   }
 })
+
+test('source builds retry transient builder provisioning failures and succeed', async () => {
+  const schema = await createOssSchemaDb({ connectionString: TEST_DB_URL })
+  class FlakyBuilderDriver extends BuilderDriver {
+    createAttempts = 0
+    override async create(options: Parameters<InMemorySandboxDriver['create']>[0]) {
+      this.createAttempts += 1
+      if (this.createAttempts <= 2) {
+        throw new AppError(
+          502,
+          'upstream_error',
+          `create sandbox from template ${options.template}: 500: CubeMaster returned error code 130545: ` +
+            'cubestorcli nvme connect nqn.2026-11.io.cubestor:test: Input/output error: exit status 1',
+        )
+      }
+      return super.create(options)
+    }
+  }
+  const driver = new FlakyBuilderDriver()
+  const cube = await startInMemoryCubeDouble(driver)
+  const env: NodeJS.ProcessEnv = {
+    NODE_ENV: 'test', COREVELOS_AUTH_MODE: 'local', DATABASE_URL: TEST_DB_URL, DATABASE_SCHEMA: schema.schema,
+    E2B_API_URL: cube.baseUrl, E2B_API_KEY: 'oss-test-cube-key', PUBLIC_API_URL: 'http://localhost:8787',
+    CUBE_TEMPLATE_ID: 'tpl-builder', COREVELOS_AUTO_SYNC_TEMPLATES: 'false',
+  }
+  const config = parseOssConfig(env)
+  const app = await createOssApp({ config, env, db: schema.db, ownsDb: false, driver, cubeApi: cube.client, logger: false })
+  const settings = readHostingEnv({
+    HOSTING_ENABLED: 'true', HOSTING_DOMAIN: 'hosted.example', HOSTING_CONNECT_HOST: 'connect.hosted.example',
+    HOSTING_EDGE_TOKEN: randomBytes(32).toString('base64url'), HOSTING_DNS_MODE: 'wildcard', HOSTING_RELEASES_ENABLED: 'true',
+    HOSTING_RELEASE_DOCKER_TEMPLATE: 'tpl-runner', HOSTING_BUILD_TEMPLATE: 'tpl-builder',
+    HOSTING_BUILD_REGISTRY_NAMESPACE: 'registry.example.com/builds',
+    HOSTING_BUILD_REGISTRY_USERNAME: 'robot', HOSTING_BUILD_REGISTRY_PASSWORD: 'registry-password',
+    HOSTING_BUILD_RAILPACK_FRONTEND: `ghcr.io/railwayapp/railpack-frontend@sha256:${'b'.repeat(64)}`,
+    HOSTING_BUILD_CACHE_ENABLED: 'false',
+  })!
+  const hosting = new HostingService(schema.db, app.projects, settings)
+  try {
+    await runOssBootstrap({ db: schema.db, keys: app.keys, projects: app.projects, config })
+    const project = await app.projects.getOrCreateDefault('personal', OSS_LOCAL_SUBJECT_ID)
+    const actor = { sub: OSS_LOCAL_SUBJECT_ID, claims: {} }
+    const service = await hosting.create(actor, { name: 'flaky-builder-app', projectId: project.id, mode: 'worker' })
+    const spec = HostedReleaseSpecSchema.parse({ source: { kind: 'github', repository: 'example/app', ref: 'main', builder: 'dockerfile', dockerfile: 'Dockerfile' } })
+    await hosting.releases.enqueue(actor, service.id, randomUUID(), spec)
+    const release = (await hosting.releases.claim(true))!
+
+    await assert.rejects(
+      buildHostedSource(settings, hosting, app.sandboxes, release, releaseActor(release),
+        new AbortController().signal, async () => undefined, null, 86_400, { unreachableTimeoutMs: 120, pollIntervalMs: 30 }),
+      (error: Error) => error instanceof SourceBuildError && error.message.includes('stopped by test'),
+    )
+    assert.equal(driver.createAttempts, 3, 'two transient failures were retried and the third create succeeded')
+  } finally {
+    await app.close()
+    await cube.close()
+    await schema.drop()
+  }
+})

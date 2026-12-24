@@ -1284,7 +1284,7 @@ export class HostingService {
       cpu?: number | null
       memory?: number | null
       rootfsSize?: string | null
-      autoDeploy: boolean
+      autoDeploy?: boolean
       prPreviews?: boolean
       waitForCi?: boolean
       cancelInProgress?: boolean
@@ -1308,7 +1308,7 @@ export class HostingService {
         (service_id, installation_id, repository, branch, directory, builder, dockerfile, readiness_path, command, auto_deploy,
          pr_previews, actor_sub, organization_id, key_id, actor_role, updated_at, target_port, cpu, memory, rootfs_size,
          wait_for_ci, cancel_in_progress, build_paths, ignored_paths)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,COALESCE($11,false),$12,$13,$14,$15,now(),$16,$18,$20,$22,
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,COALESCE($10,true),COALESCE($11,false),$12,$13,$14,$15,now(),$16,$18,$20,$22,
          COALESCE($24,false),COALESCE($25,false),COALESCE($26::text[],'{}'::text[]),COALESCE($27::text[],'{}'::text[]))
        ON CONFLICT (service_id) DO UPDATE SET
         installation_id=excluded.installation_id,
@@ -1323,7 +1323,7 @@ export class HostingService {
         memory=CASE WHEN $21 THEN excluded.memory ELSE hosting_service_sources.memory END,
         rootfs_size=CASE WHEN $23 THEN excluded.rootfs_size ELSE hosting_service_sources.rootfs_size END,
         command=excluded.command,
-        auto_deploy=excluded.auto_deploy,
+        auto_deploy=COALESCE($10,hosting_service_sources.auto_deploy),
         pr_previews=COALESCE($11,hosting_service_sources.pr_previews),
         wait_for_ci=CASE WHEN $28 THEN excluded.wait_for_ci ELSE hosting_service_sources.wait_for_ci END,
         cancel_in_progress=CASE WHEN $29 THEN excluded.cancel_in_progress ELSE hosting_service_sources.cancel_in_progress END,
@@ -1338,7 +1338,7 @@ export class HostingService {
       [
         serviceId, input.installationId, input.repository, input.branch,
         input.directory ?? null, input.builder, input.dockerfile ?? null,
-        input.readinessPath ?? null, input.command ? JSON.stringify(input.command) : null, input.autoDeploy,
+        input.readinessPath ?? null, input.command ? JSON.stringify(input.command) : null, input.autoDeploy ?? null,
         input.prPreviews ?? null,
         actor.sub, actor.organizationId ?? null, actor.apiKeyId ?? null, actor.role ?? null,
         input.targetPort == null ? null : JSON.stringify(input.targetPort), input.targetPort !== undefined,

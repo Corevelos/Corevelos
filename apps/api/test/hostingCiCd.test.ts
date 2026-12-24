@@ -301,3 +301,43 @@ test('cancel-in-progress supersedes in-flight push deployments only when the sou
     await h.cleanup()
   }
 })
+
+test('PUT /source preserves autoDeploy, prPreviews and CI/CD settings when optional fields are omitted', async () => {
+  const h = await startCiCdHarness()
+  try {
+    const { createService } = await setup(h)
+    const serviceId = await createService('source-preserve')
+    const initial = await h.app.inject({
+      method: 'PUT', url: `/api/v1/hosting/services/${serviceId}/source`, headers: h.apiKeyHeaders,
+      payload: {
+        installationId: 42, repository: 'acme/web', branch: 'main', builder: 'dockerfile',
+        dockerfile: 'Dockerfile', readinessPath: '/health', autoDeploy: false, prPreviews: true,
+        waitForCi: true, cancelInProgress: true,
+        buildPaths: ['apps/**'], ignoredPaths: ['**/*.md'],
+      },
+    })
+    assert.equal(initial.statusCode, 200, initial.body)
+
+    const updated = await h.app.inject({
+      method: 'PUT', url: `/api/v1/hosting/services/${serviceId}/source`, headers: h.apiKeyHeaders,
+      payload: { installationId: 42, repository: 'acme/web', branch: 'main' },
+    })
+    assert.equal(updated.statusCode, 200, updated.body)
+    const source = updated.json() as {
+      autoDeploy: boolean
+      prPreviews: boolean
+      waitForCi: boolean
+      cancelInProgress: boolean
+      buildPaths: string[]
+      ignoredPaths: string[]
+    }
+    assert.equal(source.autoDeploy, false, 'omitted autoDeploy must preserve the stored value')
+    assert.equal(source.prPreviews, true, 'omitted prPreviews must preserve the stored value')
+    assert.equal(source.waitForCi, true)
+    assert.equal(source.cancelInProgress, true)
+    assert.deepEqual(source.buildPaths, ['apps/**'])
+    assert.deepEqual(source.ignoredPaths, ['**/*.md'])
+  } finally {
+    await h.cleanup()
+  }
+})

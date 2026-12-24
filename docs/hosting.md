@@ -207,10 +207,13 @@ origin, so the printed URL is always absolute even when `PUBLIC_API_URL` is unse
 
 With `waitForCi: true` on a GitHub source, push- and pull-request-triggered releases are enqueued in `queued`
 state behind a durable CI gate. The release is not claimable by the deployment runner until the gate passes.
-Subscribe the GitHub App to `check_run`, `check_suite` and `status` webhook events so gates advance as soon as
-checks finish; the deployment runner also re-evaluates gates whose last check is more than 10 seconds old as a
+The GitHub App needs repository permission **Checks: Read-only** (used to read check runs and to make the check
+events available) and subscriptions to `check_run`, `check_suite` and `status` webhook events so gates advance as
+soon as checks finish; adding that permission requires existing installation owners to approve the updated
+permissions. The deployment runner also re-evaluates gates whose last check is more than 10 seconds old as a
 fallback for missed webhooks. Without those event subscriptions, gates still resolve through the poller within
-roughly 10 seconds of GitHub reporting a result.
+roughly 10 seconds of GitHub reporting a result. Without `Checks: Read-only`, the check-runs API call is rejected
+and gates remain pending until their deadline.
 
 Verdict rules (evaluated by reading every check run and commit status on the head commit from the GitHub API —
 the webhook conclusion itself is not trusted as the complete picture):

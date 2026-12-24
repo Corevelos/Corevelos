@@ -10,7 +10,11 @@ import { request as requestHttp } from 'node:http'
 import { request as requestHttps } from 'node:https'
 import { BlockList, isIP } from 'node:net'
 
-const NON_PUBLIC = new BlockList()
+// Keep IPv4 and IPv6 ranges in separate lists. Node's BlockList maps IPv4
+// lookups into the IPv4-mapped IPv6 range when `::ffff:0:0/96` is present in
+// the same list, which makes every public IPv4 address look blocked.
+const NON_PUBLIC_V4 = new BlockList()
+const NON_PUBLIC_V6 = new BlockList()
 
 for (const [network, prefix] of [
   ['0.0.0.0', 8],
@@ -28,7 +32,7 @@ for (const [network, prefix] of [
   ['224.0.0.0', 4],
   ['240.0.0.0', 4],
 ] as const) {
-  NON_PUBLIC.addSubnet(network, prefix, 'ipv4')
+  NON_PUBLIC_V4.addSubnet(network, prefix, 'ipv4')
 }
 
 for (const [network, prefix] of [
@@ -50,7 +54,7 @@ for (const [network, prefix] of [
   ['fe80::', 10],
   ['ff00::', 8],
 ] as const) {
-  NON_PUBLIC.addSubnet(network, prefix, 'ipv6')
+  NON_PUBLIC_V6.addSubnet(network, prefix, 'ipv6')
 }
 
 export class UnsafeWebhookDestinationError extends Error {
@@ -64,9 +68,10 @@ function bareHostname(hostname: string): string {
   return hostname.startsWith('[') && hostname.endsWith(']') ? hostname.slice(1, -1) : hostname
 }
 
-function assertPublicAddress(address: string, family: 4 | 6, allowPrivateNetwork: boolean): void {
+export function assertPublicAddress(address: string, family: 4 | 6, allowPrivateNetwork: boolean): void {
   if (allowPrivateNetwork) return
-  if (NON_PUBLIC.check(address, family === 4 ? 'ipv4' : 'ipv6')) {
+  const blockList = family === 4 ? NON_PUBLIC_V4 : NON_PUBLIC_V6
+  if (blockList.check(address, family === 4 ? 'ipv4' : 'ipv6')) {
     throw new UnsafeWebhookDestinationError('Webhook destination resolved to a non-public network address.')
   }
 }
