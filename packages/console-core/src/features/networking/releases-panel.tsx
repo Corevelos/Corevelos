@@ -18,7 +18,7 @@ import {
   Rocket,
   Terminal,
 } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Alert } from '../../components/ui/alert'
 import { Button } from '../../components/ui/button'
 import { CopyButton } from '../../components/ui/copy-button'
@@ -33,6 +33,7 @@ import { useConsoleFeatures, useConsoleSlots, useUsageGuard } from '../../runtim
 import { ConsoleLink } from '../../runtime/console-link'
 import { useConsoleSessionStore } from '../../runtime/session-bridge'
 import { formatAbsolute, formatRelative, truncateId } from '../../lib/format'
+import { parseHostedPathFilterInput } from '../../lib/hosting'
 import {
   formatReleaseHeading,
   formatReleaseTrigger,
@@ -94,6 +95,78 @@ export function releaseStatusMeta(release: Pick<HostedRelease, 'status' | 'build
   }
 }
 
+/**
+ * Edits the source's monorepo build path filters. Both fields hold
+ * comma-separated repository-relative globs; saving sends the parsed arrays.
+ */
+function SourceFilterFields({
+  sourceConfig,
+  pending,
+  onSave,
+}: {
+  sourceConfig: NonNullable<HostedService['sourceConfig']>
+  pending: boolean
+  onSave: (patch: { buildPaths: string[]; ignoredPaths: string[] }) => void
+}) {
+  const buildKey = sourceConfig.buildPaths.join(',')
+  const ignoredKey = sourceConfig.ignoredPaths.join(',')
+  const [buildPaths, setBuildPaths] = useState(sourceConfig.buildPaths.join(', '))
+  const [ignoredPaths, setIgnoredPaths] = useState(sourceConfig.ignoredPaths.join(', '))
+  useEffect(() => {
+    setBuildPaths(sourceConfig.buildPaths.join(', '))
+    setIgnoredPaths(sourceConfig.ignoredPaths.join(', '))
+  }, [buildKey, ignoredKey])
+
+  const nextBuild = parseHostedPathFilterInput(buildPaths)
+  const nextIgnored = parseHostedPathFilterInput(ignoredPaths)
+  const dirty = nextBuild.join('\n') !== sourceConfig.buildPaths.join('\n') ||
+    nextIgnored.join('\n') !== sourceConfig.ignoredPaths.join('\n')
+
+  return (
+    <div className="mt-2.5 space-y-2">
+      <div>
+        <p className="text-xs font-medium text-text-secondary">Build path filters</p>
+        <p className="text-text-muted text-xs">
+          Optional repository-relative globs, comma-separated. A push deploys only when a changed file
+          matches an included path and no ignored path; ignored paths win. Leave both empty to deploy on
+          every push.
+        </p>
+      </div>
+      <div className="grid gap-2 sm:grid-cols-2">
+        <label className="space-y-1 text-xs text-text-secondary">
+          <span>Only deploy when these paths change</span>
+          <Input
+            value={buildPaths}
+            onChange={(event) => setBuildPaths(event.target.value)}
+            placeholder="apps/web/**, packages/shared/**"
+            aria-label="Included build path filters"
+            spellCheck={false}
+          />
+        </label>
+        <label className="space-y-1 text-xs text-text-secondary">
+          <span>Never deploy for these paths</span>
+          <Input
+            value={ignoredPaths}
+            onChange={(event) => setIgnoredPaths(event.target.value)}
+            placeholder="docs/**, README.md"
+            aria-label="Ignored build path filters"
+            spellCheck={false}
+          />
+        </label>
+      </div>
+      <Button
+        size="sm"
+        variant="secondary"
+        disabled={!dirty || pending}
+        loading={pending}
+        onClick={() => onSave({ buildPaths: nextBuild, ignoredPaths: nextIgnored })}
+      >
+        Save path filters
+      </Button>
+    </div>
+  )
+}
+
 export function ReleasesPanel({
   service,
   releaseTargetPortsAvailable,
@@ -151,7 +224,14 @@ export function ReleasesPanel({
   })
 
   const toggleSourceOption = useMutation({
-    mutationFn: (patch: { autoDeploy?: boolean; prPreviews?: boolean }) => {
+    mutationFn: (patch: {
+      autoDeploy?: boolean
+      prPreviews?: boolean
+      waitForCi?: boolean
+      cancelInProgress?: boolean
+      buildPaths?: string[]
+      ignoredPaths?: string[]
+    }) => {
       const src = service.sourceConfig!
       return updateHostedServiceSource(service.id, {
         installationId: src.installationId,
@@ -162,10 +242,12 @@ export function ReleasesPanel({
         dockerfile: src.dockerfile,
         readinessPath: src.readinessPath,
         command: src.command,
-        ...(src.cpu !== undefined ? { cpu: src.cpu } : {}),
-        ...(src.memory !== undefined ? { memory: src.memory } : {}),
         autoDeploy: patch.autoDeploy ?? src.autoDeploy,
         prPreviews: patch.prPreviews ?? src.prPreviews,
+        waitForCi: patch.waitForCi ?? src.waitForCi,
+        cancelInProgress: patch.cancelInProgress ?? src.cancelInProgress,
+        buildPaths: patch.buildPaths ?? src.buildPaths,
+        ignoredPaths: patch.ignoredPaths ?? src.ignoredPaths,
       })
     },
     onSuccess: invalidate,
@@ -302,25 +384,50 @@ export function ReleasesPanel({
         </div>
 
         {sourceConfig ? (
-          <div className="mt-3 flex flex-wrap items-center gap-x-6 gap-y-2 border-t border-border-subtle pt-2.5">
-            <label className="flex items-center gap-2 text-xs text-text-secondary">
-              <Switch
-                checked={sourceConfig.autoDeploy}
-                disabled={toggleSourceOption.isPending}
-                onCheckedChange={(checked) => toggleSourceOption.mutate({ autoDeploy: checked })}
-                aria-label="Auto-deploy on push"
-              />
-              <span>Auto-deploy on push</span>
-            </label>
-            <label className="flex items-center gap-2 text-xs text-text-secondary">
-              <Switch
-                checked={sourceConfig.prPreviews}
-                disabled={toggleSourceOption.isPending}
-                onCheckedChange={(checked) => toggleSourceOption.mutate({ prPreviews: checked })}
-                aria-label="Pull request previews"
-              />
-              <span>Pull request previews</span>
-            </label>
+          <div className="mt-3 border-t border-border-subtle pt-2.5">
+            <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
+              <label className="flex items-center gap-2 text-xs text-text-secondary">
+                <Switch
+                  checked={sourceConfig.autoDeploy}
+                  disabled={toggleSourceOption.isPending}
+                  onCheckedChange={(checked) => toggleSourceOption.mutate({ autoDeploy: checked })}
+                  aria-label="Auto-deploy on push"
+                />
+                <span>Auto-deploy on push</span>
+              </label>
+              <label className="flex items-center gap-2 text-xs text-text-secondary">
+                <Switch
+                  checked={sourceConfig.prPreviews}
+                  disabled={toggleSourceOption.isPending}
+                  onCheckedChange={(checked) => toggleSourceOption.mutate({ prPreviews: checked })}
+                  aria-label="Pull request previews"
+                />
+                <span>Pull request previews</span>
+              </label>
+              <label className="flex items-center gap-2 text-xs text-text-secondary">
+                <Switch
+                  checked={sourceConfig.waitForCi}
+                  disabled={toggleSourceOption.isPending}
+                  onCheckedChange={(checked) => toggleSourceOption.mutate({ waitForCi: checked })}
+                  aria-label="Wait for GitHub checks"
+                />
+                <span>Wait for GitHub checks</span>
+              </label>
+              <label className="flex items-center gap-2 text-xs text-text-secondary">
+                <Switch
+                  checked={sourceConfig.cancelInProgress}
+                  disabled={toggleSourceOption.isPending}
+                  onCheckedChange={(checked) => toggleSourceOption.mutate({ cancelInProgress: checked })}
+                  aria-label="Cancel in-progress deploy on push"
+                />
+                <span>Cancel in-progress on push</span>
+              </label>
+            </div>
+            <SourceFilterFields
+              sourceConfig={sourceConfig}
+              pending={toggleSourceOption.isPending}
+              onSave={(patch) => toggleSourceOption.mutate(patch)}
+            />
           </div>
         ) : null}
 

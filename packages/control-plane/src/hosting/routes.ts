@@ -1,4 +1,5 @@
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod'
+import type { FastifyReply } from 'fastify'
 import { readFile } from 'node:fs/promises'
 import { z } from 'zod'
 import {
@@ -14,11 +15,13 @@ import {
   HostedGitHubRepositoryNameSchema, HostedPortSuggestionRequestSchema, HostedPortSuggestionSchema, HostedPublicGitHubRepoSchema,
   ResolveHostedImageRequestSchema, ResolveHostedImageResponseSchema,
   CatalogAppIdSchema, CatalogDeploymentSchema, DeployCatalogAppSchema, HostedCatalogSchema,
+  HostedDeployHookStatusSchema, HostedDeployHookRotateResponseSchema, TriggerHostedDeploySchema,
+  HostedDeployHookTriggerResponseSchema,
 } from '@corevelos/contract'
 import { requireUser, type AuthActor } from '../ports/auth.js'
 import { noopResourcePolicyHooks, type ResourcePolicyHooks } from '../ports/policy.js'
 import type { HostingEdgeDnsAdapter, HostingImageReclaimer } from '../ports/hosting.js'
-import { AppError, conflict, forbidden, notFound } from '../errors.js'
+import { AppError, badRequest, conflict, forbidden, notFound } from '../errors.js'
 import type { Db } from '../db/pool.js'
 import type { HostingConfig } from './config.js'
 import { edgeAuthorized, edgeQuery, edgeResult, HostingService } from './service.js'
@@ -49,7 +52,9 @@ export const hostingRoutes: FastifyPluginAsyncZod<{
   edgeDns?: HostingEdgeDnsAdapter
   imageReclaims?: HostingImageReclaimer
   maxSandboxTimeoutSeconds?: number
-}> = async (app, { db, hosting, services: providedServices, policy: providedPolicy, edgeDns, imageReclaims, maxSandboxTimeoutSeconds }) => {
+  /** Public API origin used to build user-facing deploy hook URLs; falls back to the request origin. */
+  publicApiUrl?: string
+}> = async (app, { db, hosting, services: providedServices, policy: providedPolicy, edgeDns, imageReclaims, maxSandboxTimeoutSeconds, publicApiUrl }) => {
   const policy: ResourcePolicyHooks = providedPolicy ?? app.policy ?? noopResourcePolicyHooks
   const services = providedServices ?? new HostingService(db, app.projects, hosting, {
     policy,
@@ -99,6 +104,56 @@ export const hostingRoutes: FastifyPluginAsyncZod<{
         throw error
       }
     }) }
+  })
+
+  // Deploy hooks are unauthenticated by design: the secret URL is the
+  // credential an external CI system holds. Only the token's SHA-256 digest
+  // is stored, and unknown, revoked and deleted-service hooks all answer the
+  // same 404.
+  const deployHookParams = z.object({ token: z.string().min(1).max(200) })
+  const triggerDeployHook = async (token: string, rawInput: unknown, reply: FastifyReply) => {
+    const parsed = TriggerHostedDeploySchema.safeParse(rawInput ?? {})
+    if (!parsed.success) {
+      throw badRequest(parsed.error.issues[0]?.message ?? 'Invalid deploy hook request.')
+    }
+    const { release, actor } = await services.triggerDeployHook(token, parsed.data)
+    app.audit.record(actor, {
+      action: 'hosting.deploy_hook.trigger',
+      resourceType: 'hosted_service',
+      resourceId: release.serviceId,
+      details: {
+        releaseId: release.id,
+        ...(parsed.data.ref !== undefined ? { ref: parsed.data.ref } : {}),
+        ...(parsed.data.image !== undefined ? { image: parsed.data.image } : {}),
+      },
+    })
+    reply.header('Cache-Control', 'no-store')
+    return reply.code(202).send({ serviceId: release.serviceId, releaseId: release.id, status: release.status })
+  }
+  app.post('/deploy-hooks/:token', {
+    bodyLimit: 4096,
+    config: { rateLimit: { max: 60, timeWindow: '1 minute' } },
+    schema: { hide: true, params: deployHookParams, response: { 202: HostedDeployHookTriggerResponseSchema } },
+  }, (request, reply) => {
+    const pick = (value: unknown) => {
+      if (value === null || typeof value !== 'object' || Array.isArray(value)) return {}
+      const record = value as Record<string, unknown>
+      return Object.fromEntries(['ref', 'image', 'requestId']
+        .filter(key => record[key] !== undefined).map(key => [key, record[key]]))
+    }
+    return triggerDeployHook(request.params.token, { ...pick(request.query), ...pick(request.body) }, reply)
+  })
+  app.get('/deploy-hooks/:token', {
+    config: { rateLimit: { max: 60, timeWindow: '1 minute' } },
+    schema: { hide: true, params: deployHookParams, response: { 202: HostedDeployHookTriggerResponseSchema } },
+  }, (request, reply) => {
+    const pick = (value: unknown) => {
+      if (value === null || typeof value !== 'object' || Array.isArray(value)) return {}
+      const record = value as Record<string, unknown>
+      return Object.fromEntries(['ref', 'image', 'requestId']
+        .filter(key => record[key] !== undefined).map(key => [key, record[key]]))
+    }
+    return triggerDeployHook(request.params.token, pick(request.query), reply)
   })
 
   await app.register(async management => {
@@ -319,6 +374,10 @@ export const hostingRoutes: FastifyPluginAsyncZod<{
           rootfsSize: request.body.spec.rootfsSize ?? null,
           autoDeploy: request.body.autoDeploy ?? true,
           ...(request.body.prPreviews !== undefined ? { prPreviews: request.body.prPreviews } : {}),
+          ...(request.body.waitForCi !== undefined ? { waitForCi: request.body.waitForCi } : {}),
+          ...(request.body.cancelInProgress !== undefined ? { cancelInProgress: request.body.cancelInProgress } : {}),
+          ...(request.body.buildPaths !== undefined ? { buildPaths: request.body.buildPaths } : {}),
+          ...(request.body.ignoredPaths !== undefined ? { ignoredPaths: request.body.ignoredPaths } : {}),
         })
       }
       app.audit.record(actor, { action: 'hosting.release.create', resourceType: 'hosted_service', resourceId: service.id,
@@ -386,6 +445,45 @@ export const hostingRoutes: FastifyPluginAsyncZod<{
       app.audit.record(actor, { action: 'hosting.source.update', resourceType: 'hosted_service', resourceId: request.params.id,
         details: { repository: saved.repository, branch: saved.branch, autoDeploy: saved.autoDeploy } })
       return saved
+    })
+    // The secret URL points at the hosting plugin's own prefix; derive it from
+    // the management route instead of assuming a fixed API mount point.
+    const deployHookUrl = (request: { url: string; protocol: string; host: string }, token: string) => {
+      const marker = request.url.indexOf('/services/')
+      const prefix = marker >= 0 ? request.url.slice(0, marker) : ''
+      // PUBLIC_API_URL is optional in self-hosted/Cloud configs; a blank value
+      // must fall back to the request origin instead of producing a relative URL.
+      const configuredOrigin = publicApiUrl?.trim()
+      const origin = (configuredOrigin || `${request.protocol}://${request.host}`).replace(/\/+$/, '')
+      return `${origin}${prefix}/deploy-hooks/${token}`
+    }
+    const requireDeployHookManager = async (actor: AuthActor, serviceId: string) => {
+      const service = await services.get(actor, serviceId)
+      if (!await canManageEnvironment(actor, service.projectId)) {
+        throw forbidden('Sign in as a project administrator or owner to manage deploy hooks.')
+      }
+      return service
+    }
+    routes.get('/services/:id/deploy-hook', {
+      schema: { tags, security, params, response: { 200: HostedDeployHookStatusSchema } },
+    }, async request => ({ hook: await services.getDeployHook(requireUser(request), request.params.id) }))
+    routes.put('/services/:id/deploy-hook', {
+      schema: { tags, security, params, response: { 200: HostedDeployHookRotateResponseSchema } },
+    }, async request => {
+      const actor = requireUser(request)
+      await requireDeployHookManager(actor, request.params.id)
+      const { hook, token } = await services.rotateDeployHook(actor, request.params.id)
+      app.audit.record(actor, { action: 'hosting.deploy_hook.rotate', resourceType: 'hosted_service', resourceId: request.params.id })
+      return { ...hook, url: deployHookUrl(request, token) }
+    })
+    routes.delete('/services/:id/deploy-hook', {
+      schema: { tags, security, params },
+    }, async (request, reply) => {
+      const actor = requireUser(request)
+      await requireDeployHookManager(actor, request.params.id)
+      await services.revokeDeployHook(actor, request.params.id)
+      app.audit.record(actor, { action: 'hosting.deploy_hook.revoke', resourceType: 'hosted_service', resourceId: request.params.id })
+      return reply.code(204).send()
     })
     routes.delete('/services/:id/source', {
       schema: { tags, security, params },

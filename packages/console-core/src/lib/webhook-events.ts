@@ -19,6 +19,10 @@ export const WEBHOOK_EVENT_LABELS: Readonly<Record<WebhookEventType, string>> = 
   'snapshot.created': 'Snapshot created',
   'schedule.fired': 'Schedule fired',
   'schedule.failed': 'Schedule failed',
+  'hosting.release.queued': 'Deployment queued',
+  'hosting.release.succeeded': 'Deployment succeeded',
+  'hosting.release.failed': 'Deployment failed',
+  'hosting.release.cancelled': 'Deployment cancelled',
   'database.created': 'Database created',
   'database.paused': 'Database paused',
   'database.resumed': 'Database resumed',
@@ -85,6 +89,14 @@ export const WEBHOOK_EVENT_DESCRIPTIONS: Readonly<Record<WebhookEventType, strin
     'A scheduled machine was created — the cron expression came due and the create succeeded. The event carries the schedule id and the new machine id.',
   'schedule.failed':
     'A scheduled create was refused — the quota, spend or template-ownership gate spoke. The event carries the schedule id and the reason; the schedule stays enabled.',
+  'hosting.release.queued':
+    'A hosted application deployment was queued — from a push, pull request, deploy hook or manual action. The event carries the service id, release id and trigger.',
+  'hosting.release.succeeded':
+    'A hosted application deployment passed readiness and took traffic. The event carries the service id, release id and trigger.',
+  'hosting.release.failed':
+    'A hosted application deployment failed while building or starting. The event carries the service id, release id and a failure summary.',
+  'hosting.release.cancelled':
+    'A hosted application deployment was cancelled or superseded by a newer one before taking traffic. The event carries the service id, release id and trigger.',
   'database.created':
     'A managed PostgreSQL database finished provisioning and is ready to accept connections.',
   'database.paused':

@@ -154,6 +154,8 @@ export function formatReleaseTrigger(trigger: HostedRelease['trigger']): string 
       return 'Automatic recovery'
     case 'resize':
       return 'Resized machine'
+    case 'deploy_hook':
+      return 'Deploy hook trigger'
     case 'manual':
     default:
       return 'Manual deployment'

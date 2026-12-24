@@ -86,7 +86,7 @@ Every number below comes from unedited logs and zero-dependency Python 3 harness
 | **AI Coding Agents & Computer Use** | Give Claude Code, Codex, Cursor, or custom agents an isolated Linux shell or desktop over SDK or `/mcp`. |
 | **Parallel Evals & RLVR Grading** | Launch 50–250+ concurrent MicroVMs for SWE-bench or code grading with bounded admission, metadata grouping, and one-click `bulk-kill`. |
 | **Untrusted Code Execution** | Run LLM- or user-generated Python, JS, and shell code safely with live output streaming, file I/O, and strict egress rules. |
-| **App Hosting & PR Previews** | Deploy Dockerfiles, Railpack repos, or OCI images with wildcard DNS, encrypted env vars, and zero-downtime rollbacks. |
+| **App Hosting & PR Previews** | Deploy Dockerfiles, Railpack repos, or OCI images with wildcard DNS, encrypted env vars, zero-downtime rollbacks, secret deploy hooks, monorepo build path filters, wait-for-CI gating, and deployment webhooks. |
 | **Embedded Dev Environments** | Embed live browser terminals and signed private port previews into your own app using short-lived scoped tokens. |
 
 ---
@@ -96,7 +96,7 @@ Every number below comes from unedited logs and zero-dependency Python 3 harness
 - **MicroVM Sandboxes & Parallel Scale** — Boot dozens to hundreds of concurrent Linux VMs with live CPU/RAM sizing (`S`–`XXL`), WebSocket PTY terminals, file transfer/watch, and L7 egress policies. ([Parallel Evals](./docs/parallel-evals.md))
 - **Auto-Pause, Transparent Wake & Private Previews** — Freeze idle sandboxes automatically, wake transparently on incoming HTTP/SDK traffic, and share signed per-port preview URLs. ([Previews & Lifecycle](./docs/previews-and-lifecycle.md))
 - **Custom Templates, Snapshots & Volumes** — Build MicroVM templates from standard Docker/OCI images (with automatic guest-agent injection), roll back live snapshots, and mount persistent volumes across runs.
-- **Built-In App Hosting & Catalog** — Ship web services and workers from GitHub, Dockerfiles, Railpack, or the 1-click App Catalog with wildcard DNS and release rollbacks. ([App Hosting](./docs/hosting.md))
+- **Built-In App Hosting & Catalog** — Ship web services and workers from GitHub, Dockerfiles, Railpack, or the 1-click App Catalog with wildcard DNS, release rollbacks, deploy hooks, monorepo path filters, wait-for-CI gating, signed deployment webhooks, and first-class CLI, TypeScript/Python SDK and MCP support. ([App Hosting](./docs/hosting.md))
 - **Velos AI Agent (BYOC) & Native `/mcp`** — Run an autonomous coding agent in a sandbox using your own encrypted LLM keys (Anthropic, OpenAI, Gemini, OpenRouter, Ollama), or connect external MCP clients with a `cv_...` key. ([Velos Agent](./docs/velos-agent.md) · [MCP](./docs/mcp-and-api-keys.md))
 - **Built-In Auth & Automation** — Local admin login (`scrypt`), expiring scoped API keys, HMAC-signed lifecycle webhooks, and cron-scheduled sandbox runs out of the box.
 
@@ -250,7 +250,7 @@ SDK · CLI · MCP Clients · Web Console (:8787)
 - [Architecture](./docs/architecture.md) — System topology, packages, and extension ports
 - [Parallel Evals](./docs/parallel-evals.md) — Concurrent MicroVMs, admission control, and `bulk-kill`
 - [Previews & Lifecycle](./docs/previews-and-lifecycle.md) — Auto-pause/wake, signed preview URLs, and scoped browser tokens
-- [App Hosting](./docs/hosting.md) — Wildcard DNS, releases, encrypted env vars, and GitHub previews
+- [App Hosting](./docs/hosting.md) — Wildcard DNS, releases, encrypted env vars, GitHub previews, deploy hooks, path filters, wait-for-CI, and deployment webhooks
 - [Velos AI Agent (BYOC)](./docs/velos-agent.md) — Encrypted Bring-Your-Own-Credentials LLM configuration
 - [MCP & API Keys](./docs/mcp-and-api-keys.md) — Scoped API keys (`cv_...`) and connecting coding agents to `/mcp`
 - [Agent Skills](./docs/agent-skills.md) — Portable `agentskills.io` playbooks via `npx skills add`, CLI, and MCP (`SEP-2640`)

@@ -35,7 +35,8 @@ export const HostedRuntimeTemplateBoundsSchema = z.object({
 })
 export type HostedRuntimeTemplateBounds = z.infer<typeof HostedRuntimeTemplateBoundsSchema>
 const releaseStatus = z.enum(['queued', 'deploying', 'active', 'retired', 'failed', 'cancelled'])
-export const HostedReleaseTriggerSchema = z.enum(['manual', 'push', 'pull_request', 'rollback', 'recovery', 'resize'])
+export const HostedReleaseStatusSchema = releaseStatus
+export const HostedReleaseTriggerSchema = z.enum(['manual', 'push', 'pull_request', 'rollback', 'recovery', 'resize', 'deploy_hook'])
 const ReleaseCommandSchema = z.array(z.string().min(1).max(2048).regex(/^[^\u0000]*$/)).min(1).max(32)
 export const HostedImageReferenceSchema = z.string().max(512)
   .regex(/^[a-z0-9][a-z0-9._:/-]*@sha256:[a-f0-9]{64}$/, 'Use an OCI image pinned by SHA-256 digest.')
@@ -69,6 +70,49 @@ export const HostedPublicGitHubRepoSchema = z.object({
   repository: HostedGitHubRepositoryNameSchema,
   defaultBranch: gitRef,
 })
+
+/**
+ * A repository-relative glob for build path filters.
+ *
+ * Supported wildcards: `?` one character within a segment, `*` any characters
+ * within one path segment, `**` as a complete path segment (zero or more
+ * segments), and `[abc]` / `[!abc]` / `[lo-hi]` character classes. Patterns
+ * use forward slashes relative to the repository root and never contain `.`
+ * or `..` segments.
+ */
+export function hostedPathPatternError(value: string): string | undefined {
+  if (!value) return 'Enter a repository-relative path pattern.'
+  if (/[\u0000-\u001f\u007f]/.test(value)) return 'Path patterns cannot contain control characters.'
+  if (value.startsWith('/')) return 'Path patterns are relative to the repository root, without a leading slash.'
+  if (value.includes('\\')) return 'Use forward slashes in path patterns.'
+  const segments = value.split('/')
+  if (segments.some(segment => segment === '' || segment === '.' || segment === '..')) {
+    return 'Use non-empty path segments and no single or double dots.'
+  }
+  if (segments.some(segment => segment.includes('**') && segment !== '**')) {
+    return 'Use ** only as a complete path segment.'
+  }
+  let index = 0
+  while (index < value.length) {
+    if (value[index] !== '[') {
+      index += 1
+      continue
+    }
+    const close = value.indexOf(']', index + 1)
+    if (close === -1) return 'Close each [ character class with ].'
+    const body = value.slice(index + 1, close)
+    if (!body || body === '!' || body === '^') return 'Character classes must not be empty.'
+    if (body.includes('[')) return 'Character classes cannot be nested.'
+    index = close + 1
+  }
+  return undefined
+}
+
+export const HostedPathPatternSchema = z.string().trim().min(1).max(200)
+  .superRefine((value, context) => {
+    const message = hostedPathPatternError(value)
+    if (message) context.addIssue({ code: 'custom', message })
+  })
 export type HostedPublicGitHubRepo = z.output<typeof HostedPublicGitHubRepoSchema>
 export const GitHubInstallationIdSchema = z.number().int().positive()
 export const HostedGitHubSourceSchema = z.strictObject({
@@ -129,6 +173,14 @@ export const HostedServiceSourceSchema = z.object({
   rootfsSize: RootfsSizeSchema.nullable().optional(),
   autoDeploy: z.boolean(),
   prPreviews: z.boolean(),
+  /** Hold push and pull-request deployments until GitHub checks succeed. */
+  waitForCi: z.boolean(),
+  /** Cancel queued and in-flight deployments when a newer push arrives. */
+  cancelInProgress: z.boolean(),
+  /** Changed files matching any of these patterns trigger a deployment. */
+  buildPaths: z.array(HostedPathPatternSchema),
+  /** Changed files matching any of these patterns never trigger a deployment. */
+  ignoredPaths: z.array(HostedPathPatternSchema),
   updatedAt: z.iso.datetime(),
 })
 export const UpdateHostedServiceSourceSchema = z.strictObject({
@@ -146,6 +198,10 @@ export const UpdateHostedServiceSourceSchema = z.strictObject({
   rootfsSize: RootfsSizeSchema.nullable().optional(),
   autoDeploy: z.boolean().default(true),
   prPreviews: z.boolean().default(false),
+  waitForCi: z.boolean().optional(),
+  cancelInProgress: z.boolean().optional(),
+  buildPaths: z.array(HostedPathPatternSchema).max(50).optional(),
+  ignoredPaths: z.array(HostedPathPatternSchema).max(50).optional(),
 }).refine(source => !source.dockerfile || source.builder !== 'railpack', {
   path: ['dockerfile'], message: 'A Dockerfile path requires the auto or Dockerfile builder.',
 })
@@ -297,6 +353,10 @@ export const CreateHostedReleaseSchema = z.strictObject({
   spec: HostedReleaseSpecSchema,
   autoDeploy: z.boolean().optional(),
   prPreviews: z.boolean().optional(),
+  waitForCi: z.boolean().optional(),
+  cancelInProgress: z.boolean().optional(),
+  buildPaths: z.array(HostedPathPatternSchema).max(50).optional(),
+  ignoredPaths: z.array(HostedPathPatternSchema).max(50).optional(),
 })
 export const RedeployHostedServiceSchema = z.strictObject({
   requestId: z.uuid(),
@@ -362,6 +422,74 @@ export type ResizeHostedService = z.infer<typeof ResizeHostedServiceSchema>
 export type ResizeHostedServiceResponse = z.infer<typeof ResizeHostedServiceResponseSchema>
 export const HostedReleaseListSchema = z.object({ releases: z.array(HostedReleaseSchema), nextCursor: z.uuid().nullable() })
 export const HostedReleaseLogsSchema = z.object({ output: z.string().max(32_768) })
+
+/** The 43-character base64url secret used as the path segment of a deploy hook URL. */
+export const hostedDeployHookTokenPattern = /^[A-Za-z0-9_-]{43}$/
+export const HostedDeployHookTokenSchema = z.string().regex(hostedDeployHookTokenPattern, 'Use a 43-character deploy hook token.')
+
+/**
+ * Extracts a deploy-hook token from a full deploy hook URL (`…/deploy-hooks/<token>`)
+ * or returns a bare 43-character token unchanged. Returns `undefined` for anything else.
+ *
+ * Clients use this to accept the URL printed by create/rotate without trusting its
+ * origin: the token is always sent to the configured API endpoint, never to the URL's host.
+ */
+export function hostedDeployHookToken(value: string): string | undefined {
+  const trimmed = value.trim()
+  if (!trimmed) return undefined
+  const scheme = /^[a-z][a-z0-9+.-]*:\/\//i.exec(trimmed)
+  if (scheme) {
+    // Browser-safe URL path extraction without depending on a DOM `URL` type.
+    const withoutScheme = trimmed.slice(scheme[0].length)
+    const slash = withoutScheme.indexOf('/')
+    if (slash === -1) return undefined
+    const path = withoutScheme.slice(slash).split(/[?#]/, 1)[0] ?? ''
+    const marker = '/deploy-hooks/'
+    const at = path.lastIndexOf(marker)
+    if (at === -1) return undefined
+    let segment = path.slice(at + marker.length)
+    if (segment.endsWith('/')) segment = segment.slice(0, -1)
+    if (!segment || segment.includes('/')) return undefined
+    let decoded: string
+    try {
+      decoded = decodeURIComponent(segment)
+    } catch {
+      return undefined
+    }
+    return HostedDeployHookTokenSchema.safeParse(decoded).success ? decoded : undefined
+  }
+  return HostedDeployHookTokenSchema.safeParse(trimmed).success ? trimmed : undefined
+}
+
+/**
+ * A hosted service's deploy hook. The secret URL is delivered once on create
+ * or rotate and is never readable again; only the digest is stored.
+ */
+export const HostedDeployHookSchema = z.object({
+  serviceId: HostedServiceIdSchema,
+  createdAt: z.iso.datetime(),
+  rotatedAt: z.iso.datetime().nullable(),
+  lastUsedAt: z.iso.datetime().nullable(),
+})
+export type HostedDeployHook = z.infer<typeof HostedDeployHookSchema>
+export const HostedDeployHookStatusSchema = z.object({ hook: HostedDeployHookSchema.nullable() })
+export const HostedDeployHookRotateResponseSchema = HostedDeployHookSchema.extend({ url: z.url() })
+export const TriggerHostedDeploySchema = z.strictObject({
+  /** Git branch or full commit SHA to deploy (GitHub-backed services only). */
+  ref: gitRef.optional(),
+  /** Pinned OCI image digest to deploy instead of the current source. */
+  image: HostedImageReferenceSchema.optional(),
+  /** Reuse the same UUID when retrying a deploy hook request. */
+  requestId: z.uuid().optional(),
+}).refine(body => body.ref === undefined || body.image === undefined, {
+  message: 'Send a Git ref or a pinned image digest, not both.',
+})
+export type TriggerHostedDeploy = z.infer<typeof TriggerHostedDeploySchema>
+export const HostedDeployHookTriggerResponseSchema = z.object({
+  serviceId: HostedServiceIdSchema,
+  releaseId: z.uuid(),
+  status: HostedReleaseStatusSchema,
+})
 
 export const HostedEnvNameSchema = z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/)
   .refine(name => name !== 'PORT' && !name.startsWith('COREVELOS_'), 'PORT and COREVELOS_* are reserved.')

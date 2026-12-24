@@ -58,6 +58,21 @@ type ReleaseRow = {
 export type ReleaseWork = ReleaseRow & { project_id: string, port: number | null, mode: HostedService['mode'], catalog_app?: string | null, catalog_volume_id?: string | null, active_sandbox_id?: string | null }
 export type ReleaseProbe = Pick<ReleaseRow, 'id' | 'service_id' | 'actor_sub' | 'organization_id' | 'expires_at'> & { sandbox_id: string, archived: boolean }
 
+/** A deployment held behind GitHub checks on its head commit. */
+export type HostedCiGateRow = {
+  release_id: string
+  service_id: string
+  installation_id: string | number
+  repository: string
+  head_sha: string
+  state: 'waiting' | 'passed' | 'failed'
+  failure: string | null
+  deadline_at: Date
+  last_checked_at: Date | null
+  created_at: Date
+  updated_at: Date
+}
+
 export interface RecordLossOptions {
   /** When false, never auto-enqueue a recovery deployment. */
   allowRecovery?: boolean
@@ -138,6 +153,7 @@ export class HostedReleaseStore {
     private readonly db: Db,
     private readonly trialBuildOverride?: HostingConfig['HOSTING_TRIAL_BUILD_OVERRIDE'],
     private readonly formatBuildQuotaError?: ResourcePolicyHooks['formatBuildQuotaError'],
+    private readonly ciWaitTimeoutSeconds = 7200,
   ) {}
 
   /**
@@ -214,6 +230,10 @@ export class HostedReleaseStore {
       commitAuthor?: string | null
       prNumber?: number | null
       supersedeQueued?: boolean
+      /** Cancel a queued or in-flight deployment too (auto-cancel overlapping deploy). */
+      supersedeInProgress?: boolean
+      /** Hold this deployment behind GitHub checks on the head commit. */
+      ciGate?: { installationId: number; repository: string; headSha: string }
       retryPublished?: boolean
       retryTargetPort?: number | 'auto'
       resizeCompute?: { cpu: number | null; memory: number | null; rootfsSize: string | null }
@@ -306,11 +326,23 @@ export class HostedReleaseStore {
         return { release: dto(existing), superseded: [] as string[], isNew: false }
       }
       let superseded: string[] = []
-      if (options?.supersedeQueued) {
-        const { rows: supersededRows } = await tx.query<{ id: string }>(`UPDATE hosted_releases SET status='cancelled',
-          failure='Superseded by a newer commit.',lease_token=NULL,lease_until=NULL,updated_at=now()
-          WHERE service_id=$1 AND status='queued' RETURNING id`, [serviceId])
+      if (options?.supersedeQueued || options?.supersedeInProgress) {
+        const cancelledStatuses = options.supersedeInProgress ? ['queued', 'deploying'] : ['queued']
+        const { rows: supersededRows } = await tx.query<{ id: string; sandbox_id: string | null }>(`UPDATE hosted_releases SET status='cancelled',
+          failure='Superseded by a newer commit.',lease_token=NULL,lease_until=NULL,
+          build_claim_until=CASE WHEN builder_sandbox_id IS NULL THEN NULL ELSE build_claim_until END,
+          cleanup_at=CASE WHEN sandbox_id IS NOT NULL THEN now() ELSE cleanup_at END,updated_at=now()
+          WHERE service_id=$1 AND status = ANY($2::text[]) RETURNING id,sandbox_id`, [serviceId, cancelledStatuses])
         superseded = supersededRows.map(row => row.id)
+        for (const row of supersededRows) {
+          if (row.sandbox_id) {
+            await tx.query('UPDATE hosted_services SET candidate_sandbox_id=NULL,candidate_hash=NULL WHERE id=$1 AND candidate_sandbox_id=$2',
+              [serviceId, row.sandbox_id])
+          }
+        }
+        if (superseded.length > 0) {
+          await tx.query('DELETE FROM hosting_release_ci_gates WHERE release_id = ANY($1::uuid[])', [superseded])
+        }
       }
       const { rowCount } = await tx.query(`SELECT 1 FROM hosted_releases
         WHERE service_id=$1 AND status IN ('queued','deploying')`, [serviceId])
@@ -329,6 +361,13 @@ export class HostedReleaseStore {
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,CASE WHEN $12::jsonb IS NOT NULL THEN 'complete' END,$13,$14,$15,$16,$17,$18) RETURNING *`,
       [randomUUID(), serviceId, requestId, spec, rollbackFrom, actor.sub, actor.organizationId ?? null, actor.apiKeyId ?? null,
         actor.role ?? null, environment?.id ?? null, useCurrentEnvironment, builtImage, trigger, commitMessage, commitAuthor, prNumber, retryFrom, railpack])
+      if (options?.ciGate) {
+        await tx.query(`INSERT INTO hosting_release_ci_gates
+          (release_id, service_id, installation_id, repository, head_sha, deadline_at)
+          VALUES ($1,$2,$3,$4,$5,now()+$6::int*interval '1 second')`,
+        [created!.id, serviceId, options.ciGate.installationId, options.ciGate.repository.toLowerCase(),
+          options.ciGate.headSha, this.ciWaitTimeoutSeconds])
+      }
       if (service.catalog_app) {
         // Stateful releases use one writer. Close the route and let the normal
         // cleanup worker confirm VM termination before claiming the replacement.
@@ -404,6 +443,7 @@ export class HostedReleaseStore {
         WHERE id=$1 RETURNING *`, [id])
       if (release.sandbox_id) await tx.query(`UPDATE hosted_services SET candidate_sandbox_id=NULL,candidate_hash=NULL
         WHERE id=$1 AND candidate_sandbox_id=$2`, [serviceId, release.sandbox_id])
+      await tx.query('DELETE FROM hosting_release_ci_gates WHERE release_id=$1', [id])
       return { release: dto(updated!), changed: true }
     })
     if (settled.changed) this.onTransition?.(settled.release.id)
@@ -424,6 +464,8 @@ export class HostedReleaseStore {
         SELECT r.id, (r.spec #>> '{source,kind}'='github' AND r.built_image IS NULL) AS build
         FROM hosted_releases r JOIN hosted_services s ON s.id=r.service_id
         JOIN projects p ON p.id=s.project_id WHERE r.status='queued' AND s.deleted_at IS NULL AND p.archived_at IS NULL
+        AND NOT EXISTS (SELECT 1 FROM hosting_release_ci_gates gate
+          WHERE gate.release_id=r.id AND gate.state='waiting')
         AND ($3::boolean IS NULL OR $3=(r.spec #>> '{source,kind}'='github' AND r.built_image IS NULL))
         AND (r.spec #>> '{source,kind}'<>'github' OR r.built_image IS NOT NULL OR (
           (SELECT count(*)::int FROM hosted_releases busy
@@ -446,7 +488,9 @@ export class HostedReleaseStore {
           SELECT 1 FROM hosted_releases previous WHERE previous.service_id=r.service_id
             AND previous.sandbox_id IS NOT NULL AND previous.cleanup_at IS NOT NULL
         ))
-        ORDER BY r.created_at,r.id LIMIT 1 FOR UPDATE OF r SKIP LOCKED
+        -- NO KEY UPDATE (not UPDATE) lets the claim coexist with FK KEY SHARE
+        -- checks from lifecycle-event inserts while still excluding other claims/cancels.
+        ORDER BY r.created_at,r.id LIMIT 1 FOR NO KEY UPDATE OF r SKIP LOCKED
       )
       UPDATE hosted_releases r SET status='deploying', lease_token=$1,
         lease_until=now()+($2+CASE WHEN c.build THEN $4 ELSE 0 END)*interval '1 second',
@@ -607,6 +651,7 @@ export class HostedReleaseStore {
     await tx.query(`UPDATE hosted_releases SET status=CASE WHEN status='active' THEN 'retired' ELSE 'cancelled' END,
       lease_token=NULL,lease_until=NULL,cleanup_at=CASE WHEN sandbox_id IS NOT NULL THEN now() END,updated_at=now()
       WHERE service_id=$1 AND status IN ('queued','deploying','active')`, [serviceId])
+    await tx.query('DELETE FROM hosting_release_ci_gates WHERE service_id=$1', [serviceId])
     // Immediately reclaim already-retired draining releases when the service is explicitly stopped or deleted.
     await tx.query(`UPDATE hosted_releases SET cleanup_at=now(),updated_at=now()
       WHERE service_id=$1 AND status='retired' AND cleanup_at IS NOT NULL AND cleanup_at>now()`, [serviceId])
@@ -648,9 +693,11 @@ export class HostedReleaseStore {
       [release.id, release.lease_token, failure, nextLog])
       if (failed?.sandbox_id) await tx.query(`UPDATE hosted_services SET candidate_sandbox_id=NULL,candidate_hash=NULL
         WHERE id=$1 AND candidate_sandbox_id=$2`, [release.service_id, failed.sandbox_id])
+      await tx.query('DELETE FROM hosting_release_ci_gates WHERE release_id=$1', [release.id])
       return Boolean(failed)
     })
     if (didFail) this.onTransition?.(release.id)
+    return didFail
   }
 
   async expire() {
@@ -722,6 +769,7 @@ export class HostedReleaseStore {
           RETURNING id`, [service_id, sandboxId, reason])
         if (!updated.length) continue
         for (const row of updated) transitioned.push(row.id)
+        await tx.query('DELETE FROM hosting_release_ci_gates WHERE release_id = ANY($1::uuid[])', [updated.map(row => row.id)])
         await tx.query(`
           UPDATE hosted_services
           SET sandbox_id=CASE WHEN sandbox_id=$2 THEN NULL ELSE sandbox_id END,
@@ -769,6 +817,7 @@ export class HostedReleaseStore {
           WHERE service_id=$1 AND status IN ('queued','deploying','active')
           RETURNING id`, [serviceId, reason])
         for (const row of updated) transitioned.push(row.id)
+        await tx.query('DELETE FROM hosting_release_ci_gates WHERE service_id=$1', [serviceId])
         await tx.query(`
           UPDATE hosted_services
           SET sandbox_id=NULL,
@@ -782,6 +831,61 @@ export class HostedReleaseStore {
     })
     for (const id of affected) this.onTransition?.(id)
     return affected.length
+  }
+
+  /** Waiting CI gates for one commit, oldest first. */
+  async findWaitingCiGatesByCommit(installationId: number, repository: string, headSha: string): Promise<HostedCiGateRow[]> {
+    const { rows } = await this.db.query<HostedCiGateRow>(`
+      SELECT g.* FROM hosting_release_ci_gates g
+      JOIN hosted_releases r ON r.id=g.release_id
+      JOIN hosted_services s ON s.id=g.service_id
+      JOIN projects p ON p.id=s.project_id
+      WHERE g.state='waiting' AND g.installation_id=$1 AND g.repository=$2 AND g.head_sha=$3
+        AND r.status='queued' AND s.deleted_at IS NULL AND p.archived_at IS NULL
+      ORDER BY g.created_at, g.release_id`, [installationId, repository.toLowerCase(), headSha])
+    return rows
+  }
+
+  /**
+   * Claims waiting CI gates whose last check is stale for a fresh evaluation.
+   * The claim only stamps `last_checked_at`; verdict updates stay conditional
+   * so concurrent evaluators (webhook + poller) are safe.
+   */
+  async claimDueCiGates(limit = 4, staleSeconds = 10): Promise<HostedCiGateRow[]> {
+    const { rows } = await this.db.query<HostedCiGateRow>(`
+      WITH due AS (
+        SELECT g.release_id FROM hosting_release_ci_gates g
+        JOIN hosted_releases r ON r.id=g.release_id
+        JOIN hosted_services s ON s.id=g.service_id
+        JOIN projects p ON p.id=s.project_id
+        WHERE g.state='waiting' AND r.status='queued' AND s.deleted_at IS NULL AND p.archived_at IS NULL
+          AND (g.last_checked_at IS NULL OR g.last_checked_at <= now() - $2::int * interval '1 second')
+        ORDER BY g.last_checked_at NULLS FIRST, g.deadline_at, g.release_id
+        LIMIT $1 FOR UPDATE OF g SKIP LOCKED
+      )
+      UPDATE hosting_release_ci_gates g SET last_checked_at=now()
+      FROM due WHERE g.release_id=due.release_id
+      RETURNING g.*`, [Math.max(1, Math.floor(limit)), Math.max(0, Math.floor(staleSeconds))])
+    return rows
+  }
+
+  /** Releases a deployment held behind checks; its queued row becomes claimable. */
+  async passCiGate(releaseId: string): Promise<boolean> {
+    const { rowCount } = await this.db.query(
+      `DELETE FROM hosting_release_ci_gates WHERE release_id=$1 AND state='waiting'`, [releaseId],
+    )
+    return (rowCount ?? 0) > 0
+  }
+
+  /**
+   * Fails a still-queued deployment when its CI checks failed, timed out or
+   * could not be verified. The gate row is removed either way so a late
+   * verdict cannot resurrect a release that was cancelled meanwhile.
+   */
+  async failCiGate(gate: Pick<HostedCiGateRow, 'release_id' | 'service_id'>, reason: string): Promise<boolean> {
+    const failed = await this.fail({ id: gate.release_id, service_id: gate.service_id, lease_token: null }, reason)
+    if (!failed) await this.db.query('DELETE FROM hosting_release_ci_gates WHERE release_id=$1', [gate.release_id])
+    return failed
   }
 
   async claimProbe() {

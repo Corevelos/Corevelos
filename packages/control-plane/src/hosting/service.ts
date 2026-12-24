@@ -3,7 +3,9 @@ import { Resolver } from 'node:dns/promises'
 import { z } from 'zod'
 import {
   HostedHostnameSchema, HostedServiceIdSchema, HostingPortSchema,
-  type CreateHostedService, type DeployCatalogApp, type HostedDomain, type HostedPortSuggestionRequest, type HostedReleaseSpec, type HostedRuntimeTemplateBounds, type HostedService, type HostingConnector, type ResizeHostedService, type ResolveHostedImageRequest,
+  type CreateHostedService, type DeployCatalogApp, type HostedDeployHook, type HostedDomain, type HostedPortSuggestionRequest,
+  type HostedRelease, type HostedReleaseSpec, type HostedRuntimeTemplateBounds, type HostedService, type HostingConnector,
+  type ResizeHostedService, type ResolveHostedImageRequest, type TriggerHostedDeploy, type WebhookEventType,
 } from '@corevelos/contract'
 import type { Db, Queryable } from '../db/pool.js'
 import { noopResourcePolicyHooks, type ResourcePolicyHooks } from '../ports/policy.js'
@@ -11,17 +13,24 @@ import type { ProjectActor, ProjectService } from '../projects/service.js'
 import { noopOnboardingTracker, type OnboardingTracker } from '../onboarding/service.js'
 import type { AuthActor } from '../ports/auth.js'
 import { WildcardEdgeDnsAdapter, type HostingDnsConnectAdapter, type HostingEdgeDnsAdapter } from '../ports/hosting.js'
+import { noopLifecycleEvents, type LifecycleEventPublisher } from '../webhooks/events.js'
 import { AppError, badRequest, conflict, forbidden, notFound } from '../errors.js'
 import type { HostingConfig } from './config.js'
-import { GitHubAppClient, listGitHubSourceDirectory, readGitHubSourceFile, readPublicGitHubRepository, type SourceDirectoryEntry } from './github.js'
+import { GitHubAppClient, listGitHubSourceDirectory, readGitHubSourceFile, readPublicGitHubRepository, type GitHubCommitChecks, type SourceDirectoryEntry } from './github.js'
 import { resolveOciImageDigest } from './imageResolve.js'
-import { HostedReleaseStore, type ReleaseWork } from './releases.js'
+import { HostedReleaseStore, type HostedCiGateRow, type ReleaseWork } from './releases.js'
 import { HostedRegistryCredentials } from './registry.js'
 import { HostedEnvironmentStore } from './environment.js'
 import { suggestSourcePort } from './sourcePort.js'
 import { detectSource } from './sourceDetect.js'
 import { catalogApp, hostedCatalog, catalogReleaseSpec, catalogEnvironment, type CatalogApp } from './catalog.js'
 import type { CubeSandboxService } from '../services/cubeSandbox.js'
+import { evaluateCiGate } from './ciGate.js'
+import { HostedDeployHooks } from './deployHooks.js'
+import {
+  changedPathsFromPullRequestFiles, changedPathsFromPushPayload, compileHostedPathFilters,
+  hasHostedPathFilters, matchesHostedPathFilters,
+} from './pathFilter.js'
 
 const tokenSchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/)
 export const edgeQuery = z.discriminatedUnion('kind', [
@@ -99,6 +108,10 @@ type ServiceSourceRow = {
   rootfs_size?: string | null
   auto_deploy: boolean
   pr_previews: boolean
+  wait_for_ci?: boolean
+  cancel_in_progress?: boolean
+  build_paths?: string[] | null
+  ignored_paths?: string[] | null
   actor_sub: string
   organization_id: string | null
   key_id: string | null
@@ -149,6 +162,8 @@ export class HostingService {
   private readonly releaseSyncQueue = new Map<string, Promise<void>>()
   private readonly policy: ResourcePolicyHooks
   private readonly onboarding: OnboardingTracker
+  private readonly events: LifecycleEventPublisher
+  private readonly deployHooks: HostedDeployHooks
   constructor(private readonly db: Db, private readonly projects: ProjectService, private readonly settings: HostingConfig,
     overrides?: {
       github?: GitHubAppClient
@@ -158,15 +173,20 @@ export class HostingService {
       dnsConnect?: HostingDnsConnectAdapter
       protectedDomains?: readonly string[]
       onboarding?: OnboardingTracker
+      /** Lifecycle webhook publisher for release events; no-op when omitted. */
+      events?: LifecycleEventPublisher
     }) {
     this.policy = overrides?.policy ?? overrides?.billing ?? noopResourcePolicyHooks
     this.onboarding = overrides?.onboarding ?? noopOnboardingTracker
+    this.events = overrides?.events ?? noopLifecycleEvents
     this.releases = new HostedReleaseStore(
       db,
       settings.HOSTING_TRIAL_BUILD_OVERRIDE,
       this.policy.formatBuildQuotaError?.bind(this.policy),
+      settings.HOSTING_CI_WAIT_TIMEOUT_SECONDS ?? 7200,
     )
-    this.releases.setTransitionHook(releaseId => { void this.scheduleGitHubSync(releaseId) })
+    this.releases.setTransitionHook(releaseId => { void this.scheduleReleaseTransition(releaseId) })
+    this.deployHooks = new HostedDeployHooks(db)
     const namespace = settings.HOSTING_BUILD_REGISTRY_NAMESPACE
     const platformAuth = namespace && settings.HOSTING_BUILD_REGISTRY_USERNAME && settings.HOSTING_BUILD_REGISTRY_PASSWORD
       ? { namespace, username: settings.HOSTING_BUILD_REGISTRY_USERNAME, password: settings.HOSTING_BUILD_REGISTRY_PASSWORD }
@@ -245,6 +265,10 @@ export class HostingService {
           'rootfsSize', src.rootfs_size,
           'autoDeploy', src.auto_deploy,
           'prPreviews', src.pr_previews,
+          'waitForCi', src.wait_for_ci,
+          'cancelInProgress', src.cancel_in_progress,
+          'buildPaths', src.build_paths,
+          'ignoredPaths', src.ignored_paths,
           'updatedAt', to_char(src.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
         ) || CASE WHEN src.target_port IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('targetPort', src.target_port) END
         FROM hosting_service_sources src WHERE src.service_id=s.id) AS source_config,
@@ -295,6 +319,10 @@ export class HostingService {
             'rootfsSize', src.rootfs_size,
             'autoDeploy', src.auto_deploy,
             'prPreviews', src.pr_previews,
+            'waitForCi', src.wait_for_ci,
+            'cancelInProgress', src.cancel_in_progress,
+            'buildPaths', src.build_paths,
+            'ignoredPaths', src.ignored_paths,
             'updatedAt', to_char(src.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
           ) || CASE WHEN src.target_port IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('targetPort', src.target_port) END
           FROM hosting_service_sources src WHERE src.service_id=s.id) AS source_config,
@@ -592,7 +620,7 @@ export class HostingService {
         WHERE s.id=$1 AND s.mode='worker' AND s.deleted_at IS NULL AND p.archived_at IS NULL FOR UPDATE OF s`, [release.service_id])
       return rowCount > 0 && this.releases.promote(tx, release.service_id, sandboxId)
     })
-    if (promoted) void this.scheduleGitHubSync(release.id)
+    if (promoted) void this.scheduleReleaseTransition(release.id)
     return promoted
   }
 
@@ -845,6 +873,7 @@ export class HostingService {
     await this.releases.retire(tx, id)
     await tx.query('DELETE FROM hosted_registry_credentials WHERE service_id=$1', [id])
     await tx.query('DELETE FROM hosting_service_sources WHERE service_id=$1', [id])
+    await tx.query('DELETE FROM hosting_deploy_hooks WHERE service_id=$1', [id])
     await tx.query(`UPDATE hosted_environment_revisions SET revoked_at=COALESCE(revoked_at,now()),iv=NULL,auth_tag=NULL,ciphertext=NULL
       WHERE service_id=$1 AND revoked_at IS NULL`, [id])
   }
@@ -973,7 +1002,7 @@ export class HostingService {
       return rows[0] ? { route: rows[0], releaseId: candidate.release_id } : null
     })
     if (!promoted) return null
-    if (promoted.releaseId) void this.scheduleGitHubSync(promoted.releaseId)
+    if (promoted.releaseId) void this.scheduleReleaseTransition(promoted.releaseId)
     return { ...promoted.route, tier }
   }
 
@@ -1018,6 +1047,10 @@ export class HostingService {
       ...(row.rootfs_size !== undefined ? { rootfsSize: row.rootfs_size } : {}),
       autoDeploy: row.auto_deploy,
       prPreviews: row.pr_previews,
+      waitForCi: row.wait_for_ci ?? false,
+      cancelInProgress: row.cancel_in_progress ?? false,
+      buildPaths: row.build_paths ?? [],
+      ignoredPaths: row.ignored_paths ?? [],
       updatedAt: row.updated_at.toISOString(),
     }
   }
@@ -1253,6 +1286,10 @@ export class HostingService {
       rootfsSize?: string | null
       autoDeploy: boolean
       prPreviews?: boolean
+      waitForCi?: boolean
+      cancelInProgress?: boolean
+      buildPaths?: string[]
+      ignoredPaths?: string[]
     },
   ) {
     const service = await this.access(actor, serviceId)
@@ -1261,12 +1298,18 @@ export class HostingService {
       throw badRequest('HTTPS services require a readiness path.')
     }
     if (service.mode !== 'https' && input.targetPort != null) throw badRequest('A release target port is only available for HTTPS services.')
+    if (input.buildPaths !== undefined || input.ignoredPaths !== undefined) {
+      // Compile once up front so invalid globs fail with a clear 400 before SQL.
+      compileHostedPathFilters({ buildPaths: input.buildPaths ?? [], ignoredPaths: input.ignoredPaths ?? [] })
+    }
     await this.getWorkspaceInstallation(this.subjectOf(actor), input.installationId)
     const { rows: [saved] } = await this.db.query<ServiceSourceRow>(
       `INSERT INTO hosting_service_sources
         (service_id, installation_id, repository, branch, directory, builder, dockerfile, readiness_path, command, auto_deploy,
-         pr_previews, actor_sub, organization_id, key_id, actor_role, updated_at, target_port, cpu, memory, rootfs_size)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,COALESCE($11,false),$12,$13,$14,$15,now(),$16,$18,$20,$22)
+         pr_previews, actor_sub, organization_id, key_id, actor_role, updated_at, target_port, cpu, memory, rootfs_size,
+         wait_for_ci, cancel_in_progress, build_paths, ignored_paths)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,COALESCE($11,false),$12,$13,$14,$15,now(),$16,$18,$20,$22,
+         COALESCE($24,false),COALESCE($25,false),COALESCE($26::text[],'{}'::text[]),COALESCE($27::text[],'{}'::text[]))
        ON CONFLICT (service_id) DO UPDATE SET
         installation_id=excluded.installation_id,
         repository=excluded.repository,
@@ -1282,6 +1325,10 @@ export class HostingService {
         command=excluded.command,
         auto_deploy=excluded.auto_deploy,
         pr_previews=COALESCE($11,hosting_service_sources.pr_previews),
+        wait_for_ci=CASE WHEN $28 THEN excluded.wait_for_ci ELSE hosting_service_sources.wait_for_ci END,
+        cancel_in_progress=CASE WHEN $29 THEN excluded.cancel_in_progress ELSE hosting_service_sources.cancel_in_progress END,
+        build_paths=CASE WHEN $30 THEN excluded.build_paths ELSE hosting_service_sources.build_paths END,
+        ignored_paths=CASE WHEN $31 THEN excluded.ignored_paths ELSE hosting_service_sources.ignored_paths END,
         actor_sub=excluded.actor_sub,
         organization_id=excluded.organization_id,
         key_id=excluded.key_id,
@@ -1298,6 +1345,10 @@ export class HostingService {
         input.cpu ?? null, input.cpu !== undefined,
         input.memory ?? null, input.memory !== undefined,
         input.rootfsSize ?? null, input.rootfsSize !== undefined,
+        input.waitForCi ?? false, input.cancelInProgress ?? false,
+        input.buildPaths ?? [], input.ignoredPaths ?? [],
+        input.waitForCi !== undefined, input.cancelInProgress !== undefined,
+        input.buildPaths !== undefined, input.ignoredPaths !== undefined,
       ],
     )
     if (input.cpu !== undefined || input.memory !== undefined || input.rootfsSize !== undefined) {
@@ -1311,7 +1362,161 @@ export class HostingService {
     await this.db.query('DELETE FROM hosting_service_sources WHERE service_id=$1', [serviceId])
   }
 
-  async redeploy(actor: AuthActor, serviceId: string, requestId: string) {
+  // ── Deploy hooks & wait-for-CI gates ────────────────────────────────────
+
+  async getDeployHook(actor: ProjectActor, serviceId: string): Promise<HostedDeployHook | null> {
+    await this.access(actor, serviceId, false)
+    return this.deployHooks.get(serviceId)
+  }
+
+  /**
+   * Creates or rotates the service's secret deploy hook URL. Returns the token
+   * exactly once; only its digest is persisted.
+   */
+  async rotateDeployHook(actor: AuthActor, serviceId: string): Promise<{ hook: HostedDeployHook; token: string }> {
+    await this.access(actor, serviceId)
+    if (this.settings.HOSTING_RELEASES_ENABLED !== 'true') throw conflict('Managed releases are disabled.')
+    return this.deployHooks.rotate(serviceId, {
+      sub: actor.sub,
+      ...(actor.organizationId !== undefined ? { organizationId: actor.organizationId } : {}),
+      ...(actor.role !== undefined ? { role: actor.role } : {}),
+    })
+  }
+
+  async revokeDeployHook(actor: AuthActor, serviceId: string): Promise<boolean> {
+    await this.access(actor, serviceId)
+    return this.deployHooks.revoke(serviceId)
+  }
+
+  /**
+   * Triggers a deployment from an external CI or automation system holding
+   * only the service's deploy hook URL. The hook's creator identity is used as
+   * the release actor so quota, billing and audit policies apply unchanged.
+   *
+   * - GitHub-backed services deploy the branch head (or an explicit Git ref).
+   * - Image-backed services redeploy their latest release, or deploy a new
+   *   pinned image passed via `image`.
+   * - Nothing is superseded unless the source opts into cancel-in-progress.
+   */
+  async triggerDeployHook(token: string, input: TriggerHostedDeploy): Promise<{ release: HostedRelease; actor: AuthActor }> {
+    const hook = await this.deployHooks.findLiveToken(token)
+    if (!hook) throw notFound('Deploy hook not found.')
+    if (this.settings.HOSTING_RELEASES_ENABLED !== 'true') throw conflict('Managed releases are disabled.')
+    const actor: AuthActor = {
+      sub: hook.actor_sub,
+      claims: {},
+      ...(hook.organization_id !== null ? { organizationId: hook.organization_id } : {}),
+      ...(hook.actor_role !== null ? { role: hook.actor_role } : {}),
+    }
+    const service = await this.get(actor, hook.service_id)
+    const requestId = input.requestId ?? randomUUID()
+    const { rows: [src] } = await this.db.query<ServiceSourceRow>(
+      'SELECT * FROM hosting_service_sources WHERE service_id=$1', [hook.service_id],
+    )
+    let release: HostedRelease
+    if (src) {
+      if (input.image !== undefined) {
+        throw conflict('This service deploys from GitHub. Send a Git ref, or deploy pinned images from an image-backed service.')
+      }
+      if (!this.settings.HOSTING_BUILD_TEMPLATE) throw conflict('GitHub source builds are disabled.')
+      const installationId = Number(src.installation_id)
+      let ref = input.ref ?? src.branch
+      let commitMessage: string | null = null
+      let commitAuthor: string | null = null
+      if (input.ref !== undefined && /^[a-f0-9]{40}$/.test(input.ref)) {
+        ref = input.ref
+      } else if (this.github) {
+        const [owner, repo] = src.repository.split('/') as [string, string]
+        const head = await this.github.getBranchHead(installationId, owner, repo, input.ref ?? src.branch)
+        ref = head.commitSha
+        commitMessage = head.commitMessage
+        commitAuthor = head.commitAuthor
+      } else if (input.ref !== undefined) {
+        ref = input.ref
+      }
+      const spec = this.specFromSource(src, installationId, service.mode, ref, {
+        fallbackCpu: service.cpu,
+        fallbackMemory: service.memory,
+        fallbackRootfsSize: service.rootfsSize,
+      })
+      release = await this.releases.enqueue(actor, service.id, requestId, spec, false, {
+        trigger: 'deploy_hook',
+        commitMessage,
+        commitAuthor,
+        ...(src.cancel_in_progress ? { supersedeQueued: true, supersedeInProgress: true } : {}),
+      })
+    } else if (input.ref !== undefined) {
+      throw badRequest('Only GitHub-backed services accept a Git ref. Send a pinned image digest or omit the body.')
+    } else if (input.image !== undefined) {
+      if (service.catalogAppId) throw conflict('Catalog apps keep their pinned image. Call the hook without a body to redeploy.')
+      if (!this.settings.HOSTING_RELEASE_DOCKER_TEMPLATE) throw conflict('OCI deployments are disabled.')
+      const { rows: [latest] } = await this.db.query<{ spec: HostedReleaseSpec }>(
+        `SELECT spec FROM hosted_releases WHERE service_id=$1
+         ORDER BY (status='active') DESC, created_at DESC, id DESC LIMIT 1`, [service.id],
+      )
+      if (!latest) throw conflict('Create a release before triggering this deploy hook.')
+      const { source: _previousSource, ...base } = latest.spec
+      const spec: HostedReleaseSpec = { ...base, source: { kind: 'image', image: input.image } }
+      release = await this.releases.enqueue(actor, service.id, requestId, spec, false, { trigger: 'deploy_hook' })
+    } else {
+      release = await this.redeploy(actor, service.id, requestId, 'deploy_hook')
+    }
+    await this.deployHooks.markUsed(service.id)
+    return { release, actor }
+  }
+
+  private ciGateGraceMs(): number {
+    return Math.max(0, this.settings.HOSTING_CI_WAIT_GRACE_SECONDS ?? 60) * 1000
+  }
+
+  /** Evaluates one waiting gate against GitHub and settles it if decidable. */
+  private async evaluateCiGate(gate: HostedCiGateRow): Promise<'passed' | 'failed' | 'pending'> {
+    if (!this.github) return 'pending'
+    const [owner, repo] = gate.repository.split('/') as [string, string]
+    let checks: GitHubCommitChecks
+    try {
+      checks = await this.github.getCommitChecks(Number(gate.installation_id), owner, repo, gate.head_sha)
+    } catch {
+      // Upstream failures leave the gate queued; the deadline eventually fails it.
+      return 'pending'
+    }
+    const verdict = evaluateCiGate({
+      checkRuns: checks.checkRuns,
+      commitStatuses: checks.commitStatuses,
+      incomplete: checks.incomplete,
+      nowMs: Date.now(),
+      createdAtMs: gate.created_at.getTime(),
+      deadlineAtMs: gate.deadline_at.getTime(),
+      graceMs: this.ciGateGraceMs(),
+    })
+    if (verdict.state === 'passed') {
+      await this.releases.passCiGate(gate.release_id)
+      return 'passed'
+    }
+    if (verdict.state === 'failed') {
+      await this.releases.failCiGate(gate, verdict.reason)
+      return 'failed'
+    }
+    return 'pending'
+  }
+
+  /** Re-evaluates every waiting gate for a commit after a GitHub check event. */
+  async evaluateCiGatesForCommit(installationId: number, repository: string, headSha: string): Promise<number> {
+    if (!this.github) return 0
+    const gates = await this.releases.findWaitingCiGatesByCommit(installationId, repository, headSha)
+    for (const gate of gates) await this.evaluateCiGate(gate)
+    return gates.length
+  }
+
+  /** Poll fallback for missing GitHub webhooks: evaluates stale waiting gates. */
+  async sweepCiGates(limit = 4): Promise<number> {
+    if (!this.github) return 0
+    const gates = await this.releases.claimDueCiGates(limit)
+    for (const gate of gates) await this.evaluateCiGate(gate)
+    return gates.length
+  }
+
+  async redeploy(actor: AuthActor, serviceId: string, requestId: string, trigger: HostedRelease['trigger'] = 'manual') {
     if (this.settings.HOSTING_RELEASES_ENABLED !== 'true') throw conflict('Managed releases are disabled.')
     const service = await this.access(actor, serviceId)
     const { rows: [linked] } = await this.db.query<ServiceSourceRow>(
@@ -1340,7 +1545,7 @@ export class HostingService {
         fallbackRootfsSize: service.rootfs_size,
       })
       const created = await this.releases.enqueue(actor, serviceId, requestId, spec, false, {
-        trigger: 'manual',
+        trigger,
         commitMessage,
         commitAuthor,
       })
@@ -1374,9 +1579,9 @@ export class HostingService {
         ...(service.memory !== null ? { memory: service.memory } : {}),
         ...(service.rootfs_size !== null ? { rootfsSize: service.rootfs_size } : {}),
       }
-      return this.releases.enqueue(actor, serviceId, requestId, rebuildSpec, false, { trigger: 'manual' })
+      return this.releases.enqueue(actor, serviceId, requestId, rebuildSpec, false, { trigger })
     }
-    return this.releases.enqueue(actor, serviceId, requestId, latest.id, true, { trigger: 'manual', catalogRedeploy: Boolean(service.catalog_app) })
+    return this.releases.enqueue(actor, serviceId, requestId, latest.id, true, { trigger, catalogRedeploy: Boolean(service.catalog_app) })
   }
 
   /**
@@ -1455,18 +1660,87 @@ export class HostingService {
     await Promise.all([...this.releaseSyncQueue.values()])
   }
 
-  private scheduleGitHubSync(releaseId: string): Promise<void> {
-    if (!this.github) return Promise.resolve()
+  /**
+   * Every release state transition schedules its external side effects:
+   * GitHub commit/deployment statuses and PR comments, plus customer delivery
+   * webhook events. Both are best-effort and never block a release operation;
+   * `flushGitHubSyncs` remains the deterministic test/shutdown await point.
+   */
+  private scheduleReleaseTransition(releaseId: string): Promise<void> {
+    // No GitHub reporting and no lifecycle consumer: nothing to do. Skipping
+    // the bookkeeping-query path avoids a pointless row lock on the release
+    // (which a concurrent `claim()` would have to SKIP LOCKED past).
+    if (!this.github && this.events === noopLifecycleEvents) return Promise.resolve()
     const previous = this.releaseSyncQueue.get(releaseId) ?? Promise.resolve()
     const next = previous
       .catch(() => {})
-      .then(() => this.syncGitHubRelease(releaseId))
+      .then(async () => {
+        await Promise.all([
+          this.github ? this.syncGitHubRelease(releaseId) : Promise.resolve(),
+          this.publishReleaseLifecycleEvent(releaseId),
+        ])
+      })
       .catch(() => {})
       .finally(() => {
         if (this.releaseSyncQueue.get(releaseId) === next) this.releaseSyncQueue.delete(releaseId)
       })
     this.releaseSyncQueue.set(releaseId, next)
     return next
+  }
+
+  /**
+   * Emits one customer webhook event per observed release status. A
+   * `hosting_release_webhook_events` row makes emission idempotent across
+   * processing retries, restarts and duplicate transition hooks. The insert's
+   * FK check only takes FOR KEY SHARE on the release row, which coexists with
+   * the claim's FOR NO KEY UPDATE SKIP LOCKED candidate lock.
+   */
+  private async publishReleaseLifecycleEvent(releaseId: string): Promise<void> {
+    const { rows: [row] } = await this.db.query<{
+      id: string
+      service_id: string
+      status: NonNullable<HostedRelease['status']>
+      trigger_kind: NonNullable<HostedRelease['trigger']>
+      pr_number: number | null
+      failure: string | null
+      actor_sub: string
+      organization_id: string | null
+      project_id: string
+    }>(`
+      WITH target AS (
+        SELECT r.id, r.service_id, r.status, r.trigger_kind, r.pr_number, r.failure,
+               r.actor_sub, r.organization_id, s.project_id
+        FROM hosted_releases r JOIN hosted_services s ON s.id=r.service_id
+        WHERE r.id=$1 AND r.status IN ('queued','active','failed','cancelled')
+      ), claimed AS (
+        INSERT INTO hosting_release_webhook_events (release_id, status)
+        SELECT id, status FROM target
+        ON CONFLICT (release_id, status) DO NOTHING
+        RETURNING release_id, status
+      )
+      SELECT t.id, t.service_id, t.status, t.trigger_kind, t.pr_number, t.failure,
+             t.actor_sub, t.organization_id, t.project_id
+      FROM target t JOIN claimed c ON c.release_id=t.id AND c.status=t.status`, [releaseId])
+    if (!row) return
+    const eventType: WebhookEventType | undefined =
+      row.status === 'queued' ? 'hosting.release.queued'
+        : row.status === 'active' ? 'hosting.release.succeeded'
+          : row.status === 'failed' ? 'hosting.release.failed'
+            : row.status === 'cancelled' ? 'hosting.release.cancelled'
+              : undefined
+    if (!eventType) return
+    await this.events.publish({
+      type: eventType,
+      subjectId: row.organization_id ?? row.actor_sub,
+      projectId: row.project_id,
+      extra: {
+        serviceId: row.service_id,
+        releaseId: row.id,
+        trigger: row.trigger_kind,
+        ...(row.pr_number !== null ? { prNumber: String(row.pr_number) } : {}),
+        ...(row.failure ? { failure: row.failure.slice(0, 280) } : {}),
+      },
+    })
   }
 
   private serviceEndpoint(row: Pick<ServiceRow, 'hostname' | 'dns_id' | 'public_port'>) {
@@ -1733,6 +2007,9 @@ export class HostingService {
     if (eventType === 'pull_request') {
       return this.handlePullRequestWebhook(deliveryId, rawPayload)
     }
+    if (eventType === 'check_suite' || eventType === 'check_run' || eventType === 'status') {
+      return this.handleGitHubCheckWebhook(eventType, rawPayload)
+    }
     if (eventType !== 'push') {
       return { handled: false as const, triggered: 0 }
     }
@@ -1747,6 +2024,12 @@ export class HostingService {
         author: z.object({ name: z.string().optional() }).optional(),
       }).nullable().optional(),
       pusher: z.object({ name: z.string().optional() }).optional(),
+      size: z.number().int().nonnegative().optional(),
+      commits: z.array(z.object({
+        added: z.array(z.string()).optional(),
+        modified: z.array(z.string()).optional(),
+        removed: z.array(z.string()).optional(),
+      })).max(2048).optional(),
     }).safeParse(rawPayload)
     if (!parsed.success || parsed.data.deleted || parsed.data.after === '0'.repeat(40) || !parsed.data.ref.startsWith('refs/heads/')) {
       return { handled: false as const, triggered: 0 }
@@ -1774,8 +2057,22 @@ export class HostingService {
     )
     const commitMessage = parsed.data.head_commit?.message?.split('\n')[0]?.trim().slice(0, 240) ?? null
     const commitAuthor = parsed.data.head_commit?.author?.name?.slice(0, 120) ?? parsed.data.pusher?.name?.slice(0, 120) ?? null
+    // Explicit opt-out marker for commits that should never redeploy, e.g.
+    // docs-only tweaks in a repository without path filters.
+    if (commitMessage?.toLowerCase().includes('[skip corevelos]')) {
+      return { handled: true as const, triggered: 0 }
+    }
+    // `undefined` means the payload did not carry a complete file list; path
+    // filters then fail open instead of silently skipping the deployment.
+    const changedFiles = changedPathsFromPushPayload(parsed.data)
     let triggered = 0
     for (const src of rows) {
+      if (changedFiles !== undefined && !matchesHostedPathFilters(changedFiles, {
+        buildPaths: src.build_paths ?? [],
+        ignoredPaths: src.ignored_paths ?? [],
+      })) {
+        continue
+      }
       const actor = this.actorFromSource(src)
       const spec = this.specFromSource(src, installationId, src.mode, parsed.data.after, {
         fallbackCpu: src.service_cpu,
@@ -1789,6 +2086,10 @@ export class HostingService {
           commitMessage,
           commitAuthor,
           supersedeQueued: true,
+          supersedeInProgress: src.cancel_in_progress === true,
+          ...(src.wait_for_ci
+            ? { ciGate: { installationId, repository, headSha: parsed.data.after } }
+            : {}),
         })
         triggered += 1
       } catch (error) {
@@ -1797,6 +2098,46 @@ export class HostingService {
     }
     await this.flushGitHubSyncs()
     return { handled: true as const, triggered }
+  }
+
+  /**
+   * GitHub check_suite / check_run / status deliveries only trigger a fresh
+   * evaluation of the gates waiting on that commit. The webhook's own
+   * conclusion is not trusted as the complete picture — the service asks
+   * GitHub for every check on the commit — so out-of-order deliveries and
+   * multiple workflows converge on the same deterministic verdict.
+   */
+  private async handleGitHubCheckWebhook(eventType: string, rawPayload: unknown) {
+    const sha = z.string().regex(/^[a-f0-9]{40}$/)
+    const common = {
+      repository: z.object({ full_name: z.string().min(1) }),
+      installation: z.object({ id: z.number().int().positive() }).optional(),
+    }
+    let repository: string
+    let headSha: string
+    let installationId: number | undefined
+    if (eventType === 'check_suite') {
+      const parsed = z.object({ ...common, check_suite: z.object({ head_sha: sha }) }).safeParse(rawPayload)
+      if (!parsed.success) return { handled: false as const, triggered: 0 }
+      repository = parsed.data.repository.full_name.toLowerCase()
+      headSha = parsed.data.check_suite.head_sha
+      installationId = parsed.data.installation?.id
+    } else if (eventType === 'check_run') {
+      const parsed = z.object({ ...common, check_run: z.object({ head_sha: sha }) }).safeParse(rawPayload)
+      if (!parsed.success) return { handled: false as const, triggered: 0 }
+      repository = parsed.data.repository.full_name.toLowerCase()
+      headSha = parsed.data.check_run.head_sha
+      installationId = parsed.data.installation?.id
+    } else {
+      const parsed = z.object({ ...common, sha }).safeParse(rawPayload)
+      if (!parsed.success) return { handled: false as const, triggered: 0 }
+      repository = parsed.data.repository.full_name.toLowerCase()
+      headSha = parsed.data.sha
+      installationId = parsed.data.installation?.id
+    }
+    if (!installationId) return { handled: true as const, triggered: 0 }
+    await this.evaluateCiGatesForCommit(installationId, repository, headSha)
+    return { handled: true as const, triggered: 0 }
   }
 
   private async handlePullRequestWebhook(deliveryId: string | undefined, rawPayload: unknown) {
@@ -1896,8 +2237,32 @@ export class HostingService {
     )
     const commitMessage = pr.title?.trim().slice(0, 240) ?? `PR #${pr.number}`
     const commitAuthor = pr.user?.login?.slice(0, 120) ?? null
+    // `[skip corevelos]` in the PR title skips preview deployments for that
+    // pull request until the title changes.
+    if (pr.title?.toLowerCase().includes('[skip corevelos]')) {
+      return { handled: true as const, triggered: 0 }
+    }
+    // Build path filters also gate preview creation/updates. Listing files
+    // needs the GitHub API; if it fails or is truncated the filters fail open.
+    let prChangedFiles: string[] | undefined
+    if (this.github && parents.some(parent =>
+      hasHostedPathFilters({ buildPaths: parent.build_paths ?? [], ignoredPaths: parent.ignored_paths ?? [] }))) {
+      const [owner, repo] = repository.split('/') as [string, string]
+      try {
+        const listing = await this.github.listPullRequestFiles(installationId, owner, repo, pr.number)
+        if (listing.complete) prChangedFiles = changedPathsFromPullRequestFiles(listing.files)
+      } catch {
+        prChangedFiles = undefined
+      }
+    }
     let triggered = 0
     for (const parent of parents) {
+      if (prChangedFiles !== undefined && !matchesHostedPathFilters(prChangedFiles, {
+        buildPaths: parent.build_paths ?? [],
+        ignoredPaths: parent.ignored_paths ?? [],
+      })) {
+        continue
+      }
       const actor = this.actorFromSource(parent)
       let { rows: [existing] } = await this.db.query<{ preview_service_id: string }>(`
         SELECT gp.preview_service_id FROM hosting_github_previews gp
@@ -1949,6 +2314,10 @@ export class HostingService {
           commitAuthor,
           prNumber: pr.number,
           supersedeQueued: true,
+          supersedeInProgress: parent.cancel_in_progress === true,
+          ...(parent.wait_for_ci
+            ? { ciGate: { installationId, repository, headSha: pr.head.sha } }
+            : {}),
         })
         triggered += 1
       } catch (error) {

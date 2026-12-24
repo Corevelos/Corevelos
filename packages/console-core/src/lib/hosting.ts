@@ -33,6 +33,11 @@ export function machineDisplayName(machine: Pick<SandboxDto, 'sandboxId' | 'meta
   return machine.metadata.name?.trim() || machine.sandboxId
 }
 
+/** Splits the Console's comma/newline-separated path filter field into patterns. */
+export function parseHostedPathFilterInput(value: string): string[] {
+  return value.split(/[\n,]+/).map((item) => item.trim()).filter(Boolean)
+}
+
 export function suggestedServiceName(name: string) {
   return name
     .toLowerCase()

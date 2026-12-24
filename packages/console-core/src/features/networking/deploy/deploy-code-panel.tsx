@@ -55,6 +55,10 @@ export interface DeploySnippetInput {
     readonly spec: Record<string, unknown>
     readonly autoDeploy?: boolean
     readonly prPreviews?: boolean
+    readonly waitForCi?: boolean
+    readonly cancelInProgress?: boolean
+    readonly buildPaths?: readonly string[]
+    readonly ignoredPaths?: readonly string[]
   }
 }
 
@@ -78,11 +82,18 @@ export function buildDeploySnippets(
     value: entry.kind === 'secret' ? REDACTED_ENV_VALUE : entry.value,
   }))
   const hasSecrets = input.environment.some((entry) => entry.kind === 'secret')
+  const automation = {
+    ...(input.release.autoDeploy !== undefined ? { autoDeploy: input.release.autoDeploy } : {}),
+    ...(input.release.prPreviews !== undefined ? { prPreviews: input.release.prPreviews } : {}),
+    ...(input.release.waitForCi !== undefined ? { waitForCi: input.release.waitForCi } : {}),
+    ...(input.release.cancelInProgress !== undefined ? { cancelInProgress: input.release.cancelInProgress } : {}),
+    ...(input.release.buildPaths !== undefined ? { buildPaths: [...input.release.buildPaths] } : {}),
+    ...(input.release.ignoredPaths !== undefined ? { ignoredPaths: [...input.release.ignoredPaths] } : {}),
+  }
   const releaseBody = {
     requestId: '$(uuidgen)',
     spec: input.release.spec,
-    ...(input.release.autoDeploy !== undefined ? { autoDeploy: input.release.autoDeploy } : {}),
-    ...(input.release.prPreviews !== undefined ? { prPreviews: input.release.prPreviews } : {}),
+    ...automation,
   }
 
   const lines: string[] = []
@@ -114,8 +125,7 @@ export function buildDeploySnippets(
     {
       requestId: '__REQUEST_ID__',
       spec: input.release.spec,
-      ...(input.release.autoDeploy !== undefined ? { autoDeploy: input.release.autoDeploy } : {}),
-      ...(input.release.prPreviews !== undefined ? { prPreviews: input.release.prPreviews } : {}),
+      ...automation,
     },
     null,
     2,
@@ -136,8 +146,7 @@ export function buildDeploySnippets(
     ...(changes.length > 0 ? { environment: changes } : {}),
     release: {
       spec: releaseBody.spec,
-      ...(releaseBody.autoDeploy !== undefined ? { autoDeploy: releaseBody.autoDeploy } : {}),
-      ...(releaseBody.prPreviews !== undefined ? { prPreviews: releaseBody.prPreviews } : {}),
+      ...automation,
     },
   }
 

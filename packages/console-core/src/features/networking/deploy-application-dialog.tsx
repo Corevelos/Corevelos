@@ -52,7 +52,7 @@ import { useTemplate } from '../../lib/api/core-hooks'
 import { coreQueryKeys as queryKeys } from '../../lib/api/core-keys'
 import { describeError } from '../../lib/api/errors'
 import { markCurrentUserGraduated } from '../onboarding/onboarding-state'
-import { SERVICE_ACCESS } from '../../lib/hosting'
+import { SERVICE_ACCESS, parseHostedPathFilterInput } from '../../lib/hosting'
 import { cn } from '../../lib/utils'
 import {
   DEFAULT_VM_SIZE_ID,
@@ -513,6 +513,10 @@ function ConfigureDeployment({
   const [readiness, setReadiness] = useState(matchingSaved?.readinessPath ?? initialPreset?.readinessPath ?? '/')
   const [autoDeploy, setAutoDeploy] = useState(matchingSaved?.autoDeploy ?? true)
   const [prPreviews, setPrPreviews] = useState(matchingSaved?.prPreviews ?? initialPreset?.prPreviews ?? false)
+  const [waitForCi, setWaitForCi] = useState(matchingSaved?.waitForCi ?? false)
+  const [cancelInProgress, setCancelInProgress] = useState(matchingSaved?.cancelInProgress ?? false)
+  const [buildPaths, setBuildPaths] = useState((matchingSaved?.buildPaths ?? []).join(', '))
+  const [ignoredPaths, setIgnoredPaths] = useState((matchingSaved?.ignoredPaths ?? []).join(', '))
   const [envDrafts, setEnvDrafts] = useState<EnvDraft[]>([])
   const [registryUser, setRegistryUser] = useState(() =>
     pick.kind === 'image' ? pick.registryCredentials?.username ?? '' : '',
@@ -731,9 +735,19 @@ function ConfigureDeployment({
       ...(canAutoPort ? { targetPort: autoPort ? 'auto' : Number(port.trim()) } : {}),
     }
     const automation = connected && !pinCommit && /^[a-f0-9]{40}$/.test(ref.trim()) === false
-    const fingerprint = JSON.stringify({ spec, autoDeploy: automation ? autoDeploy : undefined, prPreviews: automation ? prPreviews : undefined })
+    const automationSettings = automation
+      ? {
+          autoDeploy,
+          prPreviews,
+          waitForCi,
+          cancelInProgress,
+          buildPaths: parseHostedPathFilterInput(buildPaths),
+          ignoredPaths: parseHostedPathFilterInput(ignoredPaths),
+        }
+      : {}
+    const fingerprint = JSON.stringify({ spec, ...automationSettings })
     const requestId = request.current?.fingerprint === fingerprint ? request.current.id : crypto.randomUUID()
-    const parsed = CreateHostedReleaseSchema.safeParse({ requestId, spec, ...(automation ? { autoDeploy, prPreviews } : {}) })
+    const parsed = CreateHostedReleaseSchema.safeParse({ requestId, spec, ...automationSettings })
     if (!parsed.success) {
       const issue = parsed.error.issues[0]
       setError(issue?.message ?? 'Check the deployment settings.')
@@ -742,7 +756,9 @@ function ConfigureDeployment({
         issue?.path.includes('directory') ||
         issue?.path.includes('dockerfile') ||
         issue?.path.includes('targetPort') ||
-        issue?.path.includes('command')
+        issue?.path.includes('command') ||
+        issue?.path.includes('buildPaths') ||
+        issue?.path.includes('ignoredPaths')
       ) {
         setAdvancedOpen(true)
       }
@@ -801,10 +817,17 @@ function ConfigureDeployment({
           ...(mode === 'https' ? { readinessPath: readiness.trim() || '/' } : {}),
           ...(canAutoPort ? { targetPort: autoPort ? 'auto' : Number(port) || 3000 } : {}),
         },
-        ...(automationAvailable ? { autoDeploy, prPreviews } : {}),
+        ...(automationAvailable ? {
+          autoDeploy,
+          prPreviews,
+          waitForCi,
+          cancelInProgress,
+          buildPaths: parseHostedPathFilterInput(buildPaths),
+          ignoredPaths: parseHostedPathFilterInput(ignoredPaths),
+        } : {}),
       },
     }),
-    [service, projectId, name, reference, mode, autoPort, suggestedPort, port, environment, kind, githubSource, ref, builder, argv, selectedSize, resolvedRootfsSize, readiness, canAutoPort, automationAvailable, autoDeploy, prPreviews],
+    [service, projectId, name, reference, mode, autoPort, suggestedPort, port, environment, kind, githubSource, ref, builder, argv, selectedSize, resolvedRootfsSize, readiness, canAutoPort, automationAvailable, autoDeploy, prPreviews, waitForCi, cancelInProgress, buildPaths, ignoredPaths],
   )
   const deployFailure = deploy.error ? describeError(deploy.error) : undefined
   const title = service ? `Deploy ${service.name}` : initialPreset?.title ?? 'Deploy an app'
@@ -817,6 +840,11 @@ function ConfigureDeployment({
     mode === 'https' ? `Health check ${readiness.trim() || '/'}` : null,
     automationAvailable ? (autoDeploy ? 'Auto-deploy on push' : 'Manual deploys') : null,
     automationAvailable && prPreviews ? 'PR previews' : null,
+    automationAvailable && waitForCi ? 'Wait for GitHub checks' : null,
+    automationAvailable && cancelInProgress ? 'Cancel in-progress on push' : null,
+    automationAvailable && (parseHostedPathFilterInput(buildPaths).length > 0 || parseHostedPathFilterInput(ignoredPaths).length > 0)
+      ? 'Build path filters'
+      : null,
   ].filter((item): item is string => item !== null)
 
   const steps: { icon: typeof Rocket; label: string; detail: string }[] =
@@ -1375,6 +1403,60 @@ function ConfigureDeployment({
                           </span>
                           <Switch checked={automationAvailable && prPreviews} disabled={!automationAvailable} onCheckedChange={setPrPreviews} />
                         </label>
+                        <label className="flex items-center justify-between gap-3">
+                          <span className="min-w-0">
+                            <span className="block text-sm text-text-primary">Wait for GitHub checks</span>
+                            <span className="block text-xs text-text-muted">Hold each push and PR preview deployment until that commit's GitHub checks pass. Failed checks skip the deployment.</span>
+                          </span>
+                          <Switch
+                            checked={automationAvailable && waitForCi}
+                            disabled={!automationAvailable}
+                            onCheckedChange={setWaitForCi}
+                            aria-label="Wait for GitHub checks"
+                          />
+                        </label>
+                        <label className="flex items-center justify-between gap-3">
+                          <span className="min-w-0">
+                            <span className="block text-sm text-text-primary">Cancel in-progress deployments</span>
+                            <span className="block text-xs text-text-muted">A newer push cancels a deploying release instead of queuing behind it.</span>
+                          </span>
+                          <Switch
+                            checked={automationAvailable && cancelInProgress}
+                            disabled={!automationAvailable}
+                            onCheckedChange={setCancelInProgress}
+                            aria-label="Cancel in-progress deploy on push"
+                          />
+                        </label>
+                        <div className="grid gap-3 border-t border-border-subtle pt-3 sm:grid-cols-2">
+                          <label className="block space-y-1">
+                            <span className="block text-sm text-text-primary">Build path filters</span>
+                            <Input
+                              aria-label="Included build path filters"
+                              value={buildPaths}
+                              disabled={!automationAvailable}
+                              onChange={(event) => setBuildPaths(event.target.value)}
+                              placeholder="apps/web/**, packages/shared/**"
+                              spellCheck={false}
+                              autoComplete="off"
+                              className="h-9 font-mono text-xs"
+                            />
+                            <span className="block text-xs text-text-muted">Only deploy when a changed file matches one of these repository-relative globs. Comma-separated; leave empty for every push.</span>
+                          </label>
+                          <label className="block space-y-1">
+                            <span className="block text-sm text-text-primary">Ignored paths</span>
+                            <Input
+                              aria-label="Ignored build path filters"
+                              value={ignoredPaths}
+                              disabled={!automationAvailable}
+                              onChange={(event) => setIgnoredPaths(event.target.value)}
+                              placeholder="docs/**, README.md"
+                              spellCheck={false}
+                              autoComplete="off"
+                              className="h-9 font-mono text-xs"
+                            />
+                            <span className="block text-xs text-text-muted">Never deploy for changes matching these globs; ignored paths win over build paths.</span>
+                          </label>
+                        </div>
                       </div>
                     </SettingRow>
                   ) : null}

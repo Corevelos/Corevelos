@@ -82,6 +82,44 @@ const issueCommentSchema = z.object({
 
 const issueCommentListSchema = z.array(issueCommentSchema)
 
+const checkRunSchema = z.object({
+  name: z.string().min(1),
+  status: z.string().min(1),
+  conclusion: z.string().nullable().optional(),
+  app: z.object({ slug: z.string().optional() }).nullable().optional(),
+})
+
+const checkRunsResponseSchema = z.object({
+  total_count: z.number().int().nonnegative(),
+  check_runs: z.array(checkRunSchema),
+})
+
+const commitStatusSchema = z.object({
+  context: z.string().min(1),
+  state: z.string().min(1),
+})
+
+const commitStatusesResponseSchema = z.array(commitStatusSchema)
+
+const pullRequestFileSchema = z.object({
+  filename: z.string().min(1).max(4096),
+  previous_filename: z.string().max(4096).nullable().optional(),
+})
+
+const pullRequestFilesResponseSchema = z.array(pullRequestFileSchema)
+
+export interface GitHubCommitChecks {
+  checkRuns: Array<{ name: string; status: string; conclusion: string | null; appSlug: string | null }>
+  commitStatuses: Array<{ context: string; state: string }>
+  /** True when GitHub reported more checks/statuses than could be listed. */
+  incomplete: boolean
+}
+
+export interface GitHubPullRequestFile {
+  filename: string
+  previous_filename?: string | null
+}
+
 export interface GitHubAppConfig {
   appId: string
   slug: string
@@ -484,6 +522,93 @@ export class GitHubAppClient {
       commitSha: branch.commit.sha,
       protected: branch.protected ?? false,
     }))
+  }
+
+  /**
+   * Every check run and commit status observed on a commit. Check runs are
+   * fetched paginated up to 10 pages (1,000 runs); commit statuses are fetched
+   * newest-first and reduced to the latest state per context, the same view
+   * GitHub's combined status uses.
+   */
+  async getCommitChecks(installationId: number, owner: string, repo: string, ref: string): Promise<GitHubCommitChecks> {
+    const { token } = await this.createInstallationToken(installationId, [repo])
+    const repoPath = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`
+    const refPath = encodeURIComponent(ref)
+    const headers = { authorization: `Bearer ${token}` }
+
+    const checkRuns: GitHubCommitChecks['checkRuns'] = []
+    let totalCheckRuns = 0
+    for (let page = 1; page <= 10; page += 1) {
+      const data = await this.request(
+        this.apiBase,
+        `${repoPath}/commits/${refPath}/check-runs?per_page=100&page=${page}&filter=latest`,
+        checkRunsResponseSchema,
+        { headers },
+      )
+      totalCheckRuns = data.total_count
+      for (const run of data.check_runs) {
+        checkRuns.push({
+          name: run.name,
+          status: run.status,
+          conclusion: run.conclusion ?? null,
+          appSlug: run.app?.slug ?? null,
+        })
+      }
+      if (checkRuns.length >= totalCheckRuns || data.check_runs.length < 100) break
+    }
+    let incomplete = checkRuns.length < totalCheckRuns
+
+    const statuses: GitHubCommitChecks['commitStatuses'] = []
+    for (let page = 1; page <= 10; page += 1) {
+      const data = await this.request(
+        this.apiBase,
+        `${repoPath}/commits/${refPath}/statuses?per_page=100&page=${page}`,
+        commitStatusesResponseSchema,
+        { headers },
+      )
+      for (const status of data) statuses.push(status)
+      if (data.length < 100) break
+      if (page === 10) incomplete = true
+    }
+    // The statuses API answers newest-first; the latest row per context is the
+    // current state of that CI check.
+    const latestByContext = new Map<string, { context: string; state: string }>()
+    for (const status of statuses) {
+      if (!latestByContext.has(status.context)) latestByContext.set(status.context, status)
+    }
+    return {
+      checkRuns,
+      commitStatuses: [...latestByContext.values()],
+      incomplete,
+    }
+  }
+
+  /**
+   * Changed files of a pull request, paginated up to GitHub's 3,000-file
+   * limit. `complete` is false when more files exist than were listed, so a
+   * path filter can fail open instead of silently skipping a deployment.
+   */
+  async listPullRequestFiles(
+    installationId: number,
+    owner: string,
+    repo: string,
+    prNumber: number,
+  ): Promise<{ files: GitHubPullRequestFile[]; complete: boolean }> {
+    const { token } = await this.createInstallationToken(installationId, [repo])
+    const repoPath = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`
+    const files: GitHubPullRequestFile[] = []
+    for (let page = 1; page <= 30; page += 1) {
+      const data = await this.request(
+        this.apiBase,
+        `${repoPath}/pulls/${prNumber}/files?per_page=100&page=${page}`,
+        pullRequestFilesResponseSchema,
+        { headers: { authorization: `Bearer ${token}` } },
+      )
+      files.push(...data)
+      if (data.length < 100) return { files, complete: true }
+      if (page === 30) return { files, complete: false }
+    }
+    return { files, complete: false }
   }
 
   async getBranchHead(installationId: number, owner: string, repo: string, branch: string) {

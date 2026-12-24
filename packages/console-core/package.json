@@ -67,6 +67,7 @@
     "./features/machines/vm-methods-config": "./src/features/machines/vm-methods-config.ts",
     "./features/networking/api": "./src/features/networking/api.ts",
     "./features/networking/application-details": "./src/features/networking/application-details.tsx",
+    "./features/networking/deploy-hook-panel": "./src/features/networking/deploy-hook-panel.tsx",
     "./features/networking/applications": "./src/features/networking/applications.tsx",
     "./features/networking/deploy-application-dialog": "./src/features/networking/deploy-application-dialog.tsx",
     "./features/networking/deploy/deploy-code-panel": "./src/features/networking/deploy/deploy-code-panel.tsx",

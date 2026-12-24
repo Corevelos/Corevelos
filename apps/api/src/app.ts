@@ -816,6 +816,7 @@ export async function createOssApp(opts: CreateOssAppOptions = {}) {
     ? new HostingService(db, projects, hosting, {
         policy: noopResourcePolicyHooks,
         onboarding,
+        events: webhooks,
         edgeDns: new WildcardEdgeDnsAdapter({
           hostingDomain: hosting.HOSTING_DOMAIN,
           customDomainsEnabled: hosting.HOSTING_CUSTOM_DOMAINS !== 'false',
@@ -831,6 +832,7 @@ export async function createOssApp(opts: CreateOssAppOptions = {}) {
       services: hostingService,
       policy: noopResourcePolicyHooks,
       maxSandboxTimeoutSeconds: config.MAX_SANDBOX_TIMEOUT_SECONDS,
+      publicApiUrl: config.PUBLIC_API_URL,
     })
     await app.register(githubWebhookRoutes, {
       prefix: `${API_PREFIX}/integrations/github`,

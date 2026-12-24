@@ -158,6 +158,10 @@ test('ApplicationWorkspace omits status next to the main title and shows the acc
       command: null,
       autoDeploy: true,
       prPreviews: false,
+      waitForCi: false,
+      cancelInProgress: false,
+      buildPaths: [],
+      ignoredPaths: [],
       updatedAt: '2026-12-10T10:00:00Z',
     },
   })

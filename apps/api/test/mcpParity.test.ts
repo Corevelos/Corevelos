@@ -155,7 +155,7 @@ test('OSS /mcp covers full VM networking, webhooks, snapshots, hosting, binding,
     // 1. Catalog count & strict tool registration
     const listed = await rpc('tools/list')
     const toolNames = new Set((listed.result.tools as Array<{ name: string }>).map((t) => t.name))
-    assert.equal(toolNames.size, 151)
+    assert.equal(toolNames.size, 155)
     for (const required of [
       'get_sandbox_summary',
       'list_sandbox_groups',

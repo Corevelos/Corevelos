@@ -55,6 +55,7 @@ import type { ApplicationSection } from '../../lib/core-url-state'
 import { RootDiskPicker } from '../sandboxes/create-vm/root-disk-picker'
 import { SizePicker } from '../sandboxes/create-vm/size-picker'
 import { deleteHostedServiceSource, hostingKeys, hostingPath, resizeHostedService, type HostingCapabilities } from './api'
+import { DeployHookPanel } from './deploy-hook-panel'
 import { DomainsPanel } from './domains-panel'
 import { EnvironmentPanel } from './environment-panel'
 import { RegistrySettings } from './registry-settings'
@@ -239,11 +240,14 @@ export function ApplicationDetails({
     <>
       {section === 'deployments' ? (
         capabilities.managedReleasesAvailable ? (
-          <ReleasesPanel
-            service={service}
-            releaseTargetPortsAvailable={capabilities.releaseTargetPortsAvailable}
-            onNewDeployment={onNewDeployment}
-          />
+          <div className="space-y-4">
+            <ReleasesPanel
+              service={service}
+              releaseTargetPortsAvailable={capabilities.releaseTargetPortsAvailable}
+              onNewDeployment={onNewDeployment}
+            />
+            <DeployHookPanel service={service} />
+          </div>
         ) : (
           <Alert variant="neutral" title="Managed deployments unavailable">
             Managed deployments are disabled on this installation. Switch to{' '}

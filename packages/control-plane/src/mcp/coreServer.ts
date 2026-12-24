@@ -37,11 +37,13 @@ import {
   RetryHostedReleaseSchema,
   SandboxNetworkPolicySchema,
   StorageBackendSchema,
+  TriggerHostedDeploySchema,
   UpdateHostedServiceSourceSchema,
   UpdateTableRowBodySchema,
   UpdateWebhookBodySchema,
   VolumeMountListSchema,
   WebhookDeliveryStatusSchema,
+  hostedDeployHookToken,
 } from '@corevelos/contract'
 import { z } from 'zod'
 
@@ -1184,7 +1186,7 @@ const CORE_TOOLS: readonly CoreToolDef[] = [
   {
     name: 'deploy_hosted_service',
     description:
-      'Queue a GitHub repository, pinned OCI image digest, or template release on a hosted service. Async: poll get_hosted_release (then get_hosted_build_logs / get_hosted_release_logs on failure; use retry_hosted_runtime if builtImage exists). For private GitHub repos or auto-linking sourceConfig (autoDeploy/prPreviews), include installationId and a branch ref. Fork PRs never build.',
+      'Queue a GitHub repository, pinned OCI image digest, or template release on a hosted service. Async: poll get_hosted_release (then get_hosted_build_logs / get_hosted_release_logs on failure; use retry_hosted_runtime if builtImage exists). For private GitHub repos or auto-linking sourceConfig (autoDeploy, prPreviews, waitForCi, cancelInProgress, buildPaths, ignoredPaths), include installationId and a branch ref. Fork PRs never build.',
     readOnly: false,
     profiles: ['agent', 'full'],
     inputSchema: {
@@ -1193,6 +1195,10 @@ const CORE_TOOLS: readonly CoreToolDef[] = [
       requestId: z.uuid().optional(),
       autoDeploy: z.boolean().optional(),
       prPreviews: z.boolean().optional(),
+      waitForCi: CreateHostedReleaseSchema.shape.waitForCi,
+      cancelInProgress: CreateHostedReleaseSchema.shape.cancelInProgress,
+      buildPaths: CreateHostedReleaseSchema.shape.buildPaths,
+      ignoredPaths: CreateHostedReleaseSchema.shape.ignoredPaths,
     },
     run: (args, callApi) => {
       const { serviceId, requestId, ...raw } = args
@@ -1642,7 +1648,7 @@ const CORE_TOOLS: readonly CoreToolDef[] = [
   {
     name: 'set_hosted_service_source',
     description:
-      'Link or update GitHub repository source configuration (installationId, repository, branch, directory, builder, dockerfile, readinessPath, targetPort, command, cpu, memory, rootfsSize, autoDeploy, prPreviews) on a hosted service. Pass null on nullable fields to clear them.',
+      'Link or update GitHub repository source configuration (installationId, repository, branch, directory, builder, dockerfile, readinessPath, targetPort, command, cpu, memory, rootfsSize, autoDeploy, prPreviews, waitForCi, cancelInProgress, buildPaths, ignoredPaths) on a hosted service. Pass null on nullable fields to clear them; omit optional CI/CD fields to keep their current values.',
     readOnly: false,
     profiles: ['agent', 'full'],
     inputSchema: {
@@ -1663,6 +1669,60 @@ const CORE_TOOLS: readonly CoreToolDef[] = [
     run: async (args, callApi) => {
       await callApi('DELETE', `/api/v1/hosting/services/${encodeURIComponent(String(args.serviceId))}/source`)
       return { unlinked: true, serviceId: args.serviceId }
+    },
+  },
+  {
+    name: 'get_hosted_deploy_hook',
+    description:
+      'Inspect the CI/CD deploy hook lifecycle state (whether one is active, creator, rotation/last-used timestamps) of a hosted service. The secret URL is never returned here; use rotate_hosted_deploy_hook to create one or replace it.',
+    readOnly: true,
+    profiles: ['agent', 'full'],
+    inputSchema: { serviceId: z.string().min(1) },
+    run: (args, callApi) =>
+      callApi('GET', `/api/v1/hosting/services/${encodeURIComponent(String(args.serviceId))}/deploy-hook`),
+  },
+  {
+    name: 'rotate_hosted_deploy_hook',
+    description:
+      'Create or rotate the secret CI/CD deploy hook URL for a hosted service. Returns the URL once; store it as a CI secret because it cannot be read again. Rotating invalidates any previous URL. Requires an interactive project owner or administrator session; API key calls are rejected. The hook triggers deployments with trigger=deploy_hook and bypasses waitForCi.',
+    readOnly: false,
+    profiles: ['agent', 'full'],
+    inputSchema: { serviceId: z.string().min(1) },
+    run: (args, callApi) =>
+      callApi('PUT', `/api/v1/hosting/services/${encodeURIComponent(String(args.serviceId))}/deploy-hook`),
+  },
+  {
+    name: 'delete_hosted_deploy_hook',
+    description: 'Revoke the CI/CD deploy hook URL for a hosted service; future requests to it return 404.',
+    readOnly: false,
+    profiles: ['agent', 'full'],
+    inputSchema: { serviceId: z.string().min(1) },
+    run: async (args, callApi) => {
+      await callApi('DELETE', `/api/v1/hosting/services/${encodeURIComponent(String(args.serviceId))}/deploy-hook`)
+      return { revoked: true, serviceId: args.serviceId }
+    },
+  },
+  {
+    name: 'trigger_hosted_deploy_hook',
+    description:
+      'Queue a deployment through a deploy hook URL or 43-character token. Accepts a full deploy hook URL (its token is sent to the configured API endpoint, never to the URL host) or a bare token; optionally pin a GitHub branch/commit ref, an already pinned OCI image digest, or a requestId for idempotent retries. No API key is required by the trigger route, but the hook creator identity is recorded as the actor. The release bypasses waitForCi.',
+    readOnly: false,
+    profiles: ['agent', 'full'],
+    inputSchema: {
+      deployHook: z.string().min(1).describe('Full deploy hook URL or its 43-character token'),
+      ref: TriggerHostedDeploySchema.shape.ref,
+      image: TriggerHostedDeploySchema.shape.image,
+      requestId: TriggerHostedDeploySchema.shape.requestId,
+    },
+    run: (args, callApi) => {
+      const token = hostedDeployHookToken(String(args.deployHook))
+      if (!token) throw new Error('Use a deploy hook URL ending in /deploy-hooks/<token> or a 43-character token.')
+      const body = TriggerHostedDeploySchema.parse({
+        ...(args.ref !== undefined ? { ref: args.ref } : {}),
+        ...(args.image !== undefined ? { image: args.image } : {}),
+        ...(args.requestId !== undefined ? { requestId: args.requestId } : {}),
+      })
+      return callApi('POST', `/api/v1/hosting/deploy-hooks/${encodeURIComponent(token)}`, body)
     },
   },
   {

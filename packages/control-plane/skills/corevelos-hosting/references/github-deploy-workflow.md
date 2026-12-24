@@ -70,6 +70,8 @@ corevelos hosting deploy <serviceId> \
   --readiness-timeout-seconds 90 \
   --auto-deploy true \
   --pr-previews true \
+  [--wait-for-ci true] [--cancel-in-progress true] \
+  [--build-path 'apps/api/**']... [--ignore-path 'docs/**']... \
   --wait
 
 # Attach to an already-running push/PR/CI release (omit <releaseId> for latestDeployment)
@@ -87,7 +89,7 @@ What `--wait` / `hosting watch` prints on `stderr` (keeping `stdout` pure releas
 `--wait`, `--wait-timeout-seconds`, and `--quiet` also work on `hosting redeploy`, `hosting rollback`, and `hosting retry-runtime`.
 
 ### MCP (async queue + bounded poll — never long-blocking)
-1. Call `deploy_hosted_service` with a typed `spec` (`{ source: { kind: 'github', installationId?, repository, ref, directory?, builder, dockerfile? }, targetPort?, readinessPath?, readinessTimeoutSeconds?, cpu?, memory?, rootfsSize?, command? }`) plus optional `autoDeploy` / `prPreviews`.
+1. Call `deploy_hosted_service` with a typed `spec` (`{ source: { kind: 'github', installationId?, repository, ref, directory?, builder, dockerfile? }, targetPort?, readinessPath?, readinessTimeoutSeconds?, cpu?, memory?, rootfsSize?, command? }`) plus optional `autoDeploy`, `prPreviews`, `waitForCi`, `cancelInProgress`, `buildPaths`, `ignoredPaths`.
 2. Poll `get_hosted_release` until terminal state (`active`, `failed`, `cancelled`, `retired`).
 3. On failure, call `get_hosted_build_logs` (when `buildPhase === 'failed'` or no `builtImage`) or `get_hosted_release_logs` (when `builtImage` exists).
 4. If `builtImage` is already published and only runtime config/port failed, call `retry_hosted_runtime` instead of rebuilding from source.
@@ -105,6 +107,9 @@ corevelos hosting source-set <serviceId> \
   --branch main \
   --auto-deploy true \
   --pr-previews true \
+  [--wait-for-ci true] [--cancel-in-progress true] \
+  [--build-path 'apps/api/**']... [--ignore-path 'docs/**']... \
+  [--clear-build-paths] [--clear-ignore-paths] \
   [--clear-directory] [--clear-dockerfile] [--clear-command] \
   [--clear-target-port] [--clear-compute] [--clear-rootfs-size]
 
@@ -115,7 +120,16 @@ corevelos hosting source-delete <serviceId>
 corevelos hosting previews <serviceId>
 ```
 
-MCP equivalents: `set_hosted_service_source`, `delete_hosted_service_source`, `list_hosted_previews`.
+MCP equivalents: `set_hosted_service_source` (same automation/filter fields; omit to preserve), `delete_hosted_service_source`, `list_hosted_previews`.
+
+### CI/CD hooks, wait-for-CI, filters and cancel-in-progress
+
+- **`[skip corevelos]`** in the pushed head commit subject or PR title skips the push deploy / preview.
+- **`waitForCi`** holds push and PR preview releases in `queued` until GitHub check runs and statuses on the head SHA pass (own `corevelos / ` statuses ignored). Checks that fail fail the release with the check names; no checks pass after a grace period; the default deadline is 2 hours (`HOSTING_CI_WAIT_TIMEOUT_SECONDS`, grace `HOSTING_CI_WAIT_GRACE_SECONDS`). Manual deploy/redeploy/rollback/retry/resize and deploy hooks bypass the gate.
+- **`cancelInProgress`** lets a newer push cancel both queued and deploying releases (deploy hooks and PR synchronize respect it too); pushes always supersede queued releases.
+- **`buildPaths` / `ignoredPaths`** are repository-relative globs for push and PR previews; ignored paths win; unknown/truncated changed-file lists fail open.
+- **Deploy hooks:** `hosting deploy-hook <id>`, `hosting deploy-hook-rotate <id>` (session login; prints the URL once; invalidates the old URL), `hosting deploy-hook-delete <id>`, and `hosting deploy-hook-trigger <url-or-token> [--ref ...] [--image ...] [--request-id ...]`. SDKs: `deployHook`, `rotateDeployHook`, `deleteDeployHook`, `triggerDeployHook` (TypeScript) and `deploy_hook`, `rotate_deploy_hook`, `delete_deploy_hook`, `trigger_deploy_hook` (Python). MCP: `get_hosted_deploy_hook`, `rotate_hosted_deploy_hook`, `delete_hosted_deploy_hook`, `trigger_hosted_deploy_hook`.
+- Deploy-hook triggers queue releases with `trigger: deploy_hook`, honor the source's `cancelInProgress`, and use the hook creator as actor. Rotation/revocation requires an interactive project manager (API keys get `403`); trigger helpers extract only the token from a full URL and send it to the configured API endpoint.
 
 Automatic GitHub App webhook behavior (server-side, HMAC-verified):
 - **Push to linked branch** (`autoDeploy: true`): queues a build pinned to the exact commit SHA, supersedes stale queued commits, posts GitHub Commit Status + GitHub Deployment status.

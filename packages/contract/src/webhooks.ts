@@ -34,6 +34,18 @@ export const WEBHOOK_EVENT_TYPES = [
    */
   'schedule.fired',
   'schedule.failed',
+  /**
+   * App hosting deployment lifecycle. `queued` when a release is enqueued,
+   * `succeeded` when it takes traffic (becomes active), `failed` when the
+   * build or runtime fails, and `cancelled` when it is cancelled or superseded
+   * by a newer deployment. `data` carries `serviceId`, `releaseId`, `trigger`
+   * and, for pull-request deployments, `prNumber`; failures also carry a
+   * bounded `failure` message.
+   */
+  'hosting.release.queued',
+  'hosting.release.succeeded',
+  'hosting.release.failed',
+  'hosting.release.cancelled',
   'database.created',
   'database.paused',
   'database.resumed',

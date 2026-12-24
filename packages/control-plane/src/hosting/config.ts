@@ -67,6 +67,10 @@ const hostingEnv = z.object({
   HOSTING_MAX_CONCURRENT_BUILDS: z.coerce.number().int().min(1).max(16).default(1),
   HOSTING_MAX_CONCURRENT_BUILDS_PER_WORKSPACE: z.coerce.number().int().min(1).max(8).default(1),
   HOSTING_MAX_CONCURRENT_DEPLOYS: z.coerce.number().int().min(1).max(32).default(4),
+  /** How long a push/PR deployment may wait for GitHub checks before failing (seconds). */
+  HOSTING_CI_WAIT_TIMEOUT_SECONDS: z.coerce.number().int().min(1).max(86_400).default(7200),
+  /** Grace period for GitHub checks to appear on a commit before treating it as having none (seconds). */
+  HOSTING_CI_WAIT_GRACE_SECONDS: z.coerce.number().int().min(0).max(3600).default(60),
   HOSTING_REGISTRY_ENCRYPTION_KEY: z.string().regex(/^[A-Za-z0-9+/]{43}=$/).optional(),
   HOSTING_ENV_KEY_RING: z.string().transform((value, context) => {
     const keys = environmentKeys.safeParse((() => { try { return JSON.parse(value) } catch { return null } })())

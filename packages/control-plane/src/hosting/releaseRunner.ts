@@ -221,6 +221,10 @@ export class HostedReleaseRunner {
 
   private async maintain() {
     await this.hosting.releases.expire()
+    // Poll waiting CI gates as a fallback for missed GitHub check webhooks and
+    // for gates whose checks started/finished between deliveries. A gate is
+    // only claimed when its last evaluation is stale, so this stays cheap.
+    await this.hosting.sweepCiGates(4)
     const builder = await this.hosting.releases.claimBuilderCleanup()
     if (builder?.builder_sandbox_id) {
       try {
