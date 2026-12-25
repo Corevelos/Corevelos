@@ -12,7 +12,7 @@ import {
   StoredStorageBackendSchema,
   defaultRequestSchemas,
 } from '@corevelos/contract'
-import { isCapacityRefusal, mapSdkError } from '@corevelos/control-plane/errors.js'
+import { AppError, isCapacityRefusal, mapSdkError } from '@corevelos/control-plane/errors.js'
 import { readHostingEnv } from '@corevelos/control-plane/hosting/config.js'
 import { HostingService } from '@corevelos/control-plane/hosting/service.js'
 import { PgProjectStore } from '@corevelos/control-plane/projects/store.js'
@@ -22,6 +22,10 @@ import healthRoutes from '@corevelos/control-plane/routes/health.js'
 import { SandboxStartAdmission } from '@corevelos/control-plane/services/sandboxStartAdmission.js'
 import { containsDirectMiningCommand } from '@corevelos/control-plane/services/miningGuard.js'
 import { CubeletScraper } from '@corevelos/control-plane/services/cubeletMetrics.js'
+import {
+  defaultStorageBackendFromEnvironment,
+  isAlreadyRunningResumeConflict,
+} from '@corevelos/control-plane/services/cubeSandbox.js'
 import { parseOssConfig } from '../src/config.js'
 import { createOssApp } from '../src/app.js'
 import { runOssBootstrap } from '../src/bootstrap.js'
@@ -30,6 +34,37 @@ import { InMemorySandboxDriver, startInMemoryCubeDouble } from './helpers/inMemo
 
 const TEST_DB_URL = process.env.DATABASE_URL ?? 'postgres://corevelos:devpassword@127.0.0.1:5432/corevelos_dev'
 const MiB = 1024 ** 2
+
+test('CUBE_DEFAULT_STORAGE_BACKEND rejects removed s3 fail-fast and resolves supported values', () => {
+  assert.equal(defaultStorageBackendFromEnvironment(undefined, undefined), undefined)
+  assert.equal(defaultStorageBackendFromEnvironment(' cubestor '), 'cubestor')
+  assert.equal(defaultStorageBackendFromEnvironment('jfs', 'cubestor'), 'cubestor')
+  assert.throws(
+    () => defaultStorageBackendFromEnvironment('s3'),
+    /CUBE_DEFAULT_STORAGE_BACKEND="s3" is not supported: CubeS3lvol \(backend=s3\) was removed in CubeSandbox v0\.9\.1.*cubestor or jfs/s,
+  )
+  assert.throws(() => defaultStorageBackendFromEnvironment('s3', 'cubestor'), /not supported/)
+})
+
+test('only the upstream 409 already-running resume race is treated as idempotent', () => {
+  assert.equal(
+    isAlreadyRunningResumeConflict(
+      new AppError(409, 'conflict', 'The sandbox is busy with another lifecycle operation: sandbox sbx-1 is already running'),
+    ),
+    true,
+  )
+  assert.equal(
+    isAlreadyRunningResumeConflict(
+      new AppError(409, 'conflict', 'The sandbox is busy with another lifecycle operation: sandbox is pause-locked'),
+    ),
+    false,
+  )
+  assert.equal(
+    isAlreadyRunningResumeConflict(new AppError(400, 'bad_request', 'no pause snapshot')),
+    false,
+  )
+  assert.equal(isAlreadyRunningResumeConflict(new Error('sandbox is already running')), false)
+})
 
 test('SandboxStartAdmission supports unlimited and scaled memory overcommit with calm non-OOM messages', async () => {
   const tightHost = () => ({

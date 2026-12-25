@@ -190,6 +190,40 @@ import {
 } from './sandboxWarmPool.js'
 
 /**
+ * Resolve the default OCI storage backend from `CUBE_DEFAULT_STORAGE_BACKEND`.
+ *
+ * CubeS3lvol (`backend=s3`) was removed in CubeSandbox v0.9.1, so a stale
+ * environment value must fail closed with migration guidance instead of being
+ * silently discarded (which would hide the broken setting).
+ */
+export function defaultStorageBackendFromEnvironment(
+  raw: string | undefined,
+  explicit?: StorageBackend,
+): StorageBackend | undefined {
+  const configured = raw?.trim()
+  if (!configured) return explicit
+  const parsed = StorageBackendSchema.safeParse(configured)
+  if (!parsed.success) {
+    throw new Error(
+      `CUBE_DEFAULT_STORAGE_BACKEND="${configured}" is not supported: CubeS3lvol (backend=s3) ` +
+        'was removed in CubeSandbox v0.9.1. Remove the old value; delete legacy s3 templates/snapshots ' +
+        'and recreate them on cubestor or jfs.',
+    )
+  }
+  return explicit ?? parsed.data
+}
+
+/**
+ * Upstream's deprecated `POST /sandboxes/:id/resume` returns 409 `already
+ * running` when a concurrent `/connect` (or resume) already won the race. That
+ * one conflict is an idempotent success for a caller that asked for a running
+ * sandbox; pause-lock/freeze conflicts and 503s must remain errors.
+ */
+export function isAlreadyRunningResumeConflict(error: unknown): boolean {
+  return error instanceof AppError && error.statusCode === 409 && /already running/i.test(error.message)
+}
+
+/**
  * Every requested pair must be present and equal. An absent filter matches all.
  *
  * Subset, not equality: a sandbox tagged `{env: ci, run: 42}` matches `?metadata=env=ci`,
@@ -932,8 +966,10 @@ export class CubeSandboxService {
       })
     this.defaultTemplate = options.defaultTemplate ?? 'base'
     this.defaultVolumeDriver = options.defaultVolumeDriver
-    const envBackend = StorageBackendSchema.safeParse(process.env.CUBE_DEFAULT_STORAGE_BACKEND?.trim())
-    this.defaultStorageBackend = options.defaultStorageBackend ?? (envBackend.success ? envBackend.data : undefined)
+    this.defaultStorageBackend = defaultStorageBackendFromEnvironment(
+      process.env.CUBE_DEFAULT_STORAGE_BACKEND,
+      options.defaultStorageBackend,
+    )
     const allowedVolumeDrivers = options.allowedVolumeDrivers
     this.allowedVolumeDrivers = allowedVolumeDrivers === undefined ? undefined : new Set(allowedVolumeDrivers)
     this.storageStore = options.storageStore ?? new MemoryStorageResourceStore()
@@ -5343,7 +5379,19 @@ export class CubeSandboxService {
       // consumes the pause snapshot, after which CubeAPI refuses an explicit
       // resume with `no pause snapshot`. The caller asked for a running sandbox
       // and has one, so resume is idempotent rather than an error.
-      if (!(error instanceof AppError) || error.statusCode !== 400) throw error
+      //
+      // Upstream's deprecated `/resume` also returns 409 `already running` when a
+      // concurrent `/connect` (or resume) already won the race. Only that
+      // already-running conflict is idempotent; pause-lock/freeze 409s and 503s
+      // must stay errors (the `info.state` check below also rethrows if the VM
+      // is not in fact running).
+      const alreadyRunningRace = isAlreadyRunningResumeConflict(error)
+      if (
+        !(error instanceof AppError) ||
+        (error.statusCode !== 400 && !alreadyRunningRace)
+      ) {
+        throw error
+      }
       const info = await this.driver.getInfo(sandboxId).catch(() => undefined)
       if (info?.state !== 'running') throw error
       this.log.info({ sandboxId, ownerSub: user.sub }, 'resume was a no-op: already running')

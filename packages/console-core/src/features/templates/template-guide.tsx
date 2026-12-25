@@ -68,9 +68,11 @@ export function TemplateGettingStarted({
                     <div className="flex gap-2">
                       <dt>Storage backend</dt>
                       <dd className="font-mono">
-                        {detail.data.storageBackend === 'cubestor'
-                          ? 'cubestor (shared object storage)'
-                          : detail.data.storageBackend}
+                        {detail.data.storageBackend === 's3'
+                          ? 's3 (removed in CubeSandbox v0.9.1 — recreate this template on cubestor or jfs)'
+                          : detail.data.storageBackend === 'cubestor'
+                            ? 'cubestor (shared object storage)'
+                            : detail.data.storageBackend}
                       </dd>
                     </div>
                   ) : null}
