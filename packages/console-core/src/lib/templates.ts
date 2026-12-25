@@ -1,4 +1,21 @@
-import type { TemplateSummary } from '@corevelos/contract'
+import type { SandboxDto, TemplateSummary } from '@corevelos/contract'
+
+/** The platform Linux Desktop (Computer-Use) template; only it serves Desktop Studio on port 6080. */
+export const DESKTOP_CUA_TEMPLATE_ALIAS = 'corevelos-desktop-cua'
+
+/**
+ * Whether a sandbox was booted from the CUA desktop template.
+ *
+ * The sandbox's `alias` is the template annotation CubeAPI echoes from the
+ * template's alias; `template` covers a canonical alias used directly as the
+ * template reference. Every other template, including custom desktop images,
+ * stays without the Desktop tab.
+ */
+export function isDesktopCuaSandbox(sandbox: Pick<SandboxDto, 'template' | 'alias'>): boolean {
+  return [sandbox.alias, sandbox.template].some(
+    (reference) => reference?.trim().toLowerCase() === DESKTOP_CUA_TEMPLATE_ALIAS,
+  )
+}
 
 // Poll only known active states. Failed, partially ready, and unfamiliar statuses
 // must not keep the whole catalog refreshing forever.

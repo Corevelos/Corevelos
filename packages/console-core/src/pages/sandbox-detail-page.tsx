@@ -35,6 +35,7 @@ import { SnapshotsPanel } from '../features/sandboxes/snapshots-panel'
 import { isNotFound } from '../lib/api/errors'
 import { useGuestRoots, useSandbox } from '../lib/api/core-hooks'
 import { truncateId } from '../lib/format'
+import { isDesktopCuaSandbox } from '../lib/templates'
 import { WorkspaceSearchSchema } from '../lib/core-url-state'
 import { cn } from '../lib/utils'
 
@@ -180,8 +181,21 @@ export function SandboxDetailPage({
   const navigate = useConsoleNavigate()
   const features = useConsoleFeatures()
   const query = useSandbox(sandboxId)
+  // Only the CUA desktop template ships the port-6080 Desktop Studio, so the tab
+  // is absent for every other template. A shared `?tab=desktop` link falls back
+  // to the workspace's default terminal tab instead of an empty panel.
+  const showDesktopTab = query.data !== undefined && isDesktopCuaSandbox(query.data)
+  const activeTab: WorkspaceTab = tab === 'desktop' && query.data !== undefined && !showDesktopTab
+    ? 'terminal'
+    : tab
   const [terminalFor, setTerminalFor] = useState<string | undefined>(tab === 'terminal' ? sandboxId : undefined)
-  useEffect(() => { if (tab === 'terminal') setTerminalFor(sandboxId) }, [tab, sandboxId])
+  useEffect(() => { if (activeTab === 'terminal') setTerminalFor(sandboxId) }, [activeTab, sandboxId])
+
+  useEffect(() => {
+    if (query.data !== undefined && tab === 'desktop' && !showDesktopTab) {
+      void navigate({ search: (previous) => ({ ...previous, tab: 'terminal' }), replace: true })
+    }
+  }, [navigate, query.data, showDesktopTab, tab])
 
   const setTab = (next: string) => {
     void navigate({
@@ -314,10 +328,10 @@ export function SandboxDetailPage({
         </div>
       ) : null}
 
-      <Tabs value={tab} onValueChange={setTab} className="flex min-h-0 flex-1 flex-col">
+      <Tabs value={activeTab} onValueChange={setTab} className="flex min-h-0 flex-1 flex-col">
         <div className="shrink-0 overflow-x-auto border-b border-border-subtle bg-surface-base px-4 py-2">
           <TabsList variant="workspace" aria-label="Machine tools">
-            {TABS.map(({ value, label, icon: Icon }) => (
+            {(showDesktopTab ? TABS : TABS.filter(({ value }) => value !== 'desktop')).map(({ value, label, icon: Icon }) => (
               <TabsTrigger key={value} value={value} variant="workspace">
                 <Icon />
                 {label}
@@ -330,17 +344,19 @@ export function SandboxDetailPage({
           <TabsContent value="overview" className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-5">
             <Suspense fallback={<PanelLoading />}><MachineOverview sandbox={sandbox} /></Suspense>
           </TabsContent>
-          <TabsContent value="desktop" className="flex min-h-0 flex-1 flex-col">
-            <Suspense fallback={<PanelLoading />}>
-              <DesktopPanel sandboxId={sandbox.sandboxId} paused={paused} autoResume={sandbox.autoResume} />
-            </Suspense>
-          </TabsContent>
+          {showDesktopTab ? (
+            <TabsContent value="desktop" className="flex min-h-0 flex-1 flex-col">
+              <Suspense fallback={<PanelLoading />}>
+                <DesktopPanel sandboxId={sandbox.sandboxId} paused={paused} autoResume={sandbox.autoResume} />
+              </Suspense>
+            </TabsContent>
+          ) : null}
           {/*
            * After the first Terminal visit, force-mounted and hidden by `data-[state=inactive]`.
            * rule. The xterm host is 0×0 while hidden, which the panel's ResizeObserver
            * is written to expect.
            */}
-          {tab === 'terminal' || terminalFor === sandboxId ? <TabsContent value="terminal" forceMount className="flex min-h-0 flex-1 flex-col">
+          {activeTab === 'terminal' || terminalFor === sandboxId ? <TabsContent value="terminal" forceMount className="flex min-h-0 flex-1 flex-col">
             <Suspense fallback={<PanelLoading />}><TerminalPanel sandboxId={sandbox.sandboxId} paused={paused} /></Suspense>
           </TabsContent> : null}
 
