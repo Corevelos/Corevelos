@@ -1,0 +1,33 @@
+{
+  "slug": "base",
+  "alias": "corevelos-base",
+  "title": "Base",
+  "description": "Default Corevelos Base MicroVM: official CubeSandbox sandbox-code (Debian 12, lightweight code interpreter + Jupyter on :49999, envd on :49983) with baked direct SSH overlay (OpenSSH loopback :22 behind WebSocket bridge :8081)",
+  "tag": "v2",
+  "platforms": "linux/amd64",
+  "disk": "2G",
+  "envdRef": "0.5.11",
+  "ports": [
+    49983,
+    49999,
+    8081
+  ],
+  "probePort": 49999,
+  "probePath": "/health",
+  "prePullImages": [
+    "cube-sandbox-cn.tencentcloudcr.com/cube-sandbox/sandbox-code:latest@sha256:467494c38f3c335e42d590e23d5cbb00dc15c2627c9da4f7e7f3bd9f4ec18c5e"
+  ],
+  "readyHttpChecks": [
+    {
+      "port": 49983,
+      "path": "/health",
+      "status": 204
+    },
+    {
+      "port": 49999,
+      "path": "/health",
+      "status": 200
+    }
+  ],
+  "verifyCmd": "bash -lc 'python3 --version && curl -fsS http://127.0.0.1:49999/health | grep -q OK && /opt/corevelos/ssh/verify.sh && echo BASE_OK'"
+}

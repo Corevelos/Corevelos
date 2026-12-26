@@ -6,6 +6,7 @@ Official open-source OCI definitions for Corevelos MicroVM templates, automatica
 
 | Slug | GHCR Image | Default Alias | Disk | Exposed Ports |
 | --- | --- | --- | --- | --- |
+| `base` | `ghcr.io/corevelos/templates/base:v2` | `corevelos-base` | `2G` | `49983, 49999, 8081` |
 | `codex-cli` | `ghcr.io/corevelos/templates/codex-cli:v2` | `corevelos-codex-cli` | `4G` | `49983, 8081` |
 | `desktop-cua` | `ghcr.io/corevelos/templates/desktop-cua:v1` | `corevelos-desktop-cua` | `10G` | `49983, 5900, 6080, 9222` |
 | `docker` | `ghcr.io/corevelos/templates/docker:v2` | `corevelos-docker` | `6G` | `49983, 8081` |
@@ -15,7 +16,7 @@ Official open-source OCI definitions for Corevelos MicroVM templates, automatica
 | `rlvr-code` | `ghcr.io/corevelos/templates/rlvr-code:v1` | `corevelos-rlvr-code` | `2G` | `49983, 8080` |
 | `swe-bench` | `ghcr.io/corevelos/templates/swe-bench:v1` | `corevelos-swe-bench` | `6G` | `49983` |
 
-Direct SSH is baked into the first-party [`docker`](docker/) (also Hosted Docker Runtime), [`opencode`](opencode/), and [`codex-cli`](codex-cli/) images: OpenSSH listens on loopback `:22` behind a WebSocket-to-TCP bridge (`websocat`) on `:8081`, using the unchanged envd `:49983` entrypoint. Clients connect through CubeProxy at `wss://8081-<sandboxId>.<domain>`; the control plane provisions customer public keys into `/root/.ssh/authorized_keys`. No public port 22 and no runtime host-port lookup (`CUBE_API_ALLOW_GET_HOST_PORT`) are required. There is no standalone SSH-only template; other images can add the same guest overlay as described in [SSH Access](../docs/ssh.md) and by copying the `guest/00-corevelos-ssh.conf`, `guest/corevelos-ssh-entrypoint.sh`, and `guest/verify-ssh.sh` files from those templates.
+Direct SSH is baked into the first-party [`base`](base/) (the default Base runtime, layered over the official Tencent `sandbox-code` code-interpreter image), [`docker`](docker/) (also Hosted Docker Runtime), [`opencode`](opencode/), and [`codex-cli`](codex-cli/) images: OpenSSH listens on loopback `:22` behind a WebSocket-to-TCP bridge (`websocat`) on `:8081`, using the unchanged envd `:49983` entrypoint. Clients connect through CubeProxy at `wss://8081-<sandboxId>.<domain>`; the control plane provisions customer public keys into `/root/.ssh/authorized_keys`. No public port 22 and no runtime host-port lookup (`CUBE_API_ALLOW_GET_HOST_PORT`) are required. There is no standalone SSH-only template; other images can add the same guest overlay as described in [SSH Access](../docs/ssh.md) and by copying the `guest/00-corevelos-ssh.conf`, `guest/corevelos-ssh-entrypoint.sh`, and `guest/verify-ssh.sh` files from those templates. The Base image inherits the upstream Tencent image's envd `0.5.11` (`envdRef` in `base/template.json`) rather than the `2026.16` cubesandbox-base build; the verifier compares `ENVD_REF` against the manifest value.
 
 ## Registering a Published GHCR Template on CubeSandbox
 

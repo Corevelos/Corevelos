@@ -24,6 +24,7 @@ fi
 PLATFORM="$(jq -r '.platforms // "linux/amd64"' "${MANIFEST}")"
 VERIFY_CMD="$(jq -r '.verifyCmd // ""' "${MANIFEST}")"
 AIRGAP_CMD="$(jq -r '.airgapVerifyCmd // ""' "${MANIFEST}")"
+EXPECTED_ENVD_REF="$(jq -r '.envdRef // "2026.16"' "${MANIFEST}")"
 
 CID=""
 CID_AIR=""
@@ -115,8 +116,8 @@ echo "PASS: container stays running"
 ENVD_VER="$(docker exec "${CID}" /usr/bin/envd -version | tr -d '\r\n')"
 ENVD_REF_VAL="$(docker exec "${CID}" printenv ENVD_REF | tr -d '\r\n')"
 echo "PASS: envd version=${ENVD_VER}, ENVD_REF=${ENVD_REF_VAL}"
-if [[ "${ENVD_REF_VAL}" != "2026.16" ]]; then
-  echo "FAIL: Expected ENVD_REF=2026.16, got ${ENVD_REF_VAL}" >&2
+if [[ "${ENVD_REF_VAL}" != "${EXPECTED_ENVD_REF}" ]]; then
+  echo "FAIL: Expected ENVD_REF=${EXPECTED_ENVD_REF}, got ${ENVD_REF_VAL}" >&2
   exit 1
 fi
 
