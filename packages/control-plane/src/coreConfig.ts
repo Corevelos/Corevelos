@@ -99,7 +99,7 @@ export const CoreEnvSchema = z.object({
   SSH_GATEWAY_ENABLED: booleanish(false),
   SSH_GATEWAY_HOST: z.string().trim().min(1).default('0.0.0.0'),
   SSH_GATEWAY_PORT: z.coerce.number().int().min(1).max(65535).default(2222),
-  /** Host clients should use in SSH commands (for example `ssh.corevelos.com`). */
+  /** Host clients should use in SSH commands (for example `ssh.example.com`). */
   SSH_GATEWAY_PUBLIC_HOST: z.string().trim().default(''),
   /** Optional public port; defaults to SSH_GATEWAY_PORT. */
   SSH_GATEWAY_PUBLIC_PORT: z

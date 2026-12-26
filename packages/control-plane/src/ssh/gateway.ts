@@ -1,8 +1,8 @@
 /**
  * Shared, token-authenticated SSH gateway.
  *
- * The gateway owns the client-facing SSH endpoint (`ssh.corevelos.com:2222` by
- * default). It authenticates a per-sandbox token used as the SSH username, or
+ * The gateway owns the client-facing SSH endpoint (for example
+ * `ssh.example.com:2222`). It authenticates a per-sandbox token used as the SSH username, or
  * a customer public key registered for the sandbox (username = sandbox id),
  * then opens a separate, platform-key-authenticated SSH connection to the
  * sandbox's sshd and proxies session, SFTP, exec and local-forwarding channels.
