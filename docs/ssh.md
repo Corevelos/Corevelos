@@ -73,8 +73,11 @@ forwarding (`ssh -L`), shell, exec, and SFTP subsystem are supported.
    `base`, `docker`, `opencode`, `codex-cli`, `swe-bench`, `rlvr-code`,
    `desktop-cua`, `postgres-17`, and `hosted-builder` templates include it. `base` is layered over the official Tencent
    `sandbox-code` image, preserving its lightweight code interpreter, Jupyter
-   and envd `0.5.11` on `:49999`/`:49983`. Prebuilt external catalog images and
-   prebuilt external catalog images are not overlaid yet — see
+   and envd `0.5.11` on `:49999`/`:49983`. The prebuilt catalog images
+   (Chromium, Pi Agent, Python Data Science, LangChain, OpenAI Agents,
+   OpenHands, Hermes, Claude Code, OpenClaw) also carry the overlay: it was
+   installed into a running sandbox and committed into a new template
+   snapshot (Node2 CPU-compatible; existing ports + `8081`). See the
    [SSH support matrix](#ssh-support-matrix). Port `22` is **not** exposed to
    CubeProxy.
 3. **SSH access enabled in the control plane:**
@@ -378,26 +381,46 @@ Production catalog/repo coverage as of 2026-12-26:
 | Linux Desktop (Computer-Use) (`corevelos-desktop-cua`) | `templates/desktop-cua` | **Yes** | v2 includes `:8081` + SSH verify |
 | Hosted Builder (`corevelos-hosted-builder`) | `templates/hosted-builder` | **Yes** | v2 includes `:8081` + SSH verify in `HOSTED_BUILDER_OK` |
 | PostgreSQL 17 (`corevelos-postgres-17`) | `templates/postgres-17` | **Yes** (image) | v2 includes `:8081` + SSH/air-gap verify; not in the current production catalog |
-| Chromium | prebuilt external image | **No** | No public Dockerfile; needs upstream recipe/rebuild |
-| Pi Agent | prebuilt external image | **No** | No public Dockerfile; needs upstream recipe/rebuild |
-| Python Data Science / Code Interpreter | prebuilt external image | **No** | No public Dockerfile; needs upstream recipe/rebuild |
-| LangChain | prebuilt external image | **No** | No public Dockerfile; needs upstream recipe/rebuild |
-| OpenAI Agents SDK | prebuilt external image | **No** | No public Dockerfile; needs upstream recipe/rebuild |
-| OpenHands | prebuilt external image | **No** | No public Dockerfile; needs upstream recipe/rebuild |
-| Hermes Agent | prebuilt external image | **No** | No public Dockerfile; needs upstream recipe/rebuild |
-| Claude Code | prebuilt external image | **No** | No public Dockerfile; needs upstream recipe/rebuild |
-| OpenClaw Runtime | prebuilt external image | **No** | No public Dockerfile; needs upstream recipe/rebuild |
+| Chromium | prebuilt external image | **Yes** (committed) | Overlay installed + `template commit`; Node2-only snapshot; `[49983,49999,8081]` |
+| Pi Agent | prebuilt external image | **Yes** (committed) | Overlay installed + `template commit`; Node2-only snapshot; `[49983,49999,8081]` |
+| Python Data Science / Code Interpreter | prebuilt external image | **Yes** (committed) | Overlay installed + `template commit`; Node2-only snapshot; `[49983,49999,8081]` |
+| LangChain | prebuilt external image | **Yes** (committed) | Overlay installed + `template commit`; Node2-only snapshot; `[49983,49999,8081]` |
+| OpenAI Agents SDK | prebuilt external image | **Yes** (committed) | Overlay installed + `template commit`; Node2-only snapshot; `[49983,49999,8081]` |
+| OpenHands | prebuilt external image | **Yes** (committed) | Overlay installed + `template commit`; Node2-only snapshot; `[49983,49999,8081]` |
+| Hermes Agent | prebuilt external image | **Yes** (committed) | Overlay installed + `template commit`; Node2-only snapshot; `[49983,49999,8081]` |
+| Claude Code | prebuilt external image | **Yes** (committed) | Overlay installed + `template commit`; Node2-only snapshot; `[49983,49999,8081]` |
+| OpenClaw Runtime | prebuilt external image | **Yes** (committed) | Overlay installed + `template commit`; Node2-only snapshot; `[49983,49999,8081]` |
 
 Custom images can become SSH-ready with the overlay recipe below. Do not
 advertise SSH support for a template that does not run `sshd` and the `:8081`
 bridge.
 
+For an upstream image with no public Dockerfile, the overlay can be baked into
+a snapshot instead of a Dockerfile:
+
+1. Create a sandbox from the image template **on the target node** (Node1 and
+   Node2 differ in `cpuid_hash`, and warm snapshot restore only accepts a
+   compatible node).
+2. Inside the sandbox install `openssh-server`/`openssh-client` and the pinned
+   `websocat 1.14.2`, write the `00-corevelos-ssh.conf` settings and
+   `verify-ssh.sh`, start `sshd` (loopback `:22`) and `websocat` (`:8081`),
+   and run `verify-ssh.sh`.
+3. Commit the sandbox with `cubemastercli template commit --sandbox-id <id>
+   --file create-request.json`, where the request is the rendered template
+   request with `annotations["com.exposed_ports"]` extended by `:8081` (commit
+   overwrites the template ID and preserves the existing ports/network
+   config).
+4. Wait for the committed template to reach `READY`, then point the catalog
+   entry at the new ID. The production catalog carries the nine committed
+   external templates.
+
 ## Limitations
 
 - Requires an SSH-ready template with a guest `sshd` and a WebSocket bridge on
   the configured `wsPort`; see the [SSH support matrix](#ssh-support-matrix).
-  External prebuilt catalog images do not include the overlay yet and require
-  a rebuild or custom template.
+  The prebuilt catalog templates ship as committed snapshots with the overlay
+  on Node2; prebuilt images that have not been converted fail fast with
+  `ssh_provisioning_failed`.
 - Guest login account is the configured root account (`SSH_ACCESS_USERNAME`,
   default `root`); other guest users need matching template `authorized_keys`
   setup.

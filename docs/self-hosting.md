@@ -182,9 +182,10 @@ use `ssh`, `scp`, `sftp`, and local port forwarding:
    `rlvr-code` (`corevelos-rlvr-code`), `desktop-cua`
    (`corevelos-desktop-cua`), `postgres-17` (`corevelos-postgres-17`), and
    `hosted-builder` (`corevelos-hosted-builder`) templates already expose
-   `8081` and verify `sshd`/`websocat`. Arbitrary prebuilt images do not yet
-   include it; add the overlay as
-   documented in [SSH Access](./ssh.md). Do not expose port `22`; it exists
+   `8081` and verify `sshd`/`websocat`. The prebuilt catalog templates are
+   committed snapshots with the overlay; for any other image, install the
+   overlay and commit a template as documented in
+   [SSH Access](./ssh.md). Do not expose port `22`; it exists
    only inside the guest.
 4. See the full [SSH Access guide](./ssh.md) for client usage
    (`corevelos sandbox ssh`, `sandbox ssh-proxy`, key grants), API, SDK, MCP,
