@@ -3,17 +3,32 @@
   "alias": "corevelos-opencode",
   "title": "Velos Agent (OpenCode)",
   "description": "High-concurrency Velos Agent MicroVM with OpenCode v1.19.6, baked Corevelos skills, Node.js 24, Python/uv, ripgrep, fd, and air-gap-safe 1 vCPU / 2 GiB tuning",
-  "tag": "v1",
+  "tag": "v2",
   "platforms": "linux/amd64",
   "buildContext": ".",
   "disk": "4G",
-  "ports": [3000, 4096, 4173, 5000, 5173, 8000, 8080, 8888, 49983],
+  "ports": [
+    3000,
+    4096,
+    4173,
+    5000,
+    5173,
+    8000,
+    8080,
+    8888,
+    49983,
+    8081
+  ],
   "probePort": 49983,
   "probePath": "/health",
   "prePullImages": [],
   "readyHttpChecks": [
-    { "port": 49983, "path": "/health", "status": 204 }
+    {
+      "port": 49983,
+      "path": "/health",
+      "status": 204
+    }
   ],
-  "verifyCmd": "python3 /opt/corevelos/velos/verify.py",
+  "verifyCmd": "python3 /opt/corevelos/velos/verify.py && /opt/corevelos/ssh/verify.sh",
   "airgapVerifyCmd": "python3 /opt/corevelos/velos/verify.py --airgapped"
 }

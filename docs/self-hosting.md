@@ -175,9 +175,12 @@ use `ssh`, `scp`, `sftp`, and local port forwarding:
    # SSH_ACCESS_PUBLIC_PORT=443
    # SSH_ACCESS_USERNAME=root
    ```
-3. Register the SSH-ready template (`corevelos-ssh`, the repository's `ssh`
-   template) with ports `49983` and `8081`. Do not expose port `22`; it exists
-   only inside the guest.
+3. Use a template that includes the SSH overlay: the repository's first-party
+   `docker` (`corevelos-docker`), `opencode` (`corevelos-opencode`), and
+   `codex-cli` (`corevelos-codex-cli`) templates already expose `49983` and
+   `8081`. `corevelos-base` and arbitrary prebuilt images do not yet include
+   it; add the overlay as documented in [SSH Access](./ssh.md). Do not expose
+   port `22`; it exists only inside the guest.
 4. See the full [SSH Access guide](./ssh.md) for client usage
    (`corevelos sandbox ssh`, `sandbox ssh-proxy`, key grants), API, SDK, MCP,
    security, and lifecycle details.

@@ -742,7 +742,7 @@ const CORE_TOOLS: readonly CoreToolDef[] = [
   {
     name: 'create_ssh_token',
     description:
-      'Mint a short-lived per-sandbox direct SSH access token. Provisions a fresh OpenSSH keypair into the guest authorized_keys and returns the one-time private key, WebSocket host, public port, username, ProxyCommand, and ready-to-use command (only a SHA-256 hash is stored). Requires a running SSH-ready template (for example corevelos-ssh) with OpenSSH, or a paused sandbox allowed to auto-resume.',
+      'Mint a short-lived per-sandbox direct SSH access token. Provisions a fresh OpenSSH keypair into the guest authorized_keys and returns the one-time private key, WebSocket host, public port, username, ProxyCommand, and ready-to-use command (only a SHA-256 hash is stored). Requires a running SSH-ready template (for example corevelos-docker or corevelos-opencode) with OpenSSH and the WebSocket bridge, or a paused sandbox allowed to auto-resume.',
     readOnly: false,
     profiles: ['agent', 'sandbox', 'full'],
     inputSchema: {

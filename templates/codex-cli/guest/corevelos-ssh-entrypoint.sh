@@ -34,8 +34,9 @@ if [ ! -e /root/.ssh/authorized_keys ]; then
     chmod 0600 /root/.ssh/authorized_keys
 fi
 
-# Host keys are generated per sandbox on first boot. They are not part of the
-# shared image layer (the Dockerfile removes any build-time keys).
+# Host keys are generated here when the template snapshot is built. The image
+# carries no baked host keys; sandboxes cloned from the template snapshot share
+# the generated template host key.
 if ! ls /etc/ssh/ssh_host_*_key >/dev/null 2>&1; then
     "$SSH_KEYGEN_BIN" -A >/dev/null
 fi

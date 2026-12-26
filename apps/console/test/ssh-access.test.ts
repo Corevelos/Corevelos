@@ -61,7 +61,7 @@ async function renderSshPanel(tokensData: unknown, keysData: unknown): Promise<s
   })
   queryClient.setQueryData(queryKeys.sandboxes.detail(sandboxId), {
     sandboxId,
-    template: 'corevelos-ssh',
+    template: 'corevelos-docker',
     state: 'running',
     metadata: {},
     startedAt: now,

@@ -2,9 +2,11 @@
 # Corevelos OpenAI Codex CLI Coding Agent MicroVM (`corevelos-codex-cli`)
 #
 # Built directly on top of official CubeSandbox base (`2026.16`, Ubuntu 22.04,
-# envd 0.5.13). Preserves the base ENTRYPOINT ["/usr/bin/tini", "--",
-# "/usr/local/bin/cube-entrypoint.sh"] verbatim so envd (:49983) runs natively
-# with -isnotfc and zero custom entrypoint wrapper.
+# envd 0.5.13) and includes the first-party direct-SSH overlay: OpenSSH on
+# loopback :22 behind a WebSocket-to-TCP bridge on :8081, reached through
+# CubeProxy at wss://8081-<sandboxId>.<domain>. The entrypoint wrapper starts
+# sshd/websocat and then execs the stock `/usr/local/bin/cube-entrypoint.sh` so
+# envd continues to own :49983.
 
 FROM ghcr.io/astral-sh/uv:0.8.22 AS uv-bin
 FROM ghcr.io/tencentcloud/cubesandbox-base:2026.16@sha256:a1dd972a4eef85448f967daed3bda42c6be2b7f42bf64c1f4d38e63b3e935472
@@ -14,6 +16,8 @@ ARG CODEX_SHA256=9ed2110b4f0a2792faa7ee5a6bec2c56c14204470affbdef0f03c4c184299c4
 ARG NODE_VERSION=24.20.0
 ARG NODE_SHA256=2f2c0da162318f0de47665410c7c8c2ed3d36c8f3105de4bbc61176c70a7cbf2
 ARG PNPM_VERSION=10.28.0
+ARG WEBSOCAT_VERSION=1.14.2
+ARG WEBSOCAT_SHA256=cd26f92cb507f620e2d54fe6e126f4dc191f3eee90f2b53bccf07eac0645ec84
 
 ENV DEBIAN_FRONTEND=noninteractive \
     LANG=C.UTF-8 \
@@ -33,6 +37,7 @@ RUN apt-get update -qq && apt-get install -y --no-install-recommends \
       jq \
       less \
       openssh-client \
+      openssh-server \
       patch \
       procps \
       python3 \
@@ -86,6 +91,32 @@ RUN chmod 0755 /usr/local/bin/corevelos-codex-configure \
     && printf '%s\n' '[ -r /etc/profile.d/corevelos-codex.sh ] && . /etc/profile.d/corevelos-codex.sh' >> /root/.bashrc \
     && test ! -e /root/.codex/auth.json
 
+# 6. Direct SSH access overlay: sshd on 127.0.0.1:22 + websocat WS->TCP on
+#    0.0.0.0:8081. Keys are provisioned by the control plane into
+#    /root/.ssh/authorized_keys; host keys are generated per boot (not baked).
+RUN set -eux; \
+    curl -fsSL --retry 3 --connect-timeout 15 --max-time 180 \
+      "https://github.com/vi/websocat/releases/download/v${WEBSOCAT_VERSION}/websocat.x86_64-unknown-linux-musl" \
+      -o /usr/local/bin/websocat; \
+    echo "${WEBSOCAT_SHA256}  /usr/local/bin/websocat" | sha256sum -c -; \
+    chmod 0755 /usr/local/bin/websocat; \
+    test -x /usr/local/bin/websocat; \
+    test "$(/usr/local/bin/websocat --version)" = "websocat ${WEBSOCAT_VERSION}"; \
+    rm -f /etc/ssh/ssh_host_*_key /etc/ssh/ssh_host_*_key.pub /etc/ssh/ssh_host_*_cert.pub; \
+    mkdir -p /run/sshd /opt/corevelos/ssh /root/.ssh; \
+    chmod 0755 /run/sshd; chmod 0700 /root/.ssh; \
+    touch /root/.ssh/authorized_keys; chmod 0600 /root/.ssh/authorized_keys
+
+COPY guest/00-corevelos-ssh.conf /etc/ssh/sshd_config.d/00-corevelos-ssh.conf
+COPY guest/corevelos-ssh-entrypoint.sh /usr/local/bin/corevelos-ssh-entrypoint.sh
+COPY guest/verify-ssh.sh /opt/corevelos/ssh/verify.sh
+
+RUN chmod 0755 /usr/local/bin/corevelos-ssh-entrypoint.sh /opt/corevelos/ssh/verify.sh \
+ && /usr/bin/ssh-keygen -A >/dev/null \
+ && /usr/sbin/sshd -t \
+ && rm -f /etc/ssh/ssh_host_*_key /etc/ssh/ssh_host_*_key.pub /etc/ssh/ssh_host_*_cert.pub \
+ && ! ls /etc/ssh/ssh_host_*_key >/dev/null 2>&1
+
 WORKDIR /workspace
-EXPOSE 49983
-# Inherit base ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/cube-entrypoint.sh"]
+EXPOSE 49983 8081
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/corevelos-ssh-entrypoint.sh"]

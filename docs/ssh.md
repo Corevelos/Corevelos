@@ -35,9 +35,12 @@ ssh client ──ProxyCommand──▶ corevelos sandbox ssh-proxy <sandboxId>
 
 1. The sandbox template runs OpenSSH on `:22` (only inside the guest) and a
    WebSocket→TCP bridge on `:8081` (for example `websocat -b --exit-on-eof
-   ws-l:0.0.0.0:8081 tcp:127.0.0.1:22`). The first-party template is
-   `corevelos-ssh` (`templates/ssh/`, alias `corevelos-ssh`, ports
-   `49983, 8081`).
+   ws-l:0.0.0.0:8081 tcp:127.0.0.1:22`). The first-party templates
+   `corevelos-docker` (`templates/docker/`), `corevelos-opencode`
+   (`templates/opencode/`), and `corevelos-codex-cli`
+   (`templates/codex-cli/`) include this overlay and expose `49983` + `8081`.
+   There is no standalone SSH-only template; custom images add the same
+   overlay (see [Adding SSH to a template](#adding-ssh-to-a-template)).
 2. CubeProxy routes by the `<port>-<sandboxId>.<domain>` Host header to the
    current node's mapped guest port. Restricted sandboxes enforce the
    per-sandbox traffic token before upgrading the connection.
@@ -60,9 +63,10 @@ forwarding (`ssh -L`), shell, exec, and SFTP subsystem are supported.
    envd and previews). No new record is needed.
 2. **SSH-ready template:** runs `sshd` on `22` (key-only root auth), an
    OpenSSH WebSocket bridge on `8081`, exposes ports `49983` and `8081`, and
-   keeps `envd` on `49983`. The repository's
-   [`templates/ssh`](../templates/ssh/README.md) is the first-party template.
-   Port `22` is **not** exposed to CubeProxy.
+   keeps `envd` on `49983`. The first-party `docker`, `opencode`, and
+   `codex-cli` templates include it. `corevelos-base` (the stock Tencent
+   `sandbox-code` image) and prebuilt external catalog images do **not** yet
+   include the overlay. Port `22` is **not** exposed to CubeProxy.
 3. **SSH access enabled in the control plane:**
 
    ```bash
@@ -85,11 +89,12 @@ forwarding (`ssh -L`), shell, exec, and SFTP subsystem are supported.
 
 ## Quick start
 
-1. Register the SSH template on the Cube host. The template workflow prints a
-   `cubemastercli tpl create-from-image ...` command; expose `49983` and
-   `8081`, probe `49983` (`/health`). Add it to the platform catalog if using
-   Corevelos Cloud.
-2. Create a sandbox from `corevelos-ssh` (or any SSH-ready template).
+1. Use a template that includes the SSH overlay: the first-party `docker`
+   (`corevelos-docker`), `opencode` (`corevelos-opencode`), or `codex-cli`
+   (`corevelos-codex-cli`) images already expose `49983` and `8081` and probe
+   `/health` on `49983`. The template workflow prints the exact
+   `cubemastercli tpl create-from-image ...` command for each.
+2. Create a sandbox from one of those templates (or your own overlaid image).
 3. Use the CLI for a one-shot session:
 
    ```bash
@@ -288,26 +293,58 @@ single-sandbox browser tokens (`cvs_...`) cannot mint or list SSH grants.
 - **Scaling:** increasing active SSH sessions scales CubeProxy/Cloudflare and
   guest VM capacity, not the API process. WebSocket upgrades are forwarded by
   CubeProxy's existing HTTP/WS path.
-- **Template changes:** any OCI template can be made SSH-ready by preserving
-  `cube-entrypoint.sh`/envd on `49983`, installing `openssh-server` and a
-  WebSocket↔TCP bridge on `8081`, adding the hardened `00-corevelos-ssh.conf`,
-  and exposing `49983` + `8081` (not `22`). See
-  [`templates/ssh/README.md`](../templates/ssh/README.md).
+- **Template changes:** see [Adding SSH to a template](#adding-ssh-to-a-template).
 - **Legacy gateway:** `SSH_GATEWAY_ENABLED` and `packages/control-plane/src/ssh/gateway.ts`
   remain in the tree only for explicit legacy single-host experiments; they are
   deprecated, require API-to-node host-port reachability (which fails in split
   multi-cloud topologies), and are not used when `SSH_ACCESS_ENABLED=true`.
 
+## Adding SSH to a template
+
+The overlay is deliberately small and copied into each first-party
+template (`templates/docker/guest/`, `templates/opencode/guest/`,
+`templates/codex-cli/guest/`):
+
+1. Keep `envd` and `/usr/local/bin/cube-entrypoint.sh` on `49983` (the stock
+   CubeSandbox base contract).
+2. Install `openssh-server` + `openssh-client` and a pinned static `websocat`
+   (`v1.14.2`, SHA-256
+   `cd26f92cb507f620e2d54fe6e126f4dc191f3eee90f2b53bccf07eac0645ec84`).
+3. Copy `00-corevelos-ssh.conf` to
+   `/etc/ssh/sshd_config.d/00-corevelos-ssh.conf` (lexically first; sshd listens
+   only on `127.0.0.1:22`), `corevelos-ssh-entrypoint.sh` to
+   `/usr/local/bin/`, and `verify-ssh.sh` to `/opt/corevelos/ssh/verify.sh`.
+4. Create `/run/sshd` and `/root/.ssh/authorized_keys` (`0700`/`0600`), validate
+   with `ssh-keygen -A && sshd -t`, and remove those build-time host keys from
+   the image.
+5. Set `ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/corevelos-ssh-entrypoint.sh"]`
+   (the wrapper starts `sshd` + `websocat` and `exec`s the stock entrypoint),
+   expose `49983` and `8081` (never `22`), and add `/opt/corevelos/ssh/verify.sh`
+   to the template verification command.
+
+A template created this way has its host key generated when the template
+snapshot is first built; sandboxes cloned from that template share that
+template's host key. Per-sandbox host-key rotation (API-driven regeneration on
+first grant) is not implemented yet.
+
 ## Limitations
 
 - Requires an SSH-ready template with a guest `sshd` and a WebSocket bridge on
-  the configured `wsPort`; arbitrary existing templates are not SSH-capable
-  until rebuilt with those components.
+  the configured `wsPort`. First-party `corevelos-docker`,
+  `corevelos-opencode`, and `corevelos-codex-cli` include it; `corevelos-base`
+  and the prebuilt external catalog images (Chromium, Pi Agent, Data Science,
+  LangChain, OpenAI Agents, OpenHands, Hermes, Claude Code, OpenClaw) do not
+  yet include the overlay and require a rebuild or custom template.
 - Guest login account is the configured root account (`SSH_ACCESS_USERNAME`,
   default `root`); other guest users need matching template `authorized_keys`
   setup.
-- SSH host keys are per-boot; clients must not pin a host key across sandbox
-  recreation without verifying it out of band.
+- SSH host keys are generated once per template build (CubeSandbox templates
+  are memory/rootfs snapshots, so sandboxes cloned from the same template
+  restore that template's host key). Use `StrictHostKeyChecking=accept-new`
+  or manage `known_hosts` per template; do not treat the host key as a
+  per-sandbox identity. The WSS hop is TLS-authenticated to the Corevelos
+  wildcard domain and, for restricted sandboxes, gated by the per-sandbox
+  traffic token.
 - Token/key creation and revocation require a running sandbox (auto-resume
   excepted for creation); revoking while paused returns `409` until resumed.
   Revocation does not terminate active sessions.

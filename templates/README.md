@@ -6,17 +6,16 @@ Official open-source OCI definitions for Corevelos MicroVM templates, automatica
 
 | Slug | GHCR Image | Default Alias | Disk | Exposed Ports |
 | --- | --- | --- | --- | --- |
-| `codex-cli` | `ghcr.io/corevelos/templates/codex-cli:v1` | `corevelos-codex-cli` | `4G` | `49983` |
+| `codex-cli` | `ghcr.io/corevelos/templates/codex-cli:v2` | `corevelos-codex-cli` | `4G` | `49983, 8081` |
 | `desktop-cua` | `ghcr.io/corevelos/templates/desktop-cua:v1` | `corevelos-desktop-cua` | `10G` | `49983, 5900, 6080, 9222` |
-| `docker` | `ghcr.io/corevelos/templates/docker:v1` | `corevelos-docker` | `6G` | `49983` |
+| `docker` | `ghcr.io/corevelos/templates/docker:v2` | `corevelos-docker` | `6G` | `49983, 8081` |
 | `hosted-builder` | `ghcr.io/corevelos/templates/hosted-builder:v1` | `corevelos-hosted-builder` | `10G` | `49983` |
-| `opencode` | `ghcr.io/corevelos/templates/opencode:v1` | `corevelos-opencode` | `4G` | `3000, 4096, 4173, 5000, 5173, 8000, 8080, 8888, 49983` |
+| `opencode` | `ghcr.io/corevelos/templates/opencode:v2` | `corevelos-opencode` | `4G` | `3000, 4096, 4173, 5000, 5173, 8000, 8080, 8888, 49983, 8081` |
 | `postgres-17` | `ghcr.io/corevelos/templates/postgres-17:v1` | `corevelos-postgres-17` | `4G` | `49983, 5432, 6432` |
 | `rlvr-code` | `ghcr.io/corevelos/templates/rlvr-code:v1` | `corevelos-rlvr-code` | `2G` | `49983, 8080` |
-| `ssh` | `ghcr.io/corevelos/templates/ssh:v2` | `corevelos-ssh` | `2G` | `49983, 8081` |
 | `swe-bench` | `ghcr.io/corevelos/templates/swe-bench:v1` | `corevelos-swe-bench` | `6G` | `49983` |
 
-The `ssh` template is the first-party SSH-ready image (`corevelos-ssh`): OpenSSH on loopback `:22` behind a WebSocket-to-TCP bridge (`websocat`) on `:8081`, with key-only authentication plus the unchanged envd `:49983` entrypoint. Clients connect directly through CubeProxy at `wss://8081-<sandboxId>.<domain>`; the control plane provisions customer public keys into `/root/.ssh/authorized_keys`. No public port 22 and no runtime host-port lookup (`CUBE_API_ALLOW_GET_HOST_PORT`) are required. Other images can copy its `guest/` files (sshd drop-in, entrypoint wrapper, verify script) as described in [`ssh/README.md`](ssh/README.md); see [SSH Access](../docs/ssh.md) for the control-plane API/CLI flow.
+Direct SSH is baked into the first-party [`docker`](docker/) (also Hosted Docker Runtime), [`opencode`](opencode/), and [`codex-cli`](codex-cli/) images: OpenSSH listens on loopback `:22` behind a WebSocket-to-TCP bridge (`websocat`) on `:8081`, using the unchanged envd `:49983` entrypoint. Clients connect through CubeProxy at `wss://8081-<sandboxId>.<domain>`; the control plane provisions customer public keys into `/root/.ssh/authorized_keys`. No public port 22 and no runtime host-port lookup (`CUBE_API_ALLOW_GET_HOST_PORT`) are required. There is no standalone SSH-only template; other images can add the same guest overlay as described in [SSH Access](../docs/ssh.md) and by copying the `guest/00-corevelos-ssh.conf`, `guest/corevelos-ssh-entrypoint.sh`, and `guest/verify-ssh.sh` files from those templates.
 
 ## Registering a Published GHCR Template on CubeSandbox
 

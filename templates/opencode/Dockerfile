@@ -2,9 +2,12 @@
 # Corevelos Velos Agent (OpenCode) MicroVM (`corevelos-opencode`)
 #
 # Built directly on top of official CubeSandbox base (`2026.16`, Ubuntu 22.04,
-# envd 0.5.13 on :49983). Drops unused Jupyter (:49999) to cut idle RAM by
-# ~200 MiB and tunes OpenCode v1.19.6 for fast, air-gap-safe cold boots and
-# high concurrency on 1 vCPU / 2 GiB MicroVMs (hotplug-scalable to 16 vCPU / 32 GiB).
+# envd 0.5.13 on :49983) and includes the first-party direct-SSH overlay:
+# OpenSSH on loopback :22 behind a WebSocket-to-TCP bridge on :8081, reached
+# through CubeProxy at wss://8081-<sandboxId>.<domain>. Drops unused Jupyter
+# (:49999) to cut idle RAM by ~200 MiB and tunes OpenCode v1.19.6 for fast,
+# air-gap-safe cold boots and high concurrency on 1 vCPU / 2 GiB MicroVMs
+# (hotplug-scalable to 16 vCPU / 32 GiB).
 #
 # Build context: repository root (`.`) so all Velos skills, `/workspace/AGENTS.md`,
 # and runtime defaults are baked directly from `packages/control-plane/` with zero drift.
@@ -17,6 +20,8 @@ ARG OPENCODE_SHA256=47734e08968b30cc22a0bffb6d9feeed76ad4aa743213a12122040392d09
 ARG NODE_VERSION=24.20.0
 ARG NODE_SHA256=2f2c0da162318f0de47665410c7c8c2ed3d36c8f3105de4bbc61176c70a7cbf2
 ARG PNPM_VERSION=10.28.0
+ARG WEBSOCAT_VERSION=1.14.2
+ARG WEBSOCAT_SHA256=cd26f92cb507f620e2d54fe6e126f4dc191f3eee90f2b53bccf07eac0645ec84
 
 ENV DEBIAN_FRONTEND=noninteractive \
     LANG=C.UTF-8 \
@@ -49,6 +54,7 @@ RUN apt-get update -qq && apt-get install -y --no-install-recommends \
       jq \
       less \
       openssh-client \
+      openssh-server \
       patch \
       procps \
       python3 \
@@ -121,6 +127,32 @@ RUN node /tmp/stage-velos-assets.mjs /tmp/velos-src "${OPENCODE_VERSION}" \
     && test ! -e /workspace/opencode.json \
     && test ! -e /root/.local/share/opencode/auth.json
 
+# 7. Direct SSH access overlay: sshd on 127.0.0.1:22 + websocat WS->TCP on
+#    0.0.0.0:8081. Keys are provisioned by the control plane into
+#    /root/.ssh/authorized_keys; host keys are generated per boot (not baked).
+RUN set -eux; \
+    curl -fsSL --retry 3 --connect-timeout 15 --max-time 180 \
+      "https://github.com/vi/websocat/releases/download/v${WEBSOCAT_VERSION}/websocat.x86_64-unknown-linux-musl" \
+      -o /usr/local/bin/websocat; \
+    echo "${WEBSOCAT_SHA256}  /usr/local/bin/websocat" | sha256sum -c -; \
+    chmod 0755 /usr/local/bin/websocat; \
+    test -x /usr/local/bin/websocat; \
+    test "$(/usr/local/bin/websocat --version)" = "websocat ${WEBSOCAT_VERSION}"; \
+    rm -f /etc/ssh/ssh_host_*_key /etc/ssh/ssh_host_*_key.pub /etc/ssh/ssh_host_*_cert.pub; \
+    mkdir -p /run/sshd /opt/corevelos/ssh /root/.ssh; \
+    chmod 0755 /run/sshd; chmod 0700 /root/.ssh; \
+    touch /root/.ssh/authorized_keys; chmod 0600 /root/.ssh/authorized_keys
+
+COPY templates/opencode/guest/00-corevelos-ssh.conf /etc/ssh/sshd_config.d/00-corevelos-ssh.conf
+COPY templates/opencode/guest/corevelos-ssh-entrypoint.sh /usr/local/bin/corevelos-ssh-entrypoint.sh
+COPY templates/opencode/guest/verify-ssh.sh /opt/corevelos/ssh/verify.sh
+
+RUN chmod 0755 /usr/local/bin/corevelos-ssh-entrypoint.sh /opt/corevelos/ssh/verify.sh \
+ && /usr/bin/ssh-keygen -A >/dev/null \
+ && /usr/sbin/sshd -t \
+ && rm -f /etc/ssh/ssh_host_*_key /etc/ssh/ssh_host_*_key.pub /etc/ssh/ssh_host_*_cert.pub \
+ && ! ls /etc/ssh/ssh_host_*_key >/dev/null 2>&1
+
 WORKDIR /workspace
-EXPOSE 3000 4096 4173 5000 5173 8000 8080 8888 49983
-# Inherit base ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/cube-entrypoint.sh"]
+EXPOSE 3000 4096 4173 5000 5173 8000 8080 8888 49983 8081
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/corevelos-ssh-entrypoint.sh"]

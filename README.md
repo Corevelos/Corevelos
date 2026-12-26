@@ -95,7 +95,7 @@ Every number below comes from unedited logs and zero-dependency Python 3 harness
 
 - **MicroVM Sandboxes & Parallel Scale** — Boot dozens to hundreds of concurrent Linux VMs with live CPU/RAM sizing (`S`–`XXL`), WebSocket PTY terminals, file transfer/watch, and L7 egress policies. ([Parallel Evals](./docs/parallel-evals.md))
 - **Auto-Pause, Transparent Wake & Private Previews** — Freeze idle sandboxes automatically, wake transparently on incoming HTTP/SDK traffic, and share signed per-port preview URLs. ([Previews & Lifecycle](./docs/previews-and-lifecycle.md))
-- **Direct SSH Access & SSH-Ready Template** — Standard OpenSSH in the guest over CubeProxy's existing WebSocket route, with API-managed customer keys or short-lived ephemeral key grants; `ssh`/`scp`/`sftp`, local forwarding, and the `corevelos-ssh` template. ([SSH Access](./docs/ssh.md))
+- **Direct SSH Access** — Standard OpenSSH in the guest over CubeProxy's existing WebSocket route, with API-managed customer keys or short-lived ephemeral key grants; `ssh`/`scp`/`sftp` and local forwarding, baked into the first-party `corevelos-docker`, `corevelos-opencode`, and `corevelos-codex-cli` templates. ([SSH Access](./docs/ssh.md))
 - **Custom Templates, Snapshots & Volumes** — Build MicroVM templates from standard Docker/OCI images (with automatic guest-agent injection), roll back live snapshots, and mount persistent volumes across runs.
 - **Built-In App Hosting & Catalog** — Ship web services and workers from GitHub, Dockerfiles, Railpack, or the 1-click App Catalog with wildcard DNS, release rollbacks, deploy hooks, monorepo path filters, wait-for-CI gating, signed deployment webhooks, and first-class CLI, TypeScript/Python SDK and MCP support. ([App Hosting](./docs/hosting.md))
 - **Velos AI Agent (BYOC) & Native `/mcp`** — Run an autonomous coding agent in a sandbox using your own encrypted LLM keys (Anthropic, OpenAI, Gemini, OpenRouter, Ollama), or connect external MCP clients with a `cv_...` key. ([Velos Agent](./docs/velos-agent.md) · [MCP](./docs/mcp-and-api-keys.md))
@@ -251,7 +251,7 @@ SDK · CLI · MCP Clients · Web Console (:8787)
 - [Architecture](./docs/architecture.md) — System topology, packages, and extension ports
 - [Parallel Evals](./docs/parallel-evals.md) — Concurrent MicroVMs, admission control, and `bulk-kill`
 - [Previews & Lifecycle](./docs/previews-and-lifecycle.md) — Auto-pause/wake, signed preview URLs, and scoped browser tokens
-- [SSH Access](./docs/ssh.md) — Direct OpenSSH over CubeProxy WebSocket, API-managed keys and ephemeral token keys, `corevelos-ssh` template, security, and operations
+- [SSH Access](./docs/ssh.md) — Direct OpenSSH over CubeProxy WebSocket, API-managed keys and ephemeral token keys, built-in SSH-ready templates, security, and operations
 - [App Hosting](./docs/hosting.md) — Wildcard DNS, releases, encrypted env vars, GitHub previews, deploy hooks, path filters, wait-for-CI, and deployment webhooks
 - [Velos AI Agent (BYOC)](./docs/velos-agent.md) — Encrypted Bring-Your-Own-Credentials LLM configuration
 - [MCP & API Keys](./docs/mcp-and-api-keys.md) — Scoped API keys (`cv_...`) and connecting coding agents to `/mcp`

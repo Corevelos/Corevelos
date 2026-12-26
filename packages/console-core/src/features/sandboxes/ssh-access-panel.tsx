@@ -343,7 +343,7 @@ export function SshAccessPanel({
           a WebSocket to the sandbox's sshd through CubeProxy, authenticating with a short-lived one-time
           key or an OpenSSH public key you authorize below. The guest itself has no Linux password login.
           The sandbox must use an SSH-ready template (for example
-          <code className="mx-1 font-mono">corevelos-ssh</code>) that exposes the WebSocket sshd bridge.
+          <code className="mx-1 font-mono">corevelos-docker</code> or <code className="mx-1 font-mono">corevelos-opencode</code>) that exposes the WebSocket sshd bridge.
         </p>
         {sshAccess !== undefined && sshAccessUrl !== null ? (
           <div className="space-y-2 pt-1">
