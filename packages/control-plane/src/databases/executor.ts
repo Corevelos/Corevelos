@@ -963,7 +963,7 @@ export class DirectPgDatabaseExecutor implements DatabaseExecutor {
   ): Promise<RawExtensionStatus[]> {
     try {
       if (options.action === 'enable' && options.name) {
-        const schemaClause = options.schema ? ` SCHEMA ${quoteIdent(options.schema)}` : ''
+        const schemaClause = options.schema ? ` SCHEMA ${quoteIdent(options.schema)}` : ' SCHEMA public'
         await this.pool.query(`CREATE EXTENSION IF NOT EXISTS ${quoteExtIdent(options.name)}${schemaClause} CASCADE`)
       } else if (options.action === 'disable' && options.name) {
         await this.pool.query(`DROP EXTENSION IF EXISTS ${quoteExtIdent(options.name)}`)
@@ -979,9 +979,9 @@ export class DirectPgDatabaseExecutor implements DatabaseExecutor {
       comment: string | null
     }>(
       `SELECT ae.name, ae.default_version, ae.installed_version, n.nspname AS schema_name, ae.comment
-       FROM pg_available_extensions ae
-       LEFT JOIN pg_extension e ON e.extname = ae.name
-       LEFT JOIN pg_namespace n ON n.oid = e.extnamespace
+       FROM pg_catalog.pg_available_extensions ae
+       LEFT JOIN pg_catalog.pg_extension e ON e.extname OPERATOR(pg_catalog.=) ae.name
+       LEFT JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) e.extnamespace
        ORDER BY ae.name`,
     )
     return res.rows.map((r) => ({

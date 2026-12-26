@@ -53,7 +53,8 @@ HOSTING_BUILD_RAILPACK_FRONTEND=ghcr.io/railwayapp/railpack-frontend@sha256:b496
 - **Stable runtimes:** Rebuilds pass `--previous name@version` for the packages that Railpack resolved in the
   service's last live release. This keeps Railpack default bumps from silently upgrading Node, Python or Go.
 - **Process isolation before publish:** The build worker is a child subreaper. Before the image is published,
-  it kills every remaining build process. Registry credentials are uploaded only after that.
+  a quiesce phase kills every process spawned during the build outside the worker's tree, and the existing
+  descendant tree is killed first. Registry credentials are uploaded only after that.
 - **Short-lived registry credentials:** If the platform registry credentials are a Google service-account key
   (`HOSTING_BUILD_REGISTRY_USERNAME=_json_key` or `_json_key_base64`) and the registry is Artifact Registry
   (`*-docker.pkg.dev`) or `gcr.io`, the control plane exchanges the key for an OAuth2 access token that lasts

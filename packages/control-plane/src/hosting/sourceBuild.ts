@@ -243,6 +243,13 @@ export async function buildHostedSource(settings: HostingConfig, hosting: Hostin
           return image
         }
         if (phase === 'built' && !publishing) {
+          // Remove any build process that escaped the worker's descendant tree
+          // BEFORE staging registry credentials into the guest. The status-poll
+          // command that just returned has exited, so this does not race it.
+          const quiesced = await run(`python3 ${root}/worker.py quiesce`, 20_000)
+          if (quiesced.exitCode !== 0) {
+            throw new SourceBuildError('The build sandbox could not confirm that all build processes exited. The image was not published.')
+          }
           const credentials = await hosting.registries.dockerConfig(release.service_id, repository)
           if (Object.keys(credentials.auths).length === 0) {
             throw new SourceBuildError('The service’s registry credentials were removed during the build.')

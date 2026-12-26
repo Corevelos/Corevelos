@@ -189,6 +189,44 @@ function stripPreviewQueryParams(rawUrl: string): string {
   return remaining ? `${guestPath}?${remaining}` : guestPath
 }
 
+/**
+ * Reject guest paths that CubeProxy's path-routing phase could interpret as a
+ * sandbox control route (`/sandbox/<sandboxId>/<port>/...`) after nginx's
+ * percent-decoding, slash merging, and dot-segment normalization. Otherwise a
+ * preview token for an allowed app port could address envd (49983), Jupyter
+ * (49999), or another sandbox's port through the forwarded path suffix.
+ */
+export function assertPreviewGuestPathAllowed(guestPathAndQuery: string): void {
+  const queryIndex = guestPathAndQuery.indexOf('?')
+  const rawPath = queryIndex === -1 ? guestPathAndQuery : guestPathAndQuery.slice(0, queryIndex)
+  let decoded = rawPath
+  for (let pass = 0; pass < 4; pass++) {
+    let next: string
+    try {
+      next = decodeURIComponent(decoded)
+    } catch {
+      // A literal `%` (from `%25`) is legal after one decode; only a malformed
+      // first pass cannot be normalized safely.
+      if (pass === 0) throw badRequest('Invalid preview path: malformed percent-encoding.')
+      break
+    }
+    if (next === decoded) break
+    decoded = next
+  }
+  const segments: string[] = []
+  for (const part of decoded.replace(/\\/g, '/').split('/')) {
+    if (part === '' || part === '.') continue
+    if (part === '..') {
+      segments.pop()
+      continue
+    }
+    segments.push(part)
+  }
+  if (segments[0] === 'sandbox') {
+    throw forbidden('Preview URLs cannot address sandbox control paths.')
+  }
+}
+
 function buildSafeUpstreamUrl(guestPathAndQuery: string, httpBaseUrl: string): URL {
   const base = new URL(httpBaseUrl)
   const target = new URL(guestPathAndQuery, base)
@@ -321,6 +359,7 @@ const previewProxyRoutes: FastifyPluginAsyncZod<PreviewProxyPluginOptions> = asy
     if (INTERNAL_CONTROL_PORTS.has(port)) {
       throw forbidden('Internal sandbox agent ports (49983, 49999) are not accessible through preview URLs.')
     }
+    const guestPathAndQuery = stripPreviewQueryParams(request.url)
 
     // Step 1: Read exposure metadata WITHOUT waking the VM.
     const meta = await fastify.sandboxes.getPreviewProxyAccess(sandboxId)
@@ -353,6 +392,11 @@ const previewProxyRoutes: FastifyPluginAsyncZod<PreviewProxyPluginOptions> = asy
       }
     }
 
+    // Resolve any local path check after authentication but before waking or
+    // contacting CubeProxy. A preview credential for one app port must never
+    // reach CubeProxy's /sandbox/<id>/<port> path-routing interpreter.
+    assertPreviewGuestPathAllowed(guestPathAndQuery)
+
     // Step 2: Authorized! Transparently wake paused sandbox (if autoResume=true) & touch activity.
     const prepared = await fastify.sandboxes.prepareForPreviewTraffic(sandboxId)
     const upstream = resolveUpstream({
@@ -361,12 +405,11 @@ const previewProxyRoutes: FastifyPluginAsyncZod<PreviewProxyPluginOptions> = asy
       domain: prepared.domain,
       trafficToken: prepared.trafficToken,
     })
-    return { sandboxId, port, upstream, woken: prepared.woken, wakeLatencyMs: prepared.wakeLatencyMs }
+    return { sandboxId, port, upstream, woken: prepared.woken, wakeLatencyMs: prepared.wakeLatencyMs, guestPathAndQuery }
   }
 
   async function proxyHttp(request: FastifyRequest, reply: FastifyReply) {
-    const { sandboxId, port, upstream, woken, wakeLatencyMs } = await authorizeAndPrepare(request, reply)
-    const guestPathAndQuery = stripPreviewQueryParams(request.url)
+    const { sandboxId, port, upstream, woken, wakeLatencyMs, guestPathAndQuery } = await authorizeAndPrepare(request, reply)
     const targetUrl = buildSafeUpstreamUrl(guestPathAndQuery, upstream.httpBaseUrl)
 
     const headers = new Headers()
@@ -511,11 +554,10 @@ const previewProxyRoutes: FastifyPluginAsyncZod<PreviewProxyPluginOptions> = asy
             return
           }
         }
-        const { sandboxId, port, upstream } = await authorizeAndPrepare(request)
+        const { sandboxId, port, upstream, guestPathAndQuery } = await authorizeAndPrepare(request)
         if (clientClosed || socket.readyState !== WebSocket.OPEN) return
         activeSandboxId = sandboxId
 
-        const guestPathAndQuery = stripPreviewQueryParams(request.url)
         const httpUrl = buildSafeUpstreamUrl(guestPathAndQuery, upstream.httpBaseUrl)
         httpUrl.protocol = httpUrl.protocol === 'https:' ? 'wss:' : 'ws:'
 

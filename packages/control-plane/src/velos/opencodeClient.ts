@@ -104,6 +104,9 @@ export class OpencodeClient {
       headers: this.headers(target, body !== undefined),
       body: body === undefined ? undefined : JSON.stringify(body),
       signal: AbortSignal.timeout(timeoutMs),
+      // The endpoint is guest-controlled; a redirect could turn this into an
+      // SSRF (302 response readback or 307 POST replay) from the control plane.
+      redirect: 'error',
     })
     const effectiveMaxBytes = maxResponseBytes ?? 16 * 1024 * 1024
     const readBounded = async (limit: number): Promise<Buffer> => {
@@ -421,7 +424,7 @@ export class OpencodeClient {
   async *openEventStream(target: OpencodeTarget, signal: AbortSignal): AsyncGenerator<OpencodeEvent> {
     const headers = this.headers(target, false)
     headers.set('accept', 'text/event-stream')
-    const res = await fetch(`${this.baseUrl(target)}/event`, { method: 'GET', headers, signal })
+    const res = await fetch(`${this.baseUrl(target)}/event`, { method: 'GET', headers, signal, redirect: 'error' })
     if (!res.ok || res.body === null) {
       await res.body?.cancel().catch(() => {})
       throw new OpencodeHttpError(res.status, `opencode GET /event → ${res.status}`, '')

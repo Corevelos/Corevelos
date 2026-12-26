@@ -23,6 +23,8 @@ RUN apt-get update -qq \
       curl \
       e2fsprogs \
       git \
+      iptables \
+      iproute2 \
       mount \
       python3 \
       skopeo \
@@ -40,7 +42,13 @@ RUN set -eu; \
     esac; \
     curl -fsSL --retry 3 --connect-timeout 15 --max-time 180 "https://github.com/moby/buildkit/releases/download/v0.35.2/buildkit-v0.35.2.linux-${arch}.tar.gz" -o /tmp/buildkit.tar.gz; \
     echo "$buildkit_sum  /tmp/buildkit.tar.gz" | sha256sum -c -; \
-    tar -xzf /tmp/buildkit.tar.gz -C /usr/local bin/buildctl bin/buildkitd bin/buildkit-runc; \
+    tar -xzf /tmp/buildkit.tar.gz -C /usr/local \
+        bin/buildctl bin/buildkitd bin/buildkit-runc \
+        bin/buildkit-cni-bridge bin/buildkit-cni-loopback \
+        bin/buildkit-cni-host-local bin/buildkit-cni-firewall; \
+    chmod 0755 /usr/local/bin/buildctl /usr/local/bin/buildkitd /usr/local/bin/buildkit-runc \
+        /usr/local/bin/buildkit-cni-bridge /usr/local/bin/buildkit-cni-loopback \
+        /usr/local/bin/buildkit-cni-host-local /usr/local/bin/buildkit-cni-firewall; \
     curl -fsSL --retry 3 --connect-timeout 15 --max-time 180 "https://github.com/railwayapp/railpack/releases/download/v0.46.1/railpack-v0.46.1-${railpack_arch}-unknown-linux-musl.tar.gz" -o /tmp/railpack.tar.gz; \
     echo "$railpack_sum  /tmp/railpack.tar.gz" | sha256sum -c -; \
     tar -xzf /tmp/railpack.tar.gz -C /usr/local/bin railpack; \

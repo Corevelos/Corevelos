@@ -466,6 +466,9 @@ def start_or_reload_pgbouncer() -> None:
     run_as_postgres(["pgbouncer", "-d", str(PGBOUNCER_INI)])
 
 
+PRIVILEGED_SEARCH_PATH_OPTIONS = "-c search_path=pg_catalog"
+
+
 def connect_pg(dbname: str = "postgres", user: str = "postgres", password: str | None = None):
     import psycopg2  # type: ignore[import-not-found]
 
@@ -477,6 +480,13 @@ def connect_pg(dbname: str = "postgres", user: str = "postgres", password: str |
         kwargs["host"] = "127.0.0.1"
         kwargs["port"] = 5432
         kwargs["password"] = password
+    if user == "postgres":
+        # The database owner can ALTER DATABASE ... SET search_path and create
+        # operators/functions in public. Pin every superuser session's
+        # search_path to pg_catalog at backend startup so unqualified operators
+        # and catalog names in privileged helpers can never resolve to
+        # tenant-controlled objects.
+        kwargs["options"] = PRIVILEGED_SEARCH_PATH_OPTIONS
     return psycopg2.connect(**kwargs)
 
 
@@ -601,7 +611,9 @@ def cmd_init(payload: dict[str, Any]) -> None:
             with app_conn.cursor() as cur:
                 for ext in extensions:
                     cur.execute(
-                        sql.SQL("CREATE EXTENSION IF NOT EXISTS {} CASCADE").format(sql.Identifier(ext))
+                        sql.SQL("CREATE EXTENSION IF NOT EXISTS {} SCHEMA public CASCADE").format(
+                            sql.Identifier(ext)
+                        )
                     )
         finally:
             app_conn.close()
@@ -1052,7 +1064,9 @@ def cmd_extensions(payload: dict[str, Any]) -> None:
                     )
                 else:
                     cur.execute(
-                        sql.SQL("CREATE EXTENSION IF NOT EXISTS {} CASCADE").format(sql.Identifier(ext))
+                        sql.SQL("CREATE EXTENSION IF NOT EXISTS {} SCHEMA public CASCADE").format(
+                            sql.Identifier(ext)
+                        )
                     )
             elif action == "disable":
                 ext = validate_ext(payload["name"])
@@ -1065,9 +1079,11 @@ def cmd_extensions(payload: dict[str, Any]) -> None:
                        ae.installed_version,
                        n.nspname AS schema_name,
                        ae.comment
-                FROM pg_available_extensions ae
-                LEFT JOIN pg_extension e ON e.extname = ae.name
-                LEFT JOIN pg_namespace n ON n.oid = e.extnamespace
+                FROM pg_catalog.pg_available_extensions ae
+                LEFT JOIN pg_catalog.pg_extension e
+                  ON e.extname OPERATOR(pg_catalog.=) ae.name
+                LEFT JOIN pg_catalog.pg_namespace n
+                  ON n.oid OPERATOR(pg_catalog.=) e.extnamespace
                 ORDER BY ae.name
                 """
             )
@@ -1110,9 +1126,9 @@ def assert_user_schema_allowed(schema_name: str) -> None:
 def connect_studio_pg(dbname: str, payload: dict[str, Any]):
     username = payload.get("username")
     password = payload.get("password")
-    if username and password is not None:
-        return connect_pg(dbname, user=validate_ident(str(username), "username"), password=str(password))
-    return connect_pg(dbname)
+    if not username or password is None:
+        fail("Database Studio queries require database credentials.", "bad_request")
+    return connect_pg(dbname, user=validate_ident(str(username), "username"), password=str(password))
 
 
 def cmd_studio_tables(payload: dict[str, Any]) -> None:

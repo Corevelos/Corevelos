@@ -13,5 +13,5 @@
   "readyHttpChecks": [
     { "port": 49983, "path": "/health", "status": 204 }
   ],
-  "verifyCmd": "bash -lc 'buildctl --version | grep -q v0.35.2 && buildkitd --version | grep -q v0.35.2 && railpack --version | grep -q 0.46.1 && skopeo --version && git --version && python3 --version && command -v mkfs.ext4 && command -v losetup && command -v mkswap && echo HOSTED_BUILDER_OK'"
+  "verifyCmd": "bash -lc 'buildctl --version | grep -q v0.35.2 && buildkitd --version | grep -q v0.35.2 && railpack --version | grep -q 0.46.1 && skopeo --version && git --version && python3 --version && command -v mkfs.ext4 && command -v losetup && command -v mkswap && command -v buildkit-cni-bridge && command -v buildkit-cni-loopback && command -v buildkit-cni-host-local && command -v buildkit-cni-firewall && command -v iptables && echo HOSTED_BUILDER_OK'"
 }

@@ -76,7 +76,7 @@ tar -xzf "$WORK/railpack.tar.gz" -C "$WORK/bin" railpack
 
 echo "==> Starting $BUILDKIT_IMAGE"
 docker run -d --privileged --name "$CONTAINER" -v "$STATE_VOLUME:/var/lib/buildkit" -v "$WORK:$WORK" \
-  "$BUILDKIT_IMAGE" --oci-worker-snapshotter=overlayfs --oci-worker-net=host >/dev/null
+  "$BUILDKIT_IMAGE" --oci-worker-snapshotter=overlayfs --oci-worker-net=bridge >/dev/null
 for _ in $(seq 1 30); do
   docker exec "$CONTAINER" buildctl debug workers >/dev/null 2>&1 && break
   sleep 1

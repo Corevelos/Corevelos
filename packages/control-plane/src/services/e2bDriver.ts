@@ -26,6 +26,7 @@ export { MAX_COMMAND_OUTPUT_BYTES } from './guestResponseBudget.js'
 import { measureProvisioning } from '../requestContext.js'
 import { AppError, badRequest, mapSdkError, payloadTooLarge, sandboxBootError } from '../errors.js'
 import {
+  installSandboxTrafficAuth,
   registerSandboxTrafficToken,
   unregisterSandboxTrafficToken,
   withSandboxExecutionSignal,
@@ -310,6 +311,21 @@ export function mapExecution(execution: Execution): DriverExecution {
   return mapped
 }
 
+let guestTransportGuardInstalled = false
+
+/** Ensure direct driver use (outside the HTTP app bootstrap) also patches the
+ * SDK transports so guest responses cannot redirect control-plane requests. */
+function ensureGuestTransportGuard(): void {
+  if (guestTransportGuardInstalled) return
+  guestTransportGuardInstalled = true
+  try {
+    installSandboxTrafficAuth(() => undefined, process.env.E2B_DOMAIN ?? 'e2b.app')
+  } catch {
+    // The app bootstrap installs the same guard before serving requests; a
+    // failed optional patch must not prevent constructing the driver here.
+  }
+}
+
 export class E2bSandboxDriver implements SandboxDriver {
   /** Native CubeAPI supplies Cube-specific creation fields, inventory and resource details. */
   private readonly cubeApi?: CubeApiClient
@@ -319,6 +335,7 @@ export class E2bSandboxDriver implements SandboxDriver {
   private readonly requestTimeoutMs: number
 
   constructor(options: { cubeApi?: CubeApiClient; requestTimeoutMs?: number; maxBufferedGuestBytes?: number } = {}) {
+    ensureGuestTransportGuard()
     if (options.cubeApi) this.cubeApi = options.cubeApi
     this.throttle = options.cubeApi?.throttle ?? new UpstreamThrottle()
     this.requestTimeoutMs = options.requestTimeoutMs ?? 60_000

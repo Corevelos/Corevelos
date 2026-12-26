@@ -228,3 +228,82 @@ test('source builds retry transient builder provisioning failures and succeed', 
     await schema.drop()
   }
 })
+
+test('source builds quiesce escaped processes before staging publish registry credentials', async () => {
+  const schema = await createOssSchemaDb({ connectionString: TEST_DB_URL })
+  const commit = 'c'.repeat(40)
+  const digest = 'd'.repeat(64)
+  class PublishDriver extends InMemorySandboxDriver {
+    readonly uploads: Array<{ path: string; content: string }> = []
+    readonly commands: string[] = []
+    polls = 0
+
+    override async writeFileBytes(sandboxId: string, path: string, content: Uint8Array) {
+      this.uploads.push({ path, content: Buffer.from(content).toString('utf8') })
+      return super.writeFileBytes(sandboxId, path, content)
+    }
+
+    override async runCommand(sandboxId: string, options: Parameters<InMemorySandboxDriver['runCommand']>[1]) {
+      this.commands.push(options.command)
+      if (options.command.includes('cat status.json')) {
+        this.polls += 1
+        if (this.polls === 1) {
+          return { exitCode: 0, stdout: JSON.stringify({ phase: 'built', commit, builder: 'dockerfile' }) + '\nbuilt log', stderr: '' }
+        }
+        return {
+          exitCode: 0,
+          stdout: JSON.stringify({
+            phase: 'published', commit, builder: 'dockerfile', digest: `sha256:${digest}`,
+          }) + '\npublished log',
+          stderr: '',
+        }
+      }
+      return super.runCommand(sandboxId, options)
+    }
+  }
+  const driver = new PublishDriver()
+  const cube = await startInMemoryCubeDouble(driver)
+  const env: NodeJS.ProcessEnv = {
+    NODE_ENV: 'test', COREVELOS_AUTH_MODE: 'local', DATABASE_URL: TEST_DB_URL, DATABASE_SCHEMA: schema.schema,
+    E2B_API_URL: cube.baseUrl, E2B_API_KEY: 'oss-test-cube-key', PUBLIC_API_URL: 'http://localhost:8787',
+    CUBE_TEMPLATE_ID: 'tpl-builder', COREVELOS_AUTO_SYNC_TEMPLATES: 'false',
+  }
+  const config = parseOssConfig(env)
+  const app = await createOssApp({ config, env, db: schema.db, ownsDb: false, driver, cubeApi: cube.client, logger: false })
+  const settings = readHostingEnv({
+    HOSTING_ENABLED: 'true', HOSTING_DOMAIN: 'hosted.example', HOSTING_CONNECT_HOST: 'connect.hosted.example',
+    HOSTING_EDGE_TOKEN: randomBytes(32).toString('base64url'), HOSTING_DNS_MODE: 'wildcard', HOSTING_RELEASES_ENABLED: 'true',
+    HOSTING_RELEASE_DOCKER_TEMPLATE: 'tpl-runner', HOSTING_BUILD_TEMPLATE: 'tpl-builder',
+    HOSTING_BUILD_REGISTRY_NAMESPACE: 'registry.example.com/builds',
+    HOSTING_BUILD_REGISTRY_USERNAME: 'robot', HOSTING_BUILD_REGISTRY_PASSWORD: 'registry-password',
+    HOSTING_BUILD_RAILPACK_FRONTEND: `ghcr.io/railwayapp/railpack-frontend@sha256:${'b'.repeat(64)}`,
+    HOSTING_BUILD_CACHE_ENABLED: 'false',
+  })!
+  const hosting = new HostingService(schema.db, app.projects, settings)
+  try {
+    await runOssBootstrap({ db: schema.db, keys: app.keys, projects: app.projects, config })
+    const project = await app.projects.getOrCreateDefault('personal', OSS_LOCAL_SUBJECT_ID)
+    const actor = { sub: OSS_LOCAL_SUBJECT_ID, claims: {} }
+    const service = await hosting.create(actor, { name: 'publish-app', projectId: project.id, mode: 'worker' })
+    const spec = HostedReleaseSpecSchema.parse({
+      source: { kind: 'github', repository: 'example/app', ref: 'main', builder: 'dockerfile' },
+    })
+    await hosting.releases.enqueue(actor, service.id, randomUUID(), spec)
+    const release = (await hosting.releases.claim(true))!
+
+    const built = await buildHostedSource(settings, hosting, app.sandboxes, release, releaseActor(release),
+      new AbortController().signal, async () => undefined, null, 86_400, { pollIntervalMs: 1 })
+    assert.ok(built)
+    const quiesceAt = driver.commands.findIndex(command => command.includes('worker.py quiesce'))
+    const authAt = driver.commands.findIndex(command => command.includes('mkdir /dev/shm/corevelos-build-registry'))
+    const publishAt = driver.commands.findIndex(command => command.includes('worker.py publish'))
+    assert.ok(quiesceAt >= 0, 'quiesce phase ran')
+    assert.ok(authAt > quiesceAt, 'quiesce must finish before registry credential directory is created')
+    assert.ok(publishAt > authAt, 'publish starts after credentials are staged')
+    assert.ok(driver.uploads.some(upload => upload.path === '/dev/shm/corevelos-build-registry/config.json'))
+  } finally {
+    await app.close()
+    await cube.close()
+    await schema.drop()
+  }
+})

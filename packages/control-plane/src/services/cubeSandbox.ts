@@ -634,6 +634,9 @@ const RESERVED_INTERNAL_METADATA_KEYS = new Set([
   'corevelos.internal',
   'corevelos.system',
   'corevelos.probe',
+  'host-mount',
+  'plugin-volume-mounts',
+  'plugin-volume-sources',
   'cube.template.build',
   'corevelosHostedRelease',
   'corevelosHostedReplacement',
@@ -648,7 +651,7 @@ function assertNoReservedMetadata(metadata: Record<string, string> | undefined):
   for (const key of Object.keys(metadata)) {
     if (
       RESERVED_INTERNAL_METADATA_KEYS.has(key) ||
-      ((key.startsWith('corevelos.') || key.startsWith('corevelos_')) &&
+      ((key.startsWith('corevelos.') || key.startsWith('corevelos_') || key.startsWith('cube.')) &&
         !ALLOWED_CUSTOMER_COREVELOS_METADATA_KEYS.has(key))
     ) {
       throw badRequest(`Metadata key "${key}" is reserved by the platform.`)
@@ -682,6 +685,9 @@ function isInternalMetadataKey(key: string): boolean {
   return (
     key.startsWith('corevelos.') ||
     key.startsWith('cube.') ||
+    key === 'host-mount' ||
+    key === 'plugin-volume-mounts' ||
+    key === 'plugin-volume-sources' ||
     key === 'X-Caller' ||
     key === 'corevelosHostedRelease' ||
     key === 'corevelosHostedReplacement' ||
@@ -2010,6 +2016,11 @@ export class CubeSandboxService {
   ): Promise<SandboxRecord> {
     const record = this.sandboxes.get(sandboxId) ?? await this.recoverOne(sandboxId)
     if (!record) throw sandboxNotFound(sandboxId)
+    if (record.isBuilder) {
+      if (!(hostedReleaseActor in user)) throw sandboxNotFound(sandboxId)
+      if ((record.organizationId ?? record.ownerSub) !== this.billing.subjectOf(user)) throw sandboxNotFound(sandboxId)
+      return record
+    }
     const isInternalDb = managedDatabaseActor in user
     const isInternalVelos = velosRuntimeActor in user
     if (record.isManagedDatabase) {
@@ -3537,7 +3548,7 @@ export class CubeSandboxService {
     this.recoveryComplete = true
     const accessible = new Map(
       (await this.projectResolver.filterAccessible(user, [...this.sandboxes.values()]))
-        .filter((r) => !r.isManagedDatabase && !r.isVelos)
+        .filter((r) => !r.isManagedDatabase && !r.isVelos && !r.isBuilder)
         .map((r) => [r.sandboxId, r] as const),
     )
     // Counts use the same live inventory as the rows, but a different scope:
@@ -3558,7 +3569,7 @@ export class CubeSandboxService {
       if (counted.has(info.sandboxId)) continue
       counted.add(info.sandboxId)
       const record = this.sandboxes.get(info.sandboxId)
-      if (record === undefined || record.isManagedDatabase || record.isVelos) continue
+      if (record === undefined || record.isManagedDatabase || record.isVelos || record.isBuilder) continue
       this.syncObservedState(record, info.state)
       if (user.keyProjectId !== undefined && record.projectId !== user.keyProjectId) continue
       if ((record.organizationId ?? undefined) !== user.organizationId) continue
@@ -3682,7 +3693,7 @@ export class CubeSandboxService {
     this.recoveryComplete = true
     const accessible = new Map(
       (await this.projectResolver.filterAccessible(user, [...this.sandboxes.values()]))
-        .filter((r) => !r.isManagedDatabase && !r.isVelos)
+        .filter((r) => !r.isManagedDatabase && !r.isVelos && !r.isBuilder)
         .map((r) => [r.sandboxId, r] as const),
     )
     const subject = this.billing.subjectOf(user)
@@ -3807,7 +3818,7 @@ export class CubeSandboxService {
     this.recoveryComplete = true
     const accessible = new Map(
       (await this.projectResolver.filterAccessible(user, [...this.sandboxes.values()]))
-        .filter((r) => !r.isManagedDatabase && !r.isVelos)
+        .filter((r) => !r.isManagedDatabase && !r.isVelos && !r.isBuilder)
         .map((r) => [r.sandboxId, r] as const),
     )
 
@@ -3815,7 +3826,7 @@ export class CubeSandboxService {
     for (const info of upstream) {
       const record = accessible.get(info.sandboxId)
       if (record === undefined) continue
-      if (record.isManagedDatabase || record.isVelos || info.metadata.corevelosHostedRelease) continue
+      if (record.isManagedDatabase || record.isVelos || record.isBuilder || info.metadata.corevelosHostedRelease) continue
       if (body.projectId !== undefined && record.projectId !== body.projectId) continue
       if (body.state !== undefined && info.state !== body.state) continue
       const combinedMeta = { ...(record.metadata ?? {}), ...(info.metadata ?? {}) }
@@ -4037,7 +4048,7 @@ export class CubeSandboxService {
     const stored = await this.tokenStore.get(sandboxId)
     const record = this.sandboxes.get(sandboxId) ?? (stored ? await this.recoverOne(sandboxId) : undefined)
     if (!record && !stored) throw sandboxNotFound(sandboxId)
-    if (record?.isManagedDatabase || record?.isVelos) throw sandboxNotFound(sandboxId)
+    if (record?.isManagedDatabase || record?.isVelos || record?.isBuilder) throw sandboxNotFound(sandboxId)
     return {
       exposure: stored?.exposure ?? record?.exposure ?? 'restricted',
       domain: this.e2bDomain,
@@ -5146,7 +5157,7 @@ export class CubeSandboxService {
     this.recoveryComplete = true
     const accessible = new Map(
       (await this.projectResolver.filterAccessible(user, [...this.sandboxes.values()]))
-        .filter((r) => !r.isManagedDatabase && !r.isVelos)
+        .filter((r) => !r.isManagedDatabase && !r.isVelos && !r.isBuilder)
         .map((r) => [r.sandboxId, r] as const),
     )
     const counts = new Map<string, TenantLiveCounts>()
@@ -5477,6 +5488,11 @@ export class CubeSandboxService {
   ): Promise<SandboxRecord> {
     const record = this.sandboxes.get(sandboxId) ?? await this.recoverOne(sandboxId)
     if (record === undefined) throw sandboxNotFound(sandboxId)
+    if (record.isBuilder) {
+      if (!(hostedReleaseActor in user)) throw sandboxNotFound(sandboxId)
+      if ((record.organizationId ?? record.ownerSub) !== this.billing.subjectOf(user)) throw sandboxNotFound(sandboxId)
+      return record
+    }
     if (record.isManagedDatabase) {
       if (!(managedDatabaseActor in user)) throw sandboxNotFound(sandboxId)
       if ((record.organizationId ?? record.ownerSub) !== this.billing.subjectOf(user)) throw sandboxNotFound(sandboxId)

@@ -181,6 +181,135 @@ emit({'clean': clean, 'dirty': dirty})
   }
 })
 
+test('worker isolates BuildKit build steps in a CNI bridge and removes non-baseline processes', async () => {
+  const result = await python(`
+import tempfile
+from pathlib import Path
+config = worker.buildkit_config_toml(2, '127.0.0.1:4567')
+check_cmd, add_cmd = worker.build_network_isolation_commands()
+table = {1: (0, 'S'), 2: (1, 'S'), 3: (2, 'Z'), 4: (1, 'S'), 5: (2, 'S')}
+filtered = worker.non_baseline_pids(table, frozenset({1, 2, 3, 4}), 2)
+snapshot_has_self = os.getpid() in worker.snapshot_processes()
+try:
+    worker.snapshot_processes('/nonexistent-proc-root')
+    snapshot_failed_closed = False
+except RuntimeError:
+    snapshot_failed_closed = True
+empty_baseline_failed_closed = worker.kill_non_baseline_processes(frozenset(), timeout=0.01) is False
+anc_table = {1: (0, 'S'), 10: (1, 'S'), 11: (10, 'S'), 12: (11, 'S'), 13: (1, 'S'), 14: (10, 'S')}
+ancestor_filtered = worker.non_baseline_pids(anc_table, frozenset({1, 10}), 12, True)
+with tempfile.TemporaryDirectory() as td:
+    baseline_file = Path(td) / 'baseline.json'
+    worker.save_baseline_pids(frozenset({9, 3, 5}), baseline_file)
+    baseline_roundtrip = worker.load_baseline_pids(baseline_file) == frozenset({3, 5, 9})
+    baseline_file.write_text('[]')
+    try:
+        worker.load_baseline_pids(baseline_file)
+        empty_file_rejected = False
+    except RuntimeError:
+        empty_file_rejected = True
+orig_load_baseline = worker.load_baseline_pids
+orig_kill_non_baseline = worker.kill_non_baseline_processes
+quiesce_call = {}
+worker.load_baseline_pids = lambda: frozenset({1, 2})
+worker.kill_non_baseline_processes = lambda baseline, **kwargs: (quiesce_call.update({'baseline': sorted(baseline), **kwargs}) or False)
+try:
+    try:
+        worker.quiesce_build_processes()
+        quiesce_failed_closed = False
+    except RuntimeError:
+        quiesce_failed_closed = True
+finally:
+    worker.load_baseline_pids = orig_load_baseline
+    worker.kill_non_baseline_processes = orig_kill_non_baseline
+
+class Result:
+    def __init__(self, returncode, stderr=''):
+        self.returncode = returncode
+        self.stderr = stderr
+
+original_run = worker.subprocess.run
+calls = []
+def fake_run(args, **kwargs):
+    calls.append(list(args))
+    return Result(1 if '-C' in args else 0, '')
+worker.subprocess.run = fake_run
+try:
+    worker.isolate_build_network()
+    installed = calls
+    # Existing rule check success must not add a duplicate.
+    calls = []
+    worker.subprocess.run = lambda args, **kwargs: (calls.append(list(args)) or Result(0, ''))
+    worker.isolate_build_network()
+    existing_only = calls
+    worker.subprocess.run = lambda args, **kwargs: Result(1, 'permission denied')
+    try:
+        worker.isolate_build_network()
+        failed_closed = False
+    except RuntimeError as error:
+        failed_closed = 'isolate' in str(error).lower() and 'permission denied' in str(error).lower()
+finally:
+    worker.subprocess.run = original_run
+emit({
+  'network_mode': 'networkMode = "bridge"' in config,
+  'bridge_name': 'bridgeName = "buildkit0"' in config,
+  'bridge_subnet': 'bridgeSubnet = "10.10.0.0/16"' in config,
+  'check_cmd': check_cmd,
+  'add_cmd': add_cmd,
+  'filtered': filtered,
+  'snapshot_has_self': snapshot_has_self,
+  'snapshot_failed_closed': snapshot_failed_closed,
+  'empty_baseline_failed_closed': empty_baseline_failed_closed,
+  'ancestor_filtered': ancestor_filtered,
+  'baseline_roundtrip': baseline_roundtrip,
+  'empty_file_rejected': empty_file_rejected,
+  'quiesce_failed_closed': quiesce_failed_closed,
+  'quiesce_call': quiesce_call,
+  'installed': installed,
+  'existing_only': existing_only,
+  'failed_closed': failed_closed,
+})
+`) as {
+    network_mode: boolean
+    bridge_name: boolean
+    bridge_subnet: boolean
+    check_cmd: string[]
+    add_cmd: string[]
+    filtered: number[]
+    snapshot_has_self: boolean
+    snapshot_failed_closed: boolean
+    empty_baseline_failed_closed: boolean
+    ancestor_filtered: number[]
+    baseline_roundtrip: boolean
+    empty_file_rejected: boolean
+    quiesce_failed_closed: boolean
+    quiesce_call: { baseline: number[]; protect_ancestors?: boolean }
+    installed: string[][]
+    existing_only: string[][]
+    failed_closed: boolean
+  }
+  assert.equal(result.network_mode, true)
+  assert.equal(result.bridge_name, true)
+  assert.equal(result.bridge_subnet, true)
+  assert.deepEqual(result.check_cmd, ['iptables', '-w', '-C', 'INPUT', '-i', 'buildkit0', '-j', 'DROP'])
+  assert.deepEqual(result.add_cmd, ['iptables', '-w', '-I', 'INPUT', '1', '-i', 'buildkit0', '-j', 'DROP'])
+  assert.deepEqual(result.filtered, [5])
+  assert.equal(result.snapshot_has_self, true)
+  assert.equal(result.snapshot_failed_closed, true)
+  assert.equal(result.empty_baseline_failed_closed, true)
+  assert.deepEqual(result.ancestor_filtered, [13, 14])
+  assert.equal(result.baseline_roundtrip, true)
+  assert.equal(result.empty_file_rejected, true)
+  assert.equal(result.quiesce_failed_closed, true)
+  assert.deepEqual(result.quiesce_call, { baseline: [1, 2], protect_ancestors: true })
+  assert.equal(result.installed.length, 2)
+  assert.deepEqual(result.installed[0], result.check_cmd)
+  assert.deepEqual(result.installed[1], result.add_cmd)
+  assert.equal(result.existing_only.length, 1)
+  assert.deepEqual(result.existing_only[0], result.check_cmd)
+  assert.equal(result.failed_closed, true)
+})
+
 test('worker kills every descendant, including daemonized processes adopted as subreaper', async () => {
   const result = await python(`
 import subprocess, time

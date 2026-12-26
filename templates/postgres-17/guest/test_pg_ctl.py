@@ -10,12 +10,13 @@ requiring root privileges or a running MicroVM.
 from __future__ import annotations
 
 import importlib.util
+import inspect
 import io
 import json
 import sys
 import tempfile
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 
 
 def load_pg_ctl():
@@ -187,11 +188,57 @@ def test_configs_and_ini_injection_guard(ctl) -> None:
             ctl.PGBACKREST_CONF = orig_pgbr
 
 
+def test_privileged_search_path_and_studio_credentials(ctl) -> None:
+    calls = []
+    fake = ModuleType("psycopg2")
+    fake.connect = lambda **kwargs: calls.append(kwargs) or SimpleNamespace(kwargs=kwargs)
+    original = sys.modules.get("psycopg2")
+    sys.modules["psycopg2"] = fake
+    try:
+        # Superuser connections pin search_path at backend startup so a tenant's
+        # ALTER DATABASE / public operator cannot hijack unqualified helpers.
+        ctl.connect_pg("app_db")
+        assert calls[-1]["user"] == "postgres"
+        assert calls[-1]["options"] == "-c search_path=pg_catalog", calls[-1]
+        assert calls[-1]["host"] == str(ctl.PG_SOCKET_DIR)
+
+        ctl.connect_pg("app_db", user="postgres", password="pw")
+        assert calls[-1]["options"] == "-c search_path=pg_catalog", calls[-1]
+
+        # Tenant Studio connections must keep their normal search_path (public).
+        ctl.connect_pg("app_db", user="app_owner", password="pw")
+        assert "options" not in calls[-1], calls[-1]
+        assert calls[-1]["host"] == "127.0.0.1"
+
+        # Studio table browsing must never silently fall back to the superuser.
+        err = expect_fail(ctl.connect_studio_pg, "app_db", {})
+        assert err["code"] == "bad_request", err
+        err = expect_fail(ctl.connect_studio_pg, "app_db", {"username": "app_owner"})
+        assert err["code"] == "bad_request", err
+        conn = ctl.connect_studio_pg("app_db", {"username": "app_owner", "password": "pw"})
+        assert conn.kwargs["user"] == "app_owner"
+    finally:
+        if original is None:
+            sys.modules.pop("psycopg2", None)
+        else:
+            sys.modules["psycopg2"] = original
+
+    # Explicit operator qualification + catalog schema qualification on the
+    # extensions query, and deterministic public schema for extension installs.
+    ext_source = inspect.getsource(ctl.cmd_extensions)
+    assert "OPERATOR(pg_catalog.=)" in ext_source
+    assert "pg_catalog.pg_available_extensions" in ext_source
+    assert "SCHEMA public CASCADE" in ext_source
+    init_source = inspect.getsource(ctl.cmd_init)
+    assert "SCHEMA public CASCADE" in init_source
+
+
 def main() -> None:
     ctl = load_pg_ctl()
     test_sql_lexer_and_read_only_guard(ctl)
     test_column_deduplication(ctl)
     test_configs_and_ini_injection_guard(ctl)
+    test_privileged_search_path_and_studio_credentials(ctl)
     print("PG_CTL_HARDENING_OK: all guest agent unit & security checks passed")
 
 

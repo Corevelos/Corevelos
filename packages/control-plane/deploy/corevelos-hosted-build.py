@@ -39,8 +39,15 @@ max_cache_bytes = 1536 * 1024 * 1024
 cache_prefetch_state = root / 'cache-prefetch.json'
 buildkit_config_path = Path('/run/corevelos-build/buildkitd.toml')
 buildkit_log_path = Path('/run/corevelos-build/buildkitd.log')
+baseline_pids_path = Path('/run/corevelos-build/process-baseline.json')
 railpack_cache_dir = Path('/opt/corevelos-railpack-cache')
 allowed_mirror_repos = frozenset({'railwayapp/railpack-frontend', 'railwayapp/railpack-builder', 'railwayapp/railpack-runtime'})
+buildkit_bridge_name = 'buildkit0'
+buildkit_bridge_subnet = '10.10.0.0/16'
+# Processes present when the build phase starts (including envd and guest
+# daemons). Persisted for the quiesce phase, which runs before the control
+# plane stages publish credentials and removes anything spawned afterwards.
+build_baseline_pids = None
 mirror_manifest_pattern = re.compile(r'^/v2/(railwayapp/[a-z0-9-]+)/(manifests|blobs)/([A-Za-z0-9._:@-]+)$')
 digest_pattern = re.compile(r'^sha256:([a-f0-9]{64})$')
 fsverity_warning_marker = 'msg="failed check for fsverity support"'
@@ -309,6 +316,87 @@ def kill_descendants(ancestor=None, timeout=10.0, proc_root='/proc'):
         time.sleep(0.1)
 
 
+def snapshot_processes(proc_root='/proc'):
+    """Return the set of PIDs present at the start of a build phase."""
+    table = process_table(proc_root)
+    if os.getpid() not in table:
+        raise RuntimeError('Could not snapshot build processes from /proc.')
+    return frozenset(table)
+
+
+def ancestor_pids(table, pid):
+    """PIDs from `pid` up to the top of its current parent chain."""
+    protected = {pid}
+    current = table.get(pid)
+    while current is not None:
+        ppid = current[0]
+        if ppid <= 0 or ppid in protected:
+            break
+        protected.add(ppid)
+        current = table.get(ppid)
+    return protected
+
+
+def non_baseline_pids(table, baseline_pids, own_pid, protect_ancestors=False):
+    """Live PIDs created after the baseline snapshot, excluding the caller.
+
+    `protect_ancestors` keeps the process that invoked quiesce (and its parent
+    shell/envd) alive so the control plane receives the result.
+    """
+    if not baseline_pids:
+        return []
+    protected = ancestor_pids(table, own_pid) if protect_ancestors else {own_pid}
+    return sorted(pid for pid, (_ppid, state) in table.items()
+                  if pid not in baseline_pids and pid not in protected and state != 'Z')
+
+
+def save_baseline_pids(baseline_pids, path=baseline_pids_path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + '.tmp')
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, 'w') as handle:
+        json.dump(sorted(baseline_pids), handle)
+    os.replace(temporary, path)
+
+
+def load_baseline_pids(path=baseline_pids_path):
+    raw = json.loads(path.read_text())
+    if (not isinstance(raw, list) or not raw
+            or not all(isinstance(pid, int) and not isinstance(pid, bool) and pid > 0 for pid in raw)):
+        raise RuntimeError('The build process baseline is invalid.')
+    return frozenset(raw)
+
+
+def kill_non_baseline_processes(baseline_pids, timeout=10.0, proc_root='/proc', protect_ancestors=False):
+    """SIGKILL processes created during the build outside our descendant tree.
+
+    A build step that escaped its container via a guest service (for example
+    envd) is not a descendant of the worker and survives kill_descendants().
+    The quiesce phase runs this before the control plane stages publish
+    credentials, so no such process can read them.
+    """
+    if not baseline_pids:
+        return False
+    own = os.getpid()
+    until = time.monotonic() + timeout
+    while True:
+        table = process_table(proc_root)
+        if own not in table:
+            return False
+        live = non_baseline_pids(table, baseline_pids, own, protect_ancestors)
+        if not live:
+            return True
+        for pid in live:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+        reap_children()
+        if time.monotonic() >= until:
+            return False
+        time.sleep(0.1)
+
+
 def load_build_env(directory=temp_build_env):
     """Read and immediately delete build-time environment entries uploaded by the control plane."""
     path = directory / 'env.json'
@@ -427,6 +515,9 @@ def buildkit_config_toml(cpu_count=None, mirror_addr=None):
         '  snapshotter = "overlayfs"\n'
         '  gc = false\n'
         f'  max-parallelism = {parallelism}\n'
+        '  networkMode = "bridge"\n'
+        f'  bridgeName = "{buildkit_bridge_name}"\n'
+        f'  bridgeSubnet = "{buildkit_bridge_subnet}"\n'
         '\n'
         '[worker.containerd]\n'
         '  enabled = false\n'
@@ -1327,13 +1418,68 @@ def prepare_build_swap():
     return swap_image, loop_dev
 
 
+def build_network_isolation_commands(bridge_name=buildkit_bridge_name):
+    """iptables invocations that stop the build bridge from reaching host listeners."""
+    return (
+        ['iptables', '-w', '-C', 'INPUT', '-i', bridge_name, '-j', 'DROP'],
+        ['iptables', '-w', '-I', 'INPUT', '1', '-i', bridge_name, '-j', 'DROP'],
+    )
+
+
+def isolate_build_network():
+    """Drop all traffic from BuildKit's CNI bridge to host-local services.
+
+    BuildKit's bridge network gives build steps outbound internet through the
+    host (needed for package installs) but also routes direct connections to
+    the host's own interfaces, including envd on 49983 and Jupyter on 49999.
+    The bridge is dedicated to build namespaces, so drop every packet entering
+    the host from it; forwarded/NATed internet replies do not traverse INPUT.
+    Fail closed if the rule cannot be installed.
+    """
+    check_args, add_args = build_network_isolation_commands()
+    check = subprocess.run(check_args, env=env, stdin=subprocess.DEVNULL,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, timeout=15)
+    if check.returncode == 0:
+        return
+    try:
+        added = subprocess.run(add_args, env=env, stdin=subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, timeout=15)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise RuntimeError('Could not isolate the BuildKit build network from host services.') from error
+    if added.returncode != 0:
+        detail = scrub_registry_stderr(added.stderr or '', max_chars=256)
+        raise RuntimeError('Could not isolate the BuildKit build network from host services'
+                           + (f': {detail}' if detail else '.'))
+
+
+def cleanup_build_processes():
+    """Kill the worker's descendant process tree (containers and BuildKit)."""
+    return kill_descendants()
+
+
 def stop_build_processes():
-    """No build-step process may survive into the publish phase, which receives registry credentials."""
-    if not kill_descendants():
+    """No descendant build-step process may survive into the publish phase.
+
+    Escaped host-namespace processes are removed by the separate quiesce phase
+    immediately before the control plane stages credentials; doing that here
+    would race the control plane's own status-poll commands through envd.
+    """
+    if not cleanup_build_processes():
+        raise RuntimeError('Build processes did not exit. The image was not published.')
+
+
+def quiesce_build_processes():
+    """Remove every process spawned during the build except our own call chain."""
+    if not kill_non_baseline_processes(load_baseline_pids(), protect_ancestors=True):
         raise RuntimeError('Build processes did not exit. The image was not published.')
 
 
 def build(entries):
+    global build_baseline_pids
+    # Capture every invocation: one worker process normally runs one build, but
+    # a stale baseline would whitelist processes from an earlier attempt.
+    build_baseline_pids = snapshot_processes()
+    save_baseline_pids(build_baseline_pids)
     status('checkout')
     source = spec['source']
     context, sha = checkout(source)
@@ -1440,7 +1586,7 @@ def build(entries):
         daemon_log_handle = buildkit_log_path.open('wb')
         daemon = subprocess.Popen(['buildkitd', '--config', str(buildkit_config_path),
                                    '--addr', socket, '--root', str(buildkit_root),
-                                   '--oci-worker-net=host'],
+                                   '--oci-worker-net=bridge'],
                                   env=env, stdout=daemon_log_handle, stderr=subprocess.STDOUT, start_new_session=True)
         for _ in range(30):
             if daemon.poll() is not None or time.monotonic() >= deadline:
@@ -1459,6 +1605,7 @@ def build(entries):
         else:
             build_failed = True
             raise RuntimeError('BuildKit did not become ready.')
+        isolate_build_network()
         previous_kills = oom_kills()
         code = run(buildctl_build_command(context, frontend, secret_args,
                                           use_cache_in=use_cache, export_cache=export_cache, cache_mode=cache_mode),
@@ -1499,7 +1646,7 @@ def build(entries):
                 pass
         buildkit_log_path.unlink(missing_ok=True)
         buildkit_config_path.unlink(missing_ok=True)
-        kill_descendants()
+        cleanup_build_processes()
         if swap:
             remove_build_swap(*swap, active=True)
         subprocess.run(['umount', str(buildkit_root)], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
@@ -1570,14 +1717,16 @@ def main(argv):
             if entries:
                 note(f'Using {len(entries)} environment variable(s) as build secrets.')
             build(entries)
+        elif phase == 'quiesce':
+            quiesce_build_processes()
         elif phase == 'publish':
             spec = json.loads((root / 'spec.json').read_text())
             publish()
         else:
-            raise ValueError('Usage: worker.py prefetch-cache|build|publish')
+            raise ValueError('Usage: worker.py prefetch-cache|build|quiesce|publish')
     except (OSError, ValueError, RuntimeError, TimeoutError, subprocess.SubprocessError) as error:
         if phase == 'build':
-            kill_descendants()
+            cleanup_build_processes()
         if phase == 'prefetch-cache':
             shutil.rmtree(temp_auth, ignore_errors=True)
             shutil.rmtree(cache_in, ignore_errors=True)
