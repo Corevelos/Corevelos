@@ -1,15 +1,17 @@
 /**
- * Deterministic SSH key material for the gateway.
+ * Ed25519 SSH key material.
  *
- * Both the gateway's client-facing host key and the per-sandbox key it uses to
- * reach a guest sshd are derived from one deployment secret with distinct
- * labels. Nothing private is persisted, every replica derives the same keys
- * from the same secret, and rotating the secret is a documented key rotation.
+ * The legacy shared gateway derives both its client-facing host key and the
+ * per-sandbox key it uses to reach a guest sshd from one deployment secret with
+ * distinct labels, so nothing private is persisted and every replica derives
+ * the same keys. Direct SSH-over-WebSocket mode instead generates a fresh
+ * random keypair per token grant; the private key is returned once and never
+ * stored.
  *
- * `ssh2` accepts OpenSSH-format private keys, so the derived Ed25519 seed is
+ * `ssh2` accepts OpenSSH-format private keys, so the Ed25519 seed is
  * encoded as an unencrypted `openssh-key-v1` private key here.
  */
-import { createHash, createHmac, createPrivateKey, createPublicKey } from 'node:crypto'
+import { createHash, createHmac, createPrivateKey, createPublicKey, randomBytes } from 'node:crypto'
 import ssh2 from 'ssh2'
 
 const { utils: sshUtils } = ssh2
@@ -82,24 +84,8 @@ export function parseSshPublicKey(raw: string): ParsedSshPublicKey | null {
   }
 }
 
-/**
- * Derive one Ed25519 key from `secret` and a caller-unique label.
- *
- * `label` must be a fixed domain-separation string (the gateway host key uses
- * one literal; a sandbox key includes the sandbox id). The secret is expected
- * to be high-entropy and deployment-wide, e.g. `API_KEY_PEPPER` or the optional
- * dedicated `SSH_GATEWAY_SECRET`.
- */
-export function deriveSshEd25519Key(
-  secret: string,
-  label: string,
-  comment = 'corevelos-ssh',
-): SshEd25519KeyPair {
-  if (secret.length < 16) {
-    throw new Error('SSH gateway key derivation requires a deployment secret of at least 16 characters')
-  }
+function encodeSshEd25519Key(seed: Buffer, comment: string): SshEd25519KeyPair {
   const safeComment = comment.replace(/[\r\n\0]/g, ' ').trim() || 'corevelos-ssh'
-  const seed = createHmac('sha256', secret).update(label).digest()
   const privateKey = createPrivateKey({
     key: Buffer.concat([ED25519_PKCS8_PREFIX, seed]),
     format: 'der',
@@ -141,6 +127,36 @@ export function deriveSshEd25519Key(
     publicKeyBlob,
     fingerprint: sshFingerprint(publicKeyBlob),
   }
+}
+
+/**
+ * Derive one Ed25519 key from `secret` and a caller-unique label.
+ *
+ * `label` must be a fixed domain-separation string (the gateway host key uses
+ * one literal; a sandbox key includes the sandbox id). The secret is expected
+ * to be high-entropy and deployment-wide, e.g. `API_KEY_PEPPER` or the optional
+ * dedicated `SSH_GATEWAY_SECRET`.
+ */
+export function deriveSshEd25519Key(
+  secret: string,
+  label: string,
+  comment = 'corevelos-ssh',
+): SshEd25519KeyPair {
+  if (secret.length < 16) {
+    throw new Error('SSH gateway key derivation requires a deployment secret of at least 16 characters')
+  }
+  const seed = createHmac('sha256', secret).update(label).digest()
+  return encodeSshEd25519Key(seed, comment)
+}
+
+/**
+ * Generate a fresh random Ed25519 keypair for a direct SSH token grant.
+ *
+ * The 32-byte seed comes from the platform CSPRNG. The returned private key is
+ * OpenSSH-encoded and delivered to the caller exactly once; it is never stored.
+ */
+export function generateSshEd25519KeyPair(comment = 'corevelos-ssh'): SshEd25519KeyPair {
+  return encodeSshEd25519Key(randomBytes(32), comment)
 }
 
 /** The label used for the gateway's own client-facing host key. */

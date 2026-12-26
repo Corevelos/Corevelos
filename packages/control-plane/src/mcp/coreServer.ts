@@ -742,7 +742,7 @@ const CORE_TOOLS: readonly CoreToolDef[] = [
   {
     name: 'create_ssh_token',
     description:
-      'Mint a short-lived per-sandbox SSH gateway token. Returns the one-time plaintext token, SSH username, host, port, and ready-to-use command. Requires an SSH-ready template (for example corevelos-ssh) and an SSH gateway enabled on the deployment.',
+      'Mint a short-lived per-sandbox direct SSH access token. Provisions a fresh OpenSSH keypair into the guest authorized_keys and returns the one-time private key, WebSocket host, public port, username, ProxyCommand, and ready-to-use command (only a SHA-256 hash is stored). Requires a running SSH-ready template (for example corevelos-ssh) with OpenSSH, or a paused sandbox allowed to auto-resume.',
     readOnly: false,
     profiles: ['agent', 'sandbox', 'full'],
     inputSchema: {
@@ -762,7 +762,7 @@ const CORE_TOOLS: readonly CoreToolDef[] = [
   {
     name: 'list_ssh_tokens',
     description:
-      'List SSH gateway token metadata for a sandbox (plaintext tokens are never returned) and the public gateway endpoint when enabled.',
+      'List SSH access token metadata for a sandbox (the one-time private key is never returned) and the direct WebSocket SSH endpoint (`sshAccess`) when enabled.',
     readOnly: true,
     profiles: ['agent', 'sandbox', 'full'],
     inputSchema: { sandboxId: z.string().min(1) },
@@ -772,7 +772,7 @@ const CORE_TOOLS: readonly CoreToolDef[] = [
   {
     name: 'revoke_ssh_token',
     description:
-      'Revoke one SSH gateway token. Existing SSH connections are not cut mid-stream; new connections using the token fail.',
+      'Revoke one SSH access token. A running guest has its authorized_keys marker removed before the grant is marked revoked; resume a paused sandbox first.',
     readOnly: false,
     profiles: ['agent', 'sandbox', 'full'],
     inputSchema: {
@@ -787,7 +787,7 @@ const CORE_TOOLS: readonly CoreToolDef[] = [
   },
   {
     name: 'revoke_all_ssh_tokens',
-    description: 'Revoke every SSH gateway token for a sandbox.',
+    description: 'Revoke every SSH access token for a sandbox, removing their authorized_keys markers from a running guest.',
     readOnly: false,
     profiles: ['agent', 'sandbox', 'full'],
     inputSchema: { sandboxId: z.string().min(1) },
@@ -797,7 +797,7 @@ const CORE_TOOLS: readonly CoreToolDef[] = [
   {
     name: 'add_ssh_key',
     description:
-      'Authorize a customer-owned OpenSSH public key for SSH gateway login to a sandbox. The SSH username for key auth is the sandbox ID; private keys never reach Corevelos.',
+      'Authorize a customer-owned OpenSSH public key in the sandbox guest authorized_keys for direct SSH over WebSocket. The SSH username is the configured guest account; private keys never reach Corevelos.',
     readOnly: false,
     profiles: ['agent', 'sandbox', 'full'],
     inputSchema: {
@@ -818,7 +818,7 @@ const CORE_TOOLS: readonly CoreToolDef[] = [
   {
     name: 'list_ssh_keys',
     description:
-      'List authorized SSH gateway public key metadata for a sandbox (fingerprints only, never key material) and the public gateway endpoint when enabled.',
+      'List authorized SSH public key metadata for a sandbox (fingerprints only, never key material) and the direct WebSocket SSH endpoint (`sshAccess`) when enabled.',
     readOnly: true,
     profiles: ['agent', 'sandbox', 'full'],
     inputSchema: { sandboxId: z.string().min(1) },
@@ -828,7 +828,7 @@ const CORE_TOOLS: readonly CoreToolDef[] = [
   {
     name: 'revoke_ssh_key',
     description:
-      'Revoke one authorized SSH gateway public key. Existing SSH connections are not cut mid-stream; new logins with the key fail.',
+      'Revoke one authorized SSH public key, removing its authorized_keys marker from a running guest before the grant is marked revoked. Resume a paused sandbox first.',
     readOnly: false,
     profiles: ['agent', 'sandbox', 'full'],
     inputSchema: {
@@ -843,7 +843,7 @@ const CORE_TOOLS: readonly CoreToolDef[] = [
   },
   {
     name: 'revoke_all_ssh_keys',
-    description: 'Revoke every authorized SSH gateway public key for a sandbox.',
+    description: 'Revoke every authorized SSH public key for a sandbox, removing their authorized_keys markers from a running guest.',
     readOnly: false,
     profiles: ['agent', 'sandbox', 'full'],
     inputSchema: { sandboxId: z.string().min(1) },

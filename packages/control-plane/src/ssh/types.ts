@@ -1,9 +1,9 @@
-/** SSH access token prefix; the gateway advertises it only as an opaque username. */
+/** Legacy SSH gateway token prefix; the gateway advertises it only as an opaque username. */
 export const SSH_ACCESS_TOKEN_PREFIX = 'cvssh_'
 
 export type SshGrantKind = 'token' | 'key'
 
-/** The gateway-facing view of an active per-sandbox grant. */
+/** The legacy gateway-facing view of an active per-sandbox grant. */
 export interface SshGrant {
   id: string
   sandboxId: string
@@ -12,11 +12,11 @@ export interface SshGrant {
   organizationId: string | null
   projectId: string | null
   label: string | null
-  /** Canonical OpenSSH public key for a key grant; absent for a token grant. */
+  /** Canonical OpenSSH public key for a key grant; absent for a legacy token grant. */
   publicKey?: string
 }
 
-/** The internal destination the gateway connects to and the key it authenticates with. */
+/** Legacy gateway internal destination and the key it authenticates with. */
 export interface SshTarget {
   sandboxId: string
   host: string
@@ -32,7 +32,7 @@ export interface SshSessionEvent {
   durationMs?: number
 }
 
-/** Public endpoint details and key derivation material for one deployment. */
+/** Legacy shared-gateway public endpoint and key derivation material. */
 export interface SshGatewayServiceConfig {
   publicHost: string
   publicPort: number
@@ -42,6 +42,23 @@ export interface SshGatewayServiceConfig {
   upstreamPort: number
   /** Deployment secret for deterministic host and per-sandbox gateway keys. */
   secret: string
+}
+
+/**
+ * Direct SSH-over-WebSocket configuration for one deployment.
+ *
+ * Clients reach the guest sshd through CubeProxy at
+ * `wss://<wsPort>-<sandboxId>.<domain>`, exposed on `publicPort`.
+ */
+export interface SshAccessServiceConfig {
+  /** Base E2B domain; WSS hosts are `<wsPort>-<sandboxId>.<domain>`. */
+  domain: string
+  /** Guest sshd port mapped by CubeProxy's `<port>-<sandboxId>.<domain>` routing. */
+  wsPort: number
+  /** Public port clients connect to (443 for TLS WebSocket behind the edge). */
+  publicPort: number
+  /** Guest account SSH clients authenticate as (default `root`). */
+  username: string
 }
 
 /** Minimal logger contract so isolated gateway tests need not create a Fastify app. */

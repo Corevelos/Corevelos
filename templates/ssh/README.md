@@ -116,6 +116,10 @@ sandbox's authorized keys and reports the WSS endpoint and ready-to-run client
 settings. Use those values when available; otherwise construct
 `wss://8081-<sandboxId>.<domain>` from your sandbox ID and CubeProxy domain.
 
+For the Corevelos CLI/SDK flow (`corevelos sandbox ssh`,
+`corevelos sandbox ssh-proxy`, key/token grants), see
+[SSH Access](../../docs/ssh.md).
+
 ## Security model
 
 - **Key-only root login.** `PasswordAuthentication no`,

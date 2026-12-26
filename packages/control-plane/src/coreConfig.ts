@@ -95,6 +95,21 @@ export const CoreEnvSchema = z.object({
   API_KEY_PEPPER: z.string().min(16).default('dev-insecure-pepper-change-in-production'),
 
   // ── SSH access gateway ───────────────────────────────────────────────────
+  /**
+   * Direct SSH-over-WebSocket via CubeProxy: clients connect to
+   * `wss://<SSH_ACCESS_WS_PORT>-<sandboxId>.<E2B_DOMAIN>` and the API
+   * provisions per-grant keys into `/root/.ssh/authorized_keys`. Disabled by
+   * default and needs no separate public-host configuration.
+   */
+  SSH_ACCESS_ENABLED: booleanish(false),
+  /** Guest sshd port mapped by CubeProxy for direct SSH access. */
+  SSH_ACCESS_WS_PORT: z.coerce.number().int().min(1).max(65_535).default(8081),
+  /** Public port clients connect to (443 for TLS WebSocket behind the edge). */
+  SSH_ACCESS_PUBLIC_PORT: z.coerce.number().int().min(1).max(65_535).default(443),
+  /** Guest account SSH clients authenticate as. */
+  SSH_ACCESS_USERNAME: z.string().trim().min(1).default('root'),
+
+  // ── SSH access gateway (legacy shared gateway) ───────────────────────────
   /** Customer-facing SSH gateway. Disabled by default; set PUBLIC_HOST and enable to use. */
   SSH_GATEWAY_ENABLED: booleanish(false),
   SSH_GATEWAY_HOST: z.string().trim().min(1).default('0.0.0.0'),

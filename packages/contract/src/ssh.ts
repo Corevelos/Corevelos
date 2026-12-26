@@ -3,11 +3,17 @@ import { z } from 'zod'
 /**
  * Per-sandbox SSH access grants.
  *
- * A token is a one-line bearer credential used as the SSH username. A key grant
- * authorizes a customer's OpenSSH public key for the sandbox (the username is
- * the sandbox id). Neither shape is the Linux password used inside the guest:
- * the gateway authenticates the caller and connects to the sandbox with a
- * platform-managed key.
+ * Direct SSH-over-WebSocket mode (`SSH_ACCESS_ENABLED`) provisions credentials
+ * into the guest's `/root/.ssh/authorized_keys` and clients connect through
+ * CubeProxy's WebSocket SSH endpoint. A token grant is a freshly generated
+ * OpenSSH keypair whose private key is returned exactly once (only a SHA-256
+ * hash of it is stored); a key grant authorizes a customer-owned OpenSSH
+ * public key. Neither shape is the Linux password used inside the guest.
+ *
+ * Legacy shared-gateway mode (`SSH_GATEWAY_ENABLED`) remains available for
+ * self-hosted deployments, where a token is a one-line bearer credential used
+ * as the SSH username at the deployment gateway. List responses describe
+ * whichever mode the deployment enables.
  */
 
 const SshGrantIdSchema = z.string().trim().min(1).max(128)
@@ -70,18 +76,32 @@ export const SshKeySummarySchema = z.object({
 
 export const CreateSshTokenResponseSchema = z.object({
   record: SshTokenSummarySchema,
-  token: z.string(),
+  /** One-time OpenSSH private key generated for this grant; never persisted or shown again. */
+  privateKey: z.string(),
+  /** WebSocket SSH host: `<wsPort>-<sandboxId>.<domain>`. */
   host: z.string(),
+  /** Public port clients connect to (443 behind the managed edge). */
   port: z.number().int().min(1).max(65_535),
+  /** Guest account the generated key is authorized for. */
   username: z.string(),
+  /** Command used as the client's SSH `ProxyCommand`. */
+  proxyCommand: z.string(),
+  /** Ready-to-use CLI command that connects with the one-time private key. */
   command: z.string(),
 })
 
 export const CreateSshKeyResponseSchema = z.object({
   record: SshKeySummarySchema,
+  /** WebSocket SSH host: `<wsPort>-<sandboxId>.<domain>`. */
   host: z.string(),
+  /** Public port clients connect to (443 behind the managed edge). */
   port: z.number().int().min(1).max(65_535),
+  /** Guest account the customer key is authorized for. */
   username: z.string(),
+  /** Command used as the client's SSH `ProxyCommand`. */
+  proxyCommand: z.string(),
+  /** Example `ssh` invocation for the customer's own private key. */
+  command: z.string(),
 })
 
 export const SshGatewayEndpointSchema = z.object({
@@ -89,15 +109,28 @@ export const SshGatewayEndpointSchema = z.object({
   port: z.number().int().min(1).max(65_535),
 })
 
+/** Direct SSH-over-WebSocket endpoint and client command prefix for one sandbox. */
+export const SshAccessEndpointSchema = z.object({
+  domain: z.string(),
+  wsPort: z.number().int(),
+  publicPort: z.number().int(),
+  username: z.string(),
+  proxyCommand: z.string(),
+})
+
 export const ListSshTokensResponseSchema = z.object({
   items: z.array(SshTokenSummarySchema),
-  /** Public gateway endpoint, when SSH access is enabled on this deployment. */
+  /** Direct WebSocket SSH endpoint, when direct SSH access is enabled on this deployment. */
+  sshAccess: SshAccessEndpointSchema.optional(),
+  /** Legacy public gateway endpoint, when the shared SSH gateway is enabled. */
   gateway: SshGatewayEndpointSchema.optional(),
 })
 
 export const ListSshKeysResponseSchema = z.object({
   items: z.array(SshKeySummarySchema),
-  /** Public gateway endpoint, when SSH access is enabled on this deployment. */
+  /** Direct WebSocket SSH endpoint, when direct SSH access is enabled on this deployment. */
+  sshAccess: SshAccessEndpointSchema.optional(),
+  /** Legacy public gateway endpoint, when the shared SSH gateway is enabled. */
   gateway: SshGatewayEndpointSchema.optional(),
 })
 
@@ -114,6 +147,7 @@ export type CreateSshTokenBodyInput = z.input<typeof CreateSshTokenBodySchema>
 export type CreateSshKeyBody = z.infer<typeof CreateSshKeyBodySchema>
 export type CreateSshKeyBodyInput = z.input<typeof CreateSshKeyBodySchema>
 export type SshGatewayEndpoint = z.infer<typeof SshGatewayEndpointSchema>
+export type SshAccessEndpoint = z.infer<typeof SshAccessEndpointSchema>
 export type SshTokenSummary = z.infer<typeof SshTokenSummarySchema>
 export type SshKeySummary = z.infer<typeof SshKeySummarySchema>
 export type CreateSshTokenResponse = z.infer<typeof CreateSshTokenResponseSchema>

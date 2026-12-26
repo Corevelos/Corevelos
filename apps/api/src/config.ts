@@ -117,6 +117,10 @@ export function parseOssConfig(source: NodeJS.ProcessEnv = process.env) {
     'VELOS_TEMPLATE_ID',
     'VELOS_DEFAULT_MODEL_ID',
     'VELOS_DEFAULT_PROVIDER_ID',
+    'SSH_ACCESS_ENABLED',
+    'SSH_ACCESS_WS_PORT',
+    'SSH_ACCESS_PUBLIC_PORT',
+    'SSH_ACCESS_USERNAME',
   ]) {
     if (normalized[key] !== undefined && normalized[key]!.trim() === '') {
       delete normalized[key]

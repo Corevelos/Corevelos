@@ -205,18 +205,23 @@ test('SSH tokens and public keys are per-sandbox, connect through the gateway, a
     })
     assert.equal(tokenRes.statusCode, 201, tokenRes.body)
     const tokenBody = tokenRes.json() as {
-      token: string
+      privateKey: string
       host: string
       port: number
       username: string
+      proxyCommand: string
       command: string
       record: { id: string; active: boolean; expiresAt: string; label: string | null }
     }
-    assert.equal(tokenBody.token.startsWith(SSH_ACCESS_TOKEN_PREFIX), true)
-    assert.equal(tokenBody.username, tokenBody.token)
+    // Legacy shared-gateway mode uses the opaque token as the SSH username;
+    // the new contract no longer returns a separate `token` field.
+    const token = tokenBody.username
+    assert.equal(token.startsWith(SSH_ACCESS_TOKEN_PREFIX), true)
+    assert.equal(tokenBody.privateKey, '')
+    assert.equal(tokenBody.proxyCommand, '')
     assert.equal(tokenBody.host, '127.0.0.1')
     assert.equal(tokenBody.port, gatewayPort)
-    assert.equal(tokenBody.command, `ssh -p ${gatewayPort} ${tokenBody.token}@127.0.0.1`)
+    assert.equal(tokenBody.command, `ssh -p ${gatewayPort} ${token}@127.0.0.1`)
     assert.equal(tokenBody.record.active, true)
     assert.equal(tokenBody.record.label, 'laptop')
     assert.ok(Date.parse(tokenBody.record.expiresAt) > Date.now() + 100_000)
@@ -240,7 +245,7 @@ test('SSH tokens and public keys are per-sandbox, connect through the gateway, a
     // injects the per-sandbox key; the driver spy sees that provisioning step.
     const tokenClient = await openClient({
       port: gatewayPort,
-      username: tokenBody.token,
+      username: token,
       authHandler: ['none'],
     })
     const tokenExec = await execOn(tokenClient, 'echo via-token')
@@ -272,13 +277,13 @@ test('SSH tokens and public keys are per-sandbox, connect through the gateway, a
       payload: { label: 'expired', ttlSeconds: 60 },
     })
     assert.equal(expiringRes.statusCode, 201, expiringRes.body)
-    const expiring = expiringRes.json() as { token: string; record: { id: string } }
+    const expiring = expiringRes.json() as { username: string; record: { id: string } }
     await schema.db.query('UPDATE sandbox_ssh_access SET expires_at = $1 WHERE id = $2', [
       Date.now() - 1_000,
       expiring.record.id,
     ])
     await assert.rejects(
-      openClient({ port: gatewayPort, username: expiring.token, authHandler: ['none'] }),
+      openClient({ port: gatewayPort, username: expiring.username, authHandler: ['none'] }),
     )
     const expiredList = await app.inject({
       method: 'GET',
@@ -382,7 +387,7 @@ test('SSH tokens and public keys are per-sandbox, connect through the gateway, a
       headers,
     })
     assert.equal(revokeToken.statusCode, 200, revokeToken.body)
-    await assert.rejects(openClient({ port: gatewayPort, username: tokenBody.token, authHandler: ['none'] }))
+    await assert.rejects(openClient({ port: gatewayPort, username: token, authHandler: ['none'] }))
     for (const label of ['bulk-1', 'bulk-2']) {
       const bulkCreated: { statusCode: number; body: string } = await app.inject({
         method: 'POST',
@@ -441,14 +446,14 @@ test('SSH tokens and public keys are per-sandbox, connect through the gateway, a
       payload: { label: 'pause-test' },
     })
     assert.equal(pauseTokenRes.statusCode, 201, pauseTokenRes.body)
-    const pauseToken = pauseTokenRes.json() as { token: string; record: { id: string } }
+    const pauseToken = pauseTokenRes.json() as { username: string; record: { id: string } }
     const paused = await app.inject({
       method: 'POST',
       url: `/api/v1/sandboxes/${sandboxId}/pause`,
       headers,
     })
     assert.equal(paused.statusCode, 200, paused.body)
-    await assert.rejects(openClient({ port: gatewayPort, username: pauseToken.token, authHandler: ['none'] }))
+    await assert.rejects(openClient({ port: gatewayPort, username: pauseToken.username, authHandler: ['none'] }))
     const resumed = await app.inject({
       method: 'POST',
       url: `/api/v1/sandboxes/${sandboxId}/resume`,
@@ -458,7 +463,7 @@ test('SSH tokens and public keys are per-sandbox, connect through the gateway, a
     assert.equal(resumed.statusCode, 200, resumed.body)
     const resumedClient = await openClient({
       port: gatewayPort,
-      username: pauseToken.token,
+      username: pauseToken.username,
       authHandler: ['none'],
     })
     const resumedExec = await execOn(resumedClient, 'echo resumed')
@@ -483,7 +488,7 @@ test('SSH tokens and public keys are per-sandbox, connect through the gateway, a
       payload: { label: 'auto-resume' },
     })
     assert.equal(autoTokenRes.statusCode, 201, autoTokenRes.body)
-    const autoToken = (autoTokenRes.json() as { token: string }).token
+    const autoToken = (autoTokenRes.json() as { username: string }).username
     const pausedAuto = await app.inject({
       method: 'POST',
       url: `/api/v1/sandboxes/${autoSandboxId}/pause`,
@@ -549,11 +554,10 @@ test('SSH tokens and public keys are per-sandbox, connect through the gateway, a
     assert.equal(mcpToolsByName.get('revoke_all_ssh_keys')?.annotations?.destructiveHint, true)
 
     const mcpToken = await callMcp('create_ssh_token', { sandboxId, label: 'mcp', ttlSeconds: 300 })
-    assert.equal(typeof mcpToken.token, 'string')
-    assert.equal(String(mcpToken.token).startsWith(SSH_ACCESS_TOKEN_PREFIX), true)
+    assert.equal(typeof mcpToken.username, 'string')
+    assert.equal(String(mcpToken.username).startsWith(SSH_ACCESS_TOKEN_PREFIX), true)
     assert.equal(mcpToken.host, '127.0.0.1')
     assert.equal(mcpToken.port, gatewayPort)
-    assert.equal(mcpToken.username, mcpToken.token)
     assert.match(String(mcpToken.command), new RegExp(`ssh -p ${gatewayPort} `))
     const mcpTokenGrant = mcpToken.record as { id: string; active: boolean }
     assert.equal(mcpTokenGrant.active, true)
@@ -564,7 +568,7 @@ test('SSH tokens and public keys are per-sandbox, connect through the gateway, a
       true,
     )
     assert.deepEqual(mcpTokens.gateway, { host: '127.0.0.1', port: gatewayPort })
-    assert.equal(JSON.stringify(mcpTokens).includes(String(mcpToken.token)), false)
+    assert.equal(JSON.stringify(mcpTokens).includes(String(mcpToken.username)), false)
     assert.deepEqual(
       await callMcp('revoke_ssh_token', { sandboxId, tokenId: mcpTokenGrant.id }),
       { revoked: true },

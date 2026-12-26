@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
+  Download,
   Fingerprint,
   KeyRound,
   Plus,
@@ -15,6 +16,7 @@ import type {
   CreateSshKeyResponse,
   CreateSshTokenBodyInput,
   CreateSshTokenResponse,
+  SshAccessEndpoint,
   SshKeySummary,
   SshTokenSummary,
 } from '@corevelos/contract'
@@ -70,14 +72,126 @@ function tokenLifetime(token: CreateSshTokenResponse): string {
   return token.record.expiresAt === null ? 'never' : formatTime(token.record.expiresAt)
 }
 
+function sshWebSocketUrl(access: SshAccessEndpoint, sandboxId: string): string {
+  return `wss://${access.wsPort}-${sandboxId}.${access.domain}`
+}
+
+/** Save the one-time OpenSSH private key the API will never return again. */
+function downloadPrivateKey(sandboxId: string, privateKey: string): void {
+  const blob = new Blob([privateKey], { type: 'application/octet-stream' })
+  const url = URL.createObjectURL(blob)
+  const anchor = document.createElement('a')
+  anchor.href = url
+  anchor.download = `corevelos-${sandboxId}.key`
+  anchor.rel = 'noopener'
+  document.body.appendChild(anchor)
+  anchor.click()
+  anchor.remove()
+  URL.revokeObjectURL(url)
+}
+
 /**
- * Per-sandbox SSH access management.
+ * One-time disclosure shown right after minting a token grant. The API returns
+ * the OpenSSH private key only in this creation response; it is not stored in
+ * the console state beyond dismissal and is offered as a download rather than
+ * rendered into the page.
+ */
+export function SshTokenCreatedAlert({
+  token,
+  sandboxId,
+  onDismiss,
+}: {
+  token: CreateSshTokenResponse
+  sandboxId: string
+  onDismiss?: () => void
+}) {
+  return (
+    <Alert variant="warn" title="Save the one-time private key now">
+      <p>
+        This is the only time the one-time private key is shown. It authorizes the{' '}
+        <span className="font-mono text-text-primary">{token.username}</span> account on the guest until{' '}
+        {tokenLifetime(token)}. The recommended one-shot path is the CLI command below, which mints a key,
+        connects through CubeProxy, and revokes it when the session ends.
+      </p>
+      <div className="mt-2 flex items-center gap-2 rounded-md bg-surface-base px-3 py-2 ring-1 ring-border-subtle">
+        <code className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap font-mono text-xs text-text-primary">
+          {token.command}
+        </code>
+        <CopyButton value={token.command} label="SSH command" />
+      </div>
+      <p className="mt-2 text-xs leading-relaxed text-text-muted">
+        Endpoint <span className="font-mono">{token.host}</span> · port {token.port} · ProxyCommand{' '}
+        <code className="font-mono">{token.proxyCommand}</code>
+      </p>
+      <div className="mt-2 flex flex-wrap items-center gap-2">
+        <Button
+          size="xs"
+          variant="outline"
+          onClick={() => downloadPrivateKey(sandboxId, token.privateKey)}
+        >
+          <Download />
+          Download private key
+        </Button>
+        {onDismiss === undefined ? null : (
+          <Button size="xs" variant="ghost" onClick={onDismiss}>
+            Dismiss
+          </Button>
+        )}
+      </div>
+    </Alert>
+  )
+}
+
+/** Confirmation shown after authorizing a customer public key. */
+export function SshKeyCreatedAlert({
+  created,
+  onDismiss,
+}: {
+  created: CreateSshKeyResponse
+  onDismiss?: () => void
+}) {
+  return (
+    <Alert variant="info" title="Public key authorized">
+      <p>
+        Use your matching private key with the command below. The guest account is{' '}
+        <span className="font-mono text-text-primary">{created.username}</span>; the ProxyCommand tunnels
+        to the guest sshd over WebSocket at <span className="font-mono">{created.host}</span> (port{' '}
+        {created.port}).
+      </p>
+      <div className="mt-2 flex items-center gap-2 rounded-md bg-surface-base px-3 py-2 ring-1 ring-border-subtle">
+        <code className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap font-mono text-xs text-text-primary">
+          {created.command}
+        </code>
+        <CopyButton value={created.command} label="SSH command" />
+      </div>
+      <div className="mt-2 flex items-center gap-2 rounded-md bg-surface-base px-3 py-2 ring-1 ring-border-subtle">
+        <code className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap font-mono text-xs text-text-primary">
+          {created.proxyCommand}
+        </code>
+        <CopyButton value={created.proxyCommand} label="ProxyCommand" />
+      </div>
+      {onDismiss === undefined ? null : (
+        <div className="mt-2">
+          <Button size="xs" variant="ghost" onClick={onDismiss}>
+            Dismiss
+          </Button>
+        </div>
+      )}
+    </Alert>
+  )
+}
+
+/**
+ * Per-sandbox SSH access management for direct SSH over WebSocket.
  *
- * Everything here goes through the same public SSH gateway as the CLI/SDK: it
- * mints token usernames, registers customer OpenSSH public keys, and revokes
- * either kind of grant. Plaintext tokens exist only in the response rendered
- * immediately after minting (or in the copyable command); the list endpoints
- * never return them again.
+ * Everything here goes through the same public API as the CLI/SDK: it mints
+ * short-lived token grants (each returning a one-time OpenSSH private key that
+ * the control plane injects into the guest's authorized_keys), registers
+ * customer OpenSSH public keys, and revokes either kind of grant. The CLI
+ * tunnels the SSH stream to the guest sshd over a WebSocket through CubeProxy
+ * (`corevelos sandbox ssh <sandboxId>`). The one-time private key exists only
+ * in the response rendered immediately after minting; the list endpoints never
+ * return it again.
  */
 export function SshAccessPanel({
   sandboxId,
@@ -120,8 +234,9 @@ export function SshAccessPanel({
   const [confirmTokensOpen, setConfirmTokensOpen] = useState(false)
   const [confirmKeysOpen, setConfirmKeysOpen] = useState(false)
 
-  const gateway = tokens.data?.gateway ?? keys.data?.gateway
-  const gatewayUnavailable = tokens.isSuccess && keys.isSuccess && gateway === undefined
+  const sshAccess = tokens.data?.sshAccess ?? keys.data?.sshAccess
+  const sshAccessUrl = sshAccess === undefined ? null : sshWebSocketUrl(sshAccess, sandboxId)
+  const sshUnavailable = tokens.isSuccess && keys.isSuccess && sshAccess === undefined
 
   const mintToken = useMutation({
     mutationFn: (body: CreateSshTokenBodyInput) => api.createSshToken(sandboxId, body),
@@ -220,41 +335,49 @@ export function SshAccessPanel({
     })
   }
 
-  const keyCommand =
-    createdKey === null
-      ? null
-      : `ssh -i <your-private-key> -p ${createdKey.port} ${createdKey.username}@${createdKey.host}`
-
   return (
     <div className="mx-auto flex w-full max-w-5xl flex-col gap-4">
-      <Alert variant="info" title="SSH through the Corevelos gateway" icon={<ShieldCheck className="size-4" />}>
+      <Alert variant="info" title="SSH over WebSocket to the guest sshd" icon={<ShieldCheck className="size-4" />}>
         <p>
-          Connect with standard SSH, SCP, SFTP, and local port forwarding. Authenticate with a per-sandbox
-          token as the SSH username or with an OpenSSH public key you authorize below. The guest itself has
-          no Linux password login. The sandbox must use an SSH-ready template (for example
-          <code className="mx-1 font-mono">corevelos-ssh</code>) that exposes port 22.
+          Connect with standard SSH, SCP, SFTP, and local port forwarding. The Corevelos CLI tunnels SSH over
+          a WebSocket to the sandbox's sshd through CubeProxy, authenticating with a short-lived one-time
+          key or an OpenSSH public key you authorize below. The guest itself has no Linux password login.
+          The sandbox must use an SSH-ready template (for example
+          <code className="mx-1 font-mono">corevelos-ssh</code>) that exposes the WebSocket sshd bridge.
         </p>
-        {gateway !== undefined ? (
-          <p className="pt-1">
-            Gateway <span className="font-mono text-text-primary">{gateway.host}:{gateway.port}</span>
-          </p>
+        {sshAccess !== undefined && sshAccessUrl !== null ? (
+          <div className="space-y-2 pt-1">
+            <p>
+              Endpoint <span className="font-mono text-text-primary">{sshAccessUrl}</span> · public port{' '}
+              {sshAccess.publicPort} · username{' '}
+              <span className="font-mono text-text-primary">{sshAccess.username}</span>
+            </p>
+            <div className="flex items-center gap-2 rounded-md bg-surface-base px-3 py-2 ring-1 ring-border-subtle">
+              <code className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap font-mono text-xs text-text-primary">
+                corevelos sandbox ssh {sandboxId}
+              </code>
+              <CopyButton value={`corevelos sandbox ssh ${sandboxId}`} label="SSH command" />
+            </div>
+            <p className="text-xs leading-relaxed text-text-muted">
+              ProxyCommand helper:{' '}
+              <code className="font-mono text-text-secondary">{sshAccess.proxyCommand}</code>
+            </p>
+          </div>
         ) : null}
       </Alert>
 
-      {gatewayUnavailable ? (
-        <Alert variant="warn" title="SSH gateway is not enabled">
-          This deployment has no public SSH gateway configured. An operator must enable
-          <code className="mx-1 font-mono">SSH_GATEWAY_ENABLED</code>
-          and set
-          <code className="mx-1 font-mono">SSH_GATEWAY_PUBLIC_HOST</code>
-          before tokens or keys can be used.
+      {sshUnavailable ? (
+        <Alert variant="warn" title="SSH access is not enabled">
+          This deployment does not advertise direct SSH-over-WebSocket access (
+          <code className="font-mono">sshAccess</code>). An operator must enable SSH access on the control
+          plane and configure an SSH-ready template before tokens or keys can be used.
         </Alert>
       ) : null}
 
       {paused ? (
         <Alert variant="warn" title="Machine is paused">
           {autoResume === true
-            ? 'The next SSH attempt will wake this machine automatically.'
+            ? 'The next SSH attempt through CubeProxy will wake this machine automatically.'
             : 'Resume this machine before connecting over SSH.'}
         </Alert>
       ) : null}
@@ -270,8 +393,11 @@ export function SshAccessPanel({
               SSH tokens
             </h2>
             <p className="text-xs leading-relaxed text-text-muted">
-              Short-lived bearer credentials used as the SSH username. Only a hash is stored, so the token
-              is shown once at mint time.
+              Short-lived access grants. Minting a token returns a one-time OpenSSH private key that the
+              control plane adds to the guest's authorized_keys for the grant's lifetime; the private key is
+              shown only once. Prefer{' '}
+              <code className="font-mono">corevelos sandbox ssh {sandboxId}</code>, which mints, uses, and
+              revokes its own key.
             </p>
           </div>
           <Button
@@ -289,23 +415,11 @@ export function SshAccessPanel({
           {tokenError !== null ? <ErrorAlert failure={tokenError} /> : null}
 
           {mintedToken !== null ? (
-            <Alert variant="warn" title="Copy this token now">
-              <p>
-                This is the only time the token is shown. It is the SSH username and expires{' '}
-                {tokenLifetime(mintedToken)}.
-              </p>
-              <div className="mt-2 flex items-center gap-2 rounded-md bg-surface-base px-3 py-2 ring-1 ring-border-subtle">
-                <code className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap font-mono text-xs text-text-primary">
-                  {mintedToken.command}
-                </code>
-                <CopyButton value={mintedToken.command} label="SSH command" />
-              </div>
-              <div className="mt-2">
-                <Button size="xs" variant="ghost" onClick={() => setMintedToken(null)}>
-                  Dismiss
-                </Button>
-              </div>
-            </Alert>
+            <SshTokenCreatedAlert
+              token={mintedToken}
+              sandboxId={sandboxId}
+              onDismiss={() => setMintedToken(null)}
+            />
           ) : null}
 
           <form
@@ -322,14 +436,14 @@ export function SshAccessPanel({
                   value={tokenLabel}
                   maxLength={80}
                   placeholder="laptop-ci"
-                  disabled={gatewayUnavailable}
+                  disabled={sshUnavailable}
                   onChange={(event) => setTokenLabel(event.target.value)}
                 />
               )}
             </Field>
             <div className="flex w-full flex-col gap-1.5 sm:w-40">
               <Label htmlFor={tokenTtlId}>Lifetime</Label>
-              <Select value={tokenTtl} onValueChange={setTokenTtl} disabled={gatewayUnavailable}>
+              <Select value={tokenTtl} onValueChange={setTokenTtl} disabled={sshUnavailable}>
                 <SelectTrigger id={tokenTtlId} aria-label="SSH token lifetime">
                   <SelectValue />
                 </SelectTrigger>
@@ -346,7 +460,7 @@ export function SshAccessPanel({
               type="submit"
               variant="primary"
               loading={mintToken.isPending}
-              disabled={gatewayUnavailable}
+              disabled={sshUnavailable}
             >
               <Plus />
               Mint token
@@ -364,7 +478,7 @@ export function SshAccessPanel({
             <EmptyState
               icon={Terminal}
               title="No SSH tokens yet"
-              description="Mint a short-lived token and use it as the SSH username."
+              description="Mint a short-lived token to issue a one-time private key grant for SSH access."
               className="py-8"
             />
           ) : (
@@ -414,8 +528,9 @@ export function SshAccessPanel({
               SSH public keys
             </h2>
             <p className="text-xs leading-relaxed text-text-muted">
-              Authorize your own OpenSSH public keys for this sandbox. Their SSH username is the sandbox ID;
-              private keys never leave your machine.
+              Authorize your own OpenSSH public keys for this sandbox. The control plane adds them to the
+              guest's authorized_keys; connect with your matching private key using the ProxyCommand below.
+              Private keys never leave your machine.
             </p>
           </div>
           <Button
@@ -432,21 +547,8 @@ export function SshAccessPanel({
         <div className="space-y-4 p-4">
           {keyError !== null ? <ErrorAlert failure={keyError} /> : null}
 
-          {createdKey !== null && keyCommand !== null ? (
-            <Alert variant="info" title="Public key authorized">
-              <p>Use your matching private key to connect. The SSH username is the sandbox ID.</p>
-              <div className="mt-2 flex items-center gap-2 rounded-md bg-surface-base px-3 py-2 ring-1 ring-border-subtle">
-                <code className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap font-mono text-xs text-text-primary">
-                  {keyCommand}
-                </code>
-                <CopyButton value={keyCommand} label="SSH command" />
-              </div>
-              <div className="mt-2">
-                <Button size="xs" variant="ghost" onClick={() => setCreatedKey(null)}>
-                  Dismiss
-                </Button>
-              </div>
-            </Alert>
+          {createdKey !== null ? (
+            <SshKeyCreatedAlert created={createdKey} onDismiss={() => setCreatedKey(null)} />
           ) : null}
 
           <form
@@ -464,14 +566,14 @@ export function SshAccessPanel({
                     value={keyLabel}
                     maxLength={80}
                     placeholder="work-laptop"
-                    disabled={gatewayUnavailable}
+                    disabled={sshUnavailable}
                     onChange={(event) => setKeyLabel(event.target.value)}
                   />
                 )}
               </Field>
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor={keyTtlId}>Expiry</Label>
-                <Select value={keyTtl} onValueChange={setKeyTtl} disabled={gatewayUnavailable}>
+                <Select value={keyTtl} onValueChange={setKeyTtl} disabled={sshUnavailable}>
                   <SelectTrigger id={keyTtlId} aria-label="SSH public key expiry">
                     <SelectValue />
                   </SelectTrigger>
@@ -496,7 +598,7 @@ export function SshAccessPanel({
                   value={publicKey}
                   maxLength={16_384}
                   placeholder="ssh-ed25519 AAAA… you@example"
-                  disabled={gatewayUnavailable}
+                  disabled={sshUnavailable}
                   onChange={(event) => setPublicKey(event.target.value)}
                 />
               )}
@@ -505,7 +607,7 @@ export function SshAccessPanel({
               type="submit"
               variant="primary"
               loading={authorizeKey.isPending}
-              disabled={gatewayUnavailable}
+              disabled={sshUnavailable}
             >
               <Plus />
               Authorize key
@@ -523,7 +625,7 @@ export function SshAccessPanel({
             <EmptyState
               icon={Fingerprint}
               title="No SSH public keys authorized"
-              description="Add an OpenSSH public key above to sign in with your own private key."
+              description="Add an OpenSSH public key above to sign in over WebSocket with your own private key."
               className="py-8"
             />
           ) : (
@@ -567,7 +669,7 @@ export function SshAccessPanel({
         open={confirmTokensOpen}
         onOpenChange={setConfirmTokensOpen}
         title="Revoke all SSH tokens?"
-        description="Every active or expired token on this sandbox stops authenticating immediately. Existing SSH connections close when their clients disconnect."
+        description="Every token grant on this sandbox is revoked and its injected public key is removed from the guest's authorized_keys. Existing SSH sessions are not terminated mid-stream."
         confirmLabel="Revoke tokens"
         busy={revokeAllTokens.isPending}
         onConfirm={() => revokeAllTokens.mutate()}
@@ -576,7 +678,7 @@ export function SshAccessPanel({
         open={confirmKeysOpen}
         onOpenChange={setConfirmKeysOpen}
         title="Revoke all SSH public keys?"
-        description="Every authorized public key on this sandbox stops authenticating immediately. Existing SSH connections close when their clients disconnect."
+        description="Every authorized public key on this sandbox is revoked and removed from the guest's authorized_keys. Existing SSH sessions are not terminated mid-stream."
         confirmLabel="Revoke keys"
         busy={revokeAllKeys.isPending}
         onConfirm={() => revokeAllKeys.mutate()}

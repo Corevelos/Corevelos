@@ -1,0 +1,1055 @@
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { test } from 'node:test'
+import ssh2 from 'ssh2'
+
+import {
+  generateSshEd25519KeyPair,
+  parseSshPublicKey,
+  sshFingerprint,
+} from '@corevelos/control-plane/ssh/keys.js'
+import { createOssApp } from '../src/app.js'
+import { runOssBootstrap } from '../src/bootstrap.js'
+import { parseOssConfig } from '../src/config.js'
+import { createOssSchemaDb } from '../src/migrate.js'
+import { InMemorySandboxDriver, startInMemoryCubeDouble } from './helpers/inMemoryRuntime.js'
+
+const { utils: sshUtils } = ssh2
+const TEST_DB_URL = process.env.DATABASE_URL ?? 'postgres://corevelos:devpassword@127.0.0.1:5432/corevelos_dev'
+const DOMAIN = 'corevelos.test'
+const WS_PORT = 8081
+const PUBLIC_PORT = 443
+
+type OssApp = Awaited<ReturnType<typeof createOssApp>>
+type OssSchema = Awaited<ReturnType<typeof createOssSchemaDb>>
+type OssCube = Awaited<ReturnType<typeof startInMemoryCubeDouble>>
+type Headers = Record<string, string>
+
+interface SshRow {
+  id: string
+  sandbox_id: string
+  owner_sub: string
+  organization_id: string | null
+  project_id: string | null
+  kind: string
+  token_hash: string | null
+  public_key: string | null
+  fingerprint: string | null
+  label: string | null
+  created_at: string
+  expires_at: string | null
+  revoked_at: string | null
+  last_used_at: string | null
+}
+
+interface CommandFailure {
+  match: RegExp
+  exitCode?: number
+  error?: Error
+}
+
+interface WssContext {
+  app: OssApp
+  schema: OssSchema
+  cube: OssCube
+  driver: InMemorySandboxDriver
+  headers: Headers
+  sshCommands: string[]
+  setCommandFailure: (failure: CommandFailure | null) => void
+}
+
+function utcExpiry(ms: number): string {
+  const date = new Date(ms)
+  const pad = (value: number, width = 2): string => String(value).padStart(width, '0')
+  return `${pad(date.getUTCFullYear(), 4)}${pad(date.getUTCMonth() + 1)}${pad(date.getUTCDate())}${pad(date.getUTCHours())}${pad(date.getUTCMinutes())}${pad(date.getUTCSeconds())}`
+}
+
+function derivePublicKeyInfo(privateKey: string): { canonical: string; fingerprint: string } {
+  const parsed = sshUtils.parseKey(privateKey)
+  assert.equal(parsed instanceof Error, false)
+  assert.equal(Array.isArray(parsed), false)
+  if (parsed instanceof Error || Array.isArray(parsed)) throw new Error('Generated private key did not parse')
+  const blob = parsed.getPublicSSH()
+  return { canonical: `ssh-ed25519 ${blob.toString('base64')}`, fingerprint: sshFingerprint(blob) }
+}
+
+function errorOf(res: { body: string; json(): unknown }): { code: string; message: string } {
+  const body = res.json() as { error?: { code?: string; message?: string } }
+  assert.ok(body.error, `Expected an error envelope: ${res.body}`)
+  return { code: body.error.code ?? '', message: body.error.message ?? '' }
+}
+
+function parseMcpBody(body: string): Record<string, any> {
+  const trimmed = body.trim()
+  if (trimmed.startsWith('{')) return JSON.parse(trimmed)
+  const dataLines = trimmed
+    .split('\n')
+    .filter((line) => line.startsWith('data:'))
+    .map((line) => line.slice(5).trim())
+    .filter(Boolean)
+  assert.ok(dataLines.length > 0, `Expected JSON or SSE data in MCP response: ${body}`)
+  return JSON.parse(dataLines[dataLines.length - 1]!)
+}
+
+async function loadSshRow(schema: OssSchema, id: string): Promise<SshRow | undefined> {
+  const result = await schema.db.query<SshRow>('SELECT * FROM sandbox_ssh_access WHERE id = $1', [id])
+  return result.rows[0]
+}
+
+async function countSshRows(schema: OssSchema, sandboxId: string): Promise<number> {
+  const result = await schema.db.query<{ count: string }>(
+    'SELECT count(*)::text AS count FROM sandbox_ssh_access WHERE sandbox_id = $1',
+    [sandboxId],
+  )
+  return Number(result.rows[0]?.count ?? 0)
+}
+
+async function withWssApp(run: (ctx: WssContext) => Promise<void>): Promise<void> {
+  const schema = await createOssSchemaDb({ connectionString: TEST_DB_URL })
+  const driver = new InMemorySandboxDriver()
+  const sshCommands: string[] = []
+  const controller: { failure: CommandFailure | null } = { failure: null }
+  const originalRunCommand = driver.runCommand.bind(driver)
+  driver.runCommand = async (sandboxId, options) => {
+    if (options.command.includes('/root/.ssh/authorized_keys')) sshCommands.push(options.command)
+    const failure = controller.failure
+    if (failure !== null && failure.match.test(options.command)) {
+      if (failure.error !== undefined) throw failure.error
+      return { exitCode: failure.exitCode ?? 1, stdout: '', stderr: 'simulated guest failure' }
+    }
+    return originalRunCommand(sandboxId, options)
+  }
+  const cube = await startInMemoryCubeDouble(driver)
+  const env: NodeJS.ProcessEnv = {
+    NODE_ENV: 'test',
+    COREVELOS_AUTH_MODE: 'local',
+    DATABASE_URL: TEST_DB_URL,
+    DATABASE_SCHEMA: schema.schema,
+    E2B_API_URL: cube.baseUrl,
+    E2B_API_KEY: 'oss-test-cube-key',
+    PUBLIC_API_URL: 'http://localhost:8787',
+    E2B_DOMAIN: DOMAIN,
+    SSH_ACCESS_ENABLED: 'true',
+    SSH_ACCESS_WS_PORT: String(WS_PORT),
+    SSH_ACCESS_PUBLIC_PORT: String(PUBLIC_PORT),
+    SSH_ACCESS_USERNAME: 'root',
+    // Legacy shared gateway stays off; direct SSH access must not require it.
+    SSH_GATEWAY_ENABLED: 'false',
+  }
+  const config = parseOssConfig(env)
+  let app: OssApp | undefined
+  try {
+    app = await createOssApp({
+      config,
+      env,
+      db: schema.db,
+      ownsDb: false,
+      driver,
+      cubeApi: cube.client,
+      logger: false,
+    })
+    const boot = await runOssBootstrap({ db: schema.db, keys: app.keys, projects: app.projects, config })
+    assert.ok(boot.bootstrapApiKey)
+    await run({
+      app,
+      schema,
+      cube,
+      driver,
+      headers: { authorization: `Bearer ${boot.bootstrapApiKey}` },
+      sshCommands,
+      setCommandFailure: (failure) => {
+        controller.failure = failure
+      },
+    })
+  } finally {
+    await app?.close()
+    await cube.close()
+    await schema.drop()
+  }
+}
+
+async function createSandbox(
+  app: OssApp,
+  headers: Headers,
+  payload: Record<string, unknown> = {},
+): Promise<string> {
+  const res = await app.inject({ method: 'POST', url: '/api/v1/sandboxes', headers, payload })
+  assert.equal(res.statusCode, 201, res.body)
+  return (res.json() as { sandboxId: string }).sandboxId
+}
+
+async function pauseSandbox(app: OssApp, headers: Headers, sandboxId: string): Promise<void> {
+  const res = await app.inject({ method: 'POST', url: `/api/v1/sandboxes/${sandboxId}/pause`, headers })
+  assert.equal(res.statusCode, 200, res.body)
+}
+
+async function resumeSandbox(app: OssApp, headers: Headers, sandboxId: string): Promise<void> {
+  const res = await app.inject({
+    method: 'POST',
+    url: `/api/v1/sandboxes/${sandboxId}/resume`,
+    headers,
+    payload: { timeoutSeconds: 600 },
+  })
+  assert.equal(res.statusCode, 200, res.body)
+}
+
+test('SSH direct access configuration is opt-in with defaults and keeps the legacy gateway gate', () => {
+  const disabled = parseOssConfig({ NODE_ENV: 'test' })
+  assert.equal(disabled.SSH_ACCESS_ENABLED, false)
+  assert.equal(disabled.SSH_ACCESS_WS_PORT, 8081)
+  assert.equal(disabled.SSH_ACCESS_PUBLIC_PORT, 443)
+  assert.equal(disabled.SSH_ACCESS_USERNAME, 'root')
+
+  // Enabling direct SSH access needs no separate public-host setting.
+  const enabled = parseOssConfig({
+    NODE_ENV: 'test',
+    SSH_ACCESS_ENABLED: 'true',
+    E2B_DOMAIN: DOMAIN,
+    SSH_ACCESS_WS_PORT: '9000',
+    SSH_ACCESS_PUBLIC_PORT: '8443',
+    SSH_ACCESS_USERNAME: 'guest',
+  })
+  assert.equal(enabled.SSH_ACCESS_ENABLED, true)
+  assert.equal(enabled.E2B_DOMAIN, DOMAIN)
+  assert.equal(enabled.SSH_ACCESS_WS_PORT, 9000)
+  assert.equal(enabled.SSH_ACCESS_PUBLIC_PORT, 8443)
+  assert.equal(enabled.SSH_ACCESS_USERNAME, 'guest')
+
+  // Empty compose-style values fall back to the documented defaults.
+  const defaults = parseOssConfig({
+    NODE_ENV: 'test',
+    SSH_ACCESS_ENABLED: 'true',
+    E2B_DOMAIN: DOMAIN,
+    SSH_ACCESS_WS_PORT: '',
+    SSH_ACCESS_PUBLIC_PORT: '',
+    SSH_ACCESS_USERNAME: '',
+  })
+  assert.equal(defaults.SSH_ACCESS_ENABLED, true)
+  assert.equal(defaults.SSH_ACCESS_WS_PORT, 8081)
+  assert.equal(defaults.SSH_ACCESS_PUBLIC_PORT, 443)
+  assert.equal(defaults.SSH_ACCESS_USERNAME, 'root')
+
+  // Legacy shared gateway validation stays intact.
+  assert.throws(
+    () => parseOssConfig({ NODE_ENV: 'test', SSH_GATEWAY_ENABLED: 'true' }),
+    /SSH_GATEWAY_PUBLIC_HOST/,
+  )
+  const legacy = parseOssConfig({
+    NODE_ENV: 'test',
+    SSH_GATEWAY_ENABLED: 'true',
+    SSH_GATEWAY_PUBLIC_HOST: 'ssh.example.test',
+  })
+  assert.equal(legacy.SSH_GATEWAY_ENABLED, true)
+  assert.equal(legacy.SSH_GATEWAY_PUBLIC_HOST, 'ssh.example.test')
+})
+
+test('Generated SSH Ed25519 keypairs are random, parseable OpenSSH material', () => {
+  const first = generateSshEd25519KeyPair()
+  const second = generateSshEd25519KeyPair()
+  assert.notEqual(first.privateKey, second.privateKey)
+  assert.notEqual(first.publicKeyBlob.toString('base64'), second.publicKeyBlob.toString('base64'))
+  assert.match(first.privateKey, /^-----BEGIN OPENSSH PRIVATE KEY-----\n/)
+  const derived = derivePublicKeyInfo(first.privateKey)
+  assert.equal(derived.canonical, `ssh-ed25519 ${first.publicKeyBlob.toString('base64')}`)
+  assert.equal(derived.fingerprint, first.fingerprint)
+  assert.equal(parseSshPublicKey(first.privateKey), null)
+  assert.ok(parseSshPublicKey(first.publicKey) !== null)
+})
+
+test(
+  'Direct SSH over WebSocket provisions guest authorized_keys, lists sshAccess, and revokes token/key grants',
+  { timeout: 60_000 },
+  async () => {
+    await withWssApp(async ({ app, schema, headers, sshCommands }) => {
+      const sandboxId = await createSandbox(app, headers, {
+        autoPause: true,
+        autoResume: false,
+        metadata: { ssh_wss: 'main' },
+      })
+      const expectedHost = `${WS_PORT}-${sandboxId}.${DOMAIN}`
+      const expectedProxy = `corevelos sandbox ssh-proxy ${sandboxId}`
+      const expectedSshAccess = {
+        domain: DOMAIN,
+        wsPort: WS_PORT,
+        publicPort: PUBLIC_PORT,
+        username: 'root',
+        proxyCommand: expectedProxy,
+      }
+
+      // 1. A scoped sandbox browser token can never mint or list SSH access.
+      const scopedRes = await app.inject({
+        method: 'POST',
+        url: `/api/v1/sandboxes/${sandboxId}/tokens`,
+        headers,
+        payload: { scopes: ['exec'], ttlSeconds: 300 },
+      })
+      assert.equal(scopedRes.statusCode, 201, scopedRes.body)
+      const scopedToken = (scopedRes.json() as { token: string }).token
+      const scopedHeaders = { authorization: `Bearer ${scopedToken}` }
+      const scopedMintToken = await app.inject({
+        method: 'POST',
+        url: `/api/v1/sandboxes/${sandboxId}/ssh-tokens`,
+        headers: scopedHeaders,
+        payload: {},
+      })
+      assert.equal(scopedMintToken.statusCode, 403, scopedMintToken.body)
+      const scopedListTokens = await app.inject({
+        method: 'GET',
+        url: `/api/v1/sandboxes/${sandboxId}/ssh-tokens`,
+        headers: scopedHeaders,
+      })
+      assert.equal(scopedListTokens.statusCode, 403, scopedListTokens.body)
+      const scopedAddKey = await app.inject({
+        method: 'POST',
+        url: `/api/v1/sandboxes/${sandboxId}/ssh-keys`,
+        headers: scopedHeaders,
+        payload: { publicKey: generateSshEd25519KeyPair('scoped-key').publicKey },
+      })
+      assert.equal(scopedAddKey.statusCode, 403, scopedAddKey.body)
+      assert.equal(sshCommands.length, 0)
+
+      // 2. Mint a token: a one-time generated OpenSSH keypair authorized with
+      // its public key, marker, and expiry-time.
+      const tokenRes = await app.inject({
+        method: 'POST',
+        url: `/api/v1/sandboxes/${sandboxId}/ssh-tokens`,
+        headers,
+        payload: { label: 'laptop', ttlSeconds: 120 },
+      })
+      assert.equal(tokenRes.statusCode, 201, tokenRes.body)
+      const tokenBody = tokenRes.json() as {
+        record: {
+          id: string
+          sandboxId: string
+          label: string | null
+          createdAt: string
+          expiresAt: string | null
+          revokedAt: string | null
+          lastUsedAt: string | null
+          active: boolean
+        }
+        privateKey: string
+        host: string
+        port: number
+        username: string
+        proxyCommand: string
+        command: string
+      }
+      assert.equal('token' in tokenBody, false)
+      assert.equal(tokenBody.privateKey.startsWith('-----BEGIN OPENSSH PRIVATE KEY-----\n'), true)
+      const tokenKey = derivePublicKeyInfo(tokenBody.privateKey)
+      assert.equal(tokenBody.host, expectedHost)
+      assert.equal(tokenBody.port, PUBLIC_PORT)
+      assert.equal(tokenBody.username, 'root')
+      assert.equal(tokenBody.proxyCommand, expectedProxy)
+      assert.equal(tokenBody.command, `corevelos sandbox ssh ${sandboxId}`)
+      assert.equal(tokenBody.record.id.startsWith('sshtok_'), true)
+      assert.equal(tokenBody.record.sandboxId, sandboxId)
+      assert.equal(tokenBody.record.label, 'laptop')
+      assert.equal(tokenBody.record.active, true)
+      assert.equal(tokenBody.record.revokedAt, null)
+      assert.equal(JSON.stringify(tokenBody.record).includes('PRIVATE KEY'), false)
+      const tokenExpiresAt = Date.parse(tokenBody.record.expiresAt!)
+      assert.ok(tokenExpiresAt > Date.now() + 100_000)
+      assert.ok(tokenExpiresAt <= Date.now() + 121_000)
+
+      assert.equal(sshCommands.length, 1)
+      const tokenAddCommand = sshCommands[0]!
+      const tokenExpiry = utcExpiry(tokenExpiresAt)
+      assert.match(tokenAddCommand, /\/root\/\.ssh\/authorized_keys/)
+      assert.match(tokenAddCommand, /mkdir -p \/root\/\.ssh/)
+      assert.match(tokenAddCommand, /chmod 700 \/root\/\.ssh/)
+      assert.match(tokenAddCommand, /chmod 600 \/root\/\.ssh\/authorized_keys/)
+      assert.equal(tokenAddCommand.includes(`corevelos-ssh:${tokenBody.record.id}`), true)
+      assert.equal(
+        tokenAddCommand.includes(`${tokenKey.canonical} corevelos-ssh:${tokenBody.record.id}`),
+        true,
+      )
+      assert.equal(tokenAddCommand.includes(`expiry-time="${tokenExpiry}"`), true)
+      assert.equal(tokenAddCommand.includes(tokenBody.privateKey), false)
+      assert.equal(tokenAddCommand.includes('PRIVATE KEY'), false)
+
+      const tokenRow = await loadSshRow(schema, tokenBody.record.id)
+      assert.ok(tokenRow)
+      assert.equal(tokenRow.kind, 'token')
+      assert.equal(tokenRow.sandbox_id, sandboxId)
+      assert.equal(tokenRow.token_hash, createHash('sha256').update(tokenBody.privateKey).digest('hex'))
+      assert.notEqual(tokenRow.token_hash, tokenBody.privateKey)
+      assert.equal(tokenRow.public_key, tokenKey.canonical)
+      assert.equal(tokenRow.fingerprint, tokenKey.fingerprint)
+      assert.equal(tokenRow.label, 'laptop')
+      assert.equal(Number(tokenRow.expires_at), tokenExpiresAt)
+      assert.equal(tokenRow.revoked_at, null)
+
+      // 3. List tokens: metadata only plus the direct WebSocket endpoint.
+      const tokenListRes = await app.inject({
+        method: 'GET',
+        url: `/api/v1/sandboxes/${sandboxId}/ssh-tokens`,
+        headers,
+      })
+      assert.equal(tokenListRes.statusCode, 200, tokenListRes.body)
+      const tokenList = tokenListRes.json() as {
+        items: Array<Record<string, unknown>>
+        sshAccess?: Record<string, unknown>
+        gateway?: unknown
+      }
+      assert.equal(tokenList.items.length, 1)
+      assert.equal(tokenList.items[0]?.id, tokenBody.record.id)
+      assert.equal('token' in (tokenList.items[0] ?? {}), false)
+      assert.equal(JSON.stringify(tokenList).includes('PRIVATE KEY'), false)
+      assert.equal(JSON.stringify(tokenList).includes(tokenBody.privateKey), false)
+      assert.deepEqual(tokenList.sshAccess, expectedSshAccess)
+      assert.equal('gateway' in tokenList, false)
+
+      // 4. Authorize customer public keys, with and without expiry.
+      const clientKey = generateSshEd25519KeyPair('wss-client')
+      const parsedClientKey = parseSshPublicKey(clientKey.publicKey)
+      assert.ok(parsedClientKey !== null)
+      const keyRes = await app.inject({
+        method: 'POST',
+        url: `/api/v1/sandboxes/${sandboxId}/ssh-keys`,
+        headers,
+        payload: { label: 'workstation', publicKey: clientKey.publicKey, ttlSeconds: 3600 },
+      })
+      assert.equal(keyRes.statusCode, 201, keyRes.body)
+      const keyBody = keyRes.json() as {
+        record: {
+          id: string
+          sandboxId: string
+          label: string | null
+          createdAt: string
+          expiresAt: string | null
+          revokedAt: string | null
+          lastUsedAt: string | null
+          active: boolean
+          fingerprint: string
+        }
+        host: string
+        port: number
+        username: string
+        proxyCommand: string
+        command: string
+      }
+      assert.equal('privateKey' in keyBody, false)
+      assert.equal(keyBody.host, expectedHost)
+      assert.equal(keyBody.port, PUBLIC_PORT)
+      assert.equal(keyBody.username, 'root')
+      assert.equal(keyBody.proxyCommand, expectedProxy)
+      assert.equal(
+        keyBody.command,
+        `ssh -i <your-private-key> -o ProxyCommand='${expectedProxy}' root@${sandboxId}`,
+      )
+      assert.equal(keyBody.record.id.startsWith('sshkey_'), true)
+      assert.equal(keyBody.record.fingerprint, parsedClientKey.fingerprint)
+      assert.equal(keyBody.record.active, true)
+      const keyExpiresAt = Date.parse(keyBody.record.expiresAt!)
+      assert.ok(keyExpiresAt > Date.now() + 3_500_000)
+
+      assert.equal(sshCommands.length, 2)
+      const keyAddCommand = sshCommands[1]!
+      assert.equal(keyAddCommand.includes(`corevelos-ssh:${keyBody.record.id}`), true)
+      assert.equal(
+        keyAddCommand.includes(`${parsedClientKey.publicKey} corevelos-ssh:${keyBody.record.id}`),
+        true,
+      )
+      assert.equal(keyAddCommand.includes(`expiry-time="${utcExpiry(keyExpiresAt)}"`), true)
+
+      const keyRow = await loadSshRow(schema, keyBody.record.id)
+      assert.ok(keyRow)
+      assert.equal(keyRow.kind, 'key')
+      assert.equal(keyRow.token_hash, null)
+      assert.equal(keyRow.public_key, parsedClientKey.publicKey)
+      assert.equal(keyRow.fingerprint, parsedClientKey.fingerprint)
+      assert.equal(Number(keyRow.expires_at), keyExpiresAt)
+      assert.equal(keyRow.revoked_at, null)
+
+      // Duplicate active public key conflicts without touching the guest.
+      const duplicateKey = await app.inject({
+        method: 'POST',
+        url: `/api/v1/sandboxes/${sandboxId}/ssh-keys`,
+        headers,
+        payload: { publicKey: clientKey.publicKey },
+      })
+      assert.equal(duplicateKey.statusCode, 409, duplicateKey.body)
+      assert.equal(errorOf(duplicateKey).code, 'conflict')
+      assert.equal(sshCommands.length, 2)
+      const invalidKey = await app.inject({
+        method: 'POST',
+        url: `/api/v1/sandboxes/${sandboxId}/ssh-keys`,
+        headers,
+        payload: { publicKey: 'not-a-valid-openssh-key-but-long-enough-to-pass-schema' },
+      })
+      assert.equal(invalidKey.statusCode, 400, invalidKey.body)
+      assert.equal(sshCommands.length, 2)
+
+      const noExpiryKey = generateSshEd25519KeyPair('wss-no-expiry')
+      const parsedNoExpiryKey = parseSshPublicKey(noExpiryKey.publicKey)
+      assert.ok(parsedNoExpiryKey !== null)
+      const noExpiryRes = await app.inject({
+        method: 'POST',
+        url: `/api/v1/sandboxes/${sandboxId}/ssh-keys`,
+        headers,
+        payload: { label: 'no-expiry', publicKey: noExpiryKey.publicKey },
+      })
+      assert.equal(noExpiryRes.statusCode, 201, noExpiryRes.body)
+      const noExpiryBody = noExpiryRes.json() as {
+        record: { id: string; expiresAt: string | null; active: boolean }
+        command: string
+      }
+      assert.equal(noExpiryBody.record.expiresAt, null)
+      assert.equal(noExpiryBody.record.active, true)
+      assert.equal(sshCommands.length, 3)
+      const noExpiryCommand = sshCommands[2]!
+      assert.equal(noExpiryCommand.includes(`corevelos-ssh:${noExpiryBody.record.id}`), true)
+      assert.equal(
+        noExpiryCommand.includes(`${parsedNoExpiryKey.publicKey} corevelos-ssh:${noExpiryBody.record.id}`),
+        true,
+      )
+      assert.equal(noExpiryCommand.includes('expiry-time='), false)
+
+      const keyListRes = await app.inject({
+        method: 'GET',
+        url: `/api/v1/sandboxes/${sandboxId}/ssh-keys`,
+        headers,
+      })
+      assert.equal(keyListRes.statusCode, 200, keyListRes.body)
+      const keyList = keyListRes.json() as {
+        items: Array<Record<string, unknown>>
+        sshAccess?: Record<string, unknown>
+        gateway?: unknown
+      }
+      assert.equal(keyList.items.length, 2)
+      assert.deepEqual(keyList.sshAccess, expectedSshAccess)
+      assert.equal('gateway' in keyList, false)
+      assert.equal(
+        keyList.items.some((item) => item.fingerprint === parsedClientKey.fingerprint),
+        true,
+      )
+
+      // 5. Revoke one token: the guest marker is removed before the DB row.
+      const beforeTokenRevoke = sshCommands.length
+      const revokeTokenRes = await app.inject({
+        method: 'DELETE',
+        url: `/api/v1/sandboxes/${sandboxId}/ssh-tokens/${tokenBody.record.id}`,
+        headers,
+      })
+      assert.equal(revokeTokenRes.statusCode, 200, revokeTokenRes.body)
+      assert.deepEqual(revokeTokenRes.json(), { revoked: true })
+      assert.equal(sshCommands.length, beforeTokenRevoke + 1)
+      const tokenRemoveCommand = sshCommands[beforeTokenRevoke]!
+      assert.equal(tokenRemoveCommand.includes(`-e 'corevelos-ssh:${tokenBody.record.id}'`), true)
+      assert.equal(tokenRemoveCommand.includes('/root/.ssh/authorized_keys'), true)
+      assert.equal(tokenRemoveCommand.includes('printf'), false)
+      const revokedTokenRow = await loadSshRow(schema, tokenBody.record.id)
+      assert.notEqual(revokedTokenRow?.revoked_at, null)
+      // Idempotent second revoke performs no guest call.
+      const revokeTokenAgain = await app.inject({
+        method: 'DELETE',
+        url: `/api/v1/sandboxes/${sandboxId}/ssh-tokens/${tokenBody.record.id}`,
+        headers,
+      })
+      assert.equal(revokeTokenAgain.statusCode, 200, revokeTokenAgain.body)
+      assert.deepEqual(revokeTokenAgain.json(), { revoked: true })
+      assert.equal(sshCommands.length, beforeTokenRevoke + 1)
+      const tokenListAfterRevoke = await app.inject({
+        method: 'GET',
+        url: `/api/v1/sandboxes/${sandboxId}/ssh-tokens`,
+        headers,
+      })
+      const revokedTokenItem = (
+        tokenListAfterRevoke.json() as { items: Array<{ id: string; active: boolean; revokedAt: string | null }> }
+      ).items.find((item) => item.id === tokenBody.record.id)
+      assert.equal(revokedTokenItem?.active, false)
+      assert.notEqual(revokedTokenItem?.revokedAt, null)
+
+      // 6. Revoke one key.
+      const beforeKeyRevoke = sshCommands.length
+      const revokeKeyRes = await app.inject({
+        method: 'DELETE',
+        url: `/api/v1/sandboxes/${sandboxId}/ssh-keys/${keyBody.record.id}`,
+        headers,
+      })
+      assert.equal(revokeKeyRes.statusCode, 200, revokeKeyRes.body)
+      assert.deepEqual(revokeKeyRes.json(), { revoked: true })
+      assert.equal(sshCommands.length, beforeKeyRevoke + 1)
+      const keyRemoveCommand = sshCommands[beforeKeyRevoke]!
+      assert.equal(keyRemoveCommand.includes(`-e 'corevelos-ssh:${keyBody.record.id}'`), true)
+      assert.equal(keyRemoveCommand.includes('printf'), false)
+      assert.notEqual((await loadSshRow(schema, keyBody.record.id))?.revoked_at, null)
+      const revokeKeyAgain = await app.inject({
+        method: 'DELETE',
+        url: `/api/v1/sandboxes/${sandboxId}/ssh-keys/${keyBody.record.id}`,
+        headers,
+      })
+      assert.equal(revokeKeyAgain.statusCode, 200, revokeKeyAgain.body)
+      assert.equal(sshCommands.length, beforeKeyRevoke + 1)
+
+      // 7. Bulk token revocation removes every unrevoked marker in one command.
+      const bulkIds: string[] = []
+      for (const label of ['bulk-1', 'bulk-2']) {
+        const bulkRes = await app.inject({
+          method: 'POST',
+          url: `/api/v1/sandboxes/${sandboxId}/ssh-tokens`,
+          headers,
+          payload: { label },
+        })
+        assert.equal(bulkRes.statusCode, 201, bulkRes.body)
+        bulkIds.push((bulkRes.json() as { record: { id: string } }).record.id)
+      }
+      const beforeBulkRevoke = sshCommands.length
+      const revokeAllTokensRes = await app.inject({
+        method: 'DELETE',
+        url: `/api/v1/sandboxes/${sandboxId}/ssh-tokens`,
+        headers,
+      })
+      assert.equal(revokeAllTokensRes.statusCode, 200, revokeAllTokensRes.body)
+      assert.deepEqual(revokeAllTokensRes.json(), { revoked: 2 })
+      assert.equal(sshCommands.length, beforeBulkRevoke + 1)
+      const bulkRemoveCommand = sshCommands[beforeBulkRevoke]!
+      for (const id of bulkIds) {
+        assert.equal(bulkRemoveCommand.includes(`-e 'corevelos-ssh:${id}'`), true)
+        assert.notEqual((await loadSshRow(schema, id))?.revoked_at, null)
+      }
+      const revokeAllTokensAgain = await app.inject({
+        method: 'DELETE',
+        url: `/api/v1/sandboxes/${sandboxId}/ssh-tokens`,
+        headers,
+      })
+      assert.equal(revokeAllTokensAgain.statusCode, 200, revokeAllTokensAgain.body)
+      assert.deepEqual(revokeAllTokensAgain.json(), { revoked: 0 })
+      assert.equal(sshCommands.length, beforeBulkRevoke + 1)
+
+      // 8. Bulk key revocation removes the remaining no-expiry key.
+      const beforeBulkKeyRevoke = sshCommands.length
+      const revokeAllKeysRes = await app.inject({
+        method: 'DELETE',
+        url: `/api/v1/sandboxes/${sandboxId}/ssh-keys`,
+        headers,
+      })
+      assert.equal(revokeAllKeysRes.statusCode, 200, revokeAllKeysRes.body)
+      assert.deepEqual(revokeAllKeysRes.json(), { revoked: 1 })
+      assert.equal(sshCommands.length, beforeBulkKeyRevoke + 1)
+      const bulkKeyRemove = sshCommands[beforeBulkKeyRevoke]!
+      assert.equal(bulkKeyRemove.includes(`-e 'corevelos-ssh:${noExpiryBody.record.id}'`), true)
+      assert.notEqual((await loadSshRow(schema, noExpiryBody.record.id))?.revoked_at, null)
+      const revokeAllKeysAgain = await app.inject({
+        method: 'DELETE',
+        url: `/api/v1/sandboxes/${sandboxId}/ssh-keys`,
+        headers,
+      })
+      assert.equal(revokeAllKeysAgain.statusCode, 200, revokeAllKeysAgain.body)
+      assert.deepEqual(revokeAllKeysAgain.json(), { revoked: 0 })
+      assert.equal(sshCommands.length, beforeBulkKeyRevoke + 1)
+
+      // 9. An omitted ttlSeconds defaults to one hour.
+      const defaultTtlRes = await app.inject({
+        method: 'POST',
+        url: `/api/v1/sandboxes/${sandboxId}/ssh-tokens`,
+        headers,
+        payload: { label: 'default-ttl' },
+      })
+      assert.equal(defaultTtlRes.statusCode, 201, defaultTtlRes.body)
+      const defaultTtlBody = defaultTtlRes.json() as {
+        record: { id: string; expiresAt: string | null }
+        privateKey: string
+      }
+      assert.equal(defaultTtlBody.record.id.startsWith('sshtok_'), true)
+      const defaultExpiresAt = Date.parse(defaultTtlBody.record.expiresAt!)
+      assert.ok(defaultExpiresAt > Date.now() + 3_500_000)
+      assert.ok(defaultExpiresAt <= Date.now() + 3_610_000)
+      assert.equal(defaultTtlRes.body.includes('-----BEGIN OPENSSH PRIVATE KEY-----'), true)
+      const defaultTtlList = await app.inject({
+        method: 'GET',
+        url: `/api/v1/sandboxes/${sandboxId}/ssh-tokens`,
+        headers,
+      })
+      assert.equal(defaultTtlList.body.includes(defaultTtlBody.privateKey), false)
+      assert.equal(defaultTtlList.body.includes('PRIVATE KEY'), false)
+      const defaultTtlRevoke = await app.inject({
+        method: 'DELETE',
+        url: `/api/v1/sandboxes/${sandboxId}/ssh-tokens/${defaultTtlBody.record.id}`,
+        headers,
+      })
+      assert.equal(defaultTtlRevoke.statusCode, 200, defaultTtlRevoke.body)
+
+      // 10. Hosted MCP exposes the direct SSH model with the same 8 tools.
+      const mcpHeaders = {
+        ...headers,
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+      }
+      let nextMcpId = 1
+      const rpc = async (method: string, params?: Record<string, unknown>) => {
+        const res = await app.inject({
+          method: 'POST',
+          url: '/mcp',
+          headers: mcpHeaders,
+          payload: { jsonrpc: '2.0', id: nextMcpId++, method, ...(params === undefined ? {} : { params }) },
+        })
+        assert.equal(res.statusCode, 200, `${method} failed: ${res.body}`)
+        return parseMcpBody(res.body)
+      }
+      const callMcp = async (name: string, args: Record<string, unknown>): Promise<Record<string, any>> => {
+        const res = await rpc('tools/call', { name, arguments: args })
+        assert.equal(res.result?.isError, undefined, `${name} failed: ${JSON.stringify(res)}`)
+        const content = res.result.content[0] as { text: string }
+        return (JSON.parse(content.text) as { data: Record<string, any> }).data
+      }
+      const listedTools = await rpc('tools/list')
+      const tools = listedTools.result.tools as Array<{ name: string; description?: string }>
+      const toolsByName = new Map(tools.map((tool) => [tool.name, tool]))
+      for (const name of [
+        'create_ssh_token',
+        'list_ssh_tokens',
+        'revoke_ssh_token',
+        'revoke_all_ssh_tokens',
+        'add_ssh_key',
+        'list_ssh_keys',
+        'revoke_ssh_key',
+        'revoke_all_ssh_keys',
+      ]) {
+        assert.equal(toolsByName.has(name), true, `hosted MCP is missing ${name}`)
+      }
+      assert.match(toolsByName.get('create_ssh_token')?.description ?? '', /WebSocket/)
+      assert.match(toolsByName.get('create_ssh_token')?.description ?? '', /authorized_keys/)
+      assert.match(toolsByName.get('add_ssh_key')?.description ?? '', /authorized_keys/)
+
+      const beforeMcpCreate = sshCommands.length
+      const mcpToken = await callMcp('create_ssh_token', { sandboxId, label: 'mcp', ttlSeconds: 300 })
+      assert.equal(typeof mcpToken.privateKey, 'string')
+      assert.equal(String(mcpToken.privateKey).startsWith('-----BEGIN OPENSSH PRIVATE KEY-----'), true)
+      assert.equal('token' in mcpToken, false)
+      assert.equal(mcpToken.host, expectedHost)
+      assert.equal(mcpToken.port, PUBLIC_PORT)
+      assert.equal(mcpToken.username, 'root')
+      assert.equal(mcpToken.proxyCommand, expectedProxy)
+      assert.equal(mcpToken.command, `corevelos sandbox ssh ${sandboxId}`)
+      assert.equal(sshCommands.length, beforeMcpCreate + 1)
+      const mcpTokenId = (mcpToken.record as { id: string }).id
+      assert.equal(sshCommands[beforeMcpCreate]!.includes(`corevelos-ssh:${mcpTokenId}`), true)
+
+      const mcpList = await callMcp('list_ssh_tokens', { sandboxId })
+      assert.deepEqual(mcpList.sshAccess, expectedSshAccess)
+      assert.equal('gateway' in mcpList, false)
+      assert.equal(
+        (mcpList.items as Array<{ id: string }>).some((item) => item.id === mcpTokenId),
+        true,
+      )
+      assert.equal(JSON.stringify(mcpList).includes(String(mcpToken.privateKey)), false)
+      assert.deepEqual(await callMcp('revoke_ssh_token', { sandboxId, tokenId: mcpTokenId }), {
+        revoked: true,
+      })
+      assert.notEqual((await loadSshRow(schema, mcpTokenId))?.revoked_at, null)
+      assert.deepEqual(await callMcp('revoke_all_ssh_keys', { sandboxId }), { revoked: 0 })
+    })
+  },
+)
+
+test(
+  'Direct SSH access enforces paused/auto-resume semantics, failure handling, and gone-sandbox revocation',
+  { timeout: 90_000 },
+  async () => {
+    await withWssApp(async ({ app, schema, cube, headers, sshCommands, setCommandFailure }) => {
+      // 1. A paused sandbox without auto-resume rejects token/key creation
+      // without writing to the guest.
+      const pausedId = await createSandbox(app, headers, { autoPause: true, autoResume: false })
+      await pauseSandbox(app, headers, pausedId)
+      const beforePausedWrites = sshCommands.length
+      const pausedTokenRes = await app.inject({
+        method: 'POST',
+        url: `/api/v1/sandboxes/${pausedId}/ssh-tokens`,
+        headers,
+        payload: {},
+      })
+      assert.equal(pausedTokenRes.statusCode, 409, pausedTokenRes.body)
+      assert.deepEqual(errorOf(pausedTokenRes), {
+        code: 'sandbox_not_running',
+        message: 'Resume the sandbox before creating SSH access.',
+      })
+      const pausedKeyRes = await app.inject({
+        method: 'POST',
+        url: `/api/v1/sandboxes/${pausedId}/ssh-keys`,
+        headers,
+        payload: { publicKey: generateSshEd25519KeyPair('paused-key').publicKey },
+      })
+      assert.equal(pausedKeyRes.statusCode, 409, pausedKeyRes.body)
+      assert.deepEqual(errorOf(pausedKeyRes), {
+        code: 'sandbox_not_running',
+        message: 'Resume the sandbox before creating SSH access.',
+      })
+      assert.equal(sshCommands.length, beforePausedWrites)
+      const pausedListRes = await app.inject({
+        method: 'GET',
+        url: `/api/v1/sandboxes/${pausedId}/ssh-tokens`,
+        headers,
+      })
+      assert.equal(pausedListRes.statusCode, 200, pausedListRes.body)
+      const pausedList = pausedListRes.json() as {
+        items: unknown[]
+        sshAccess?: Record<string, unknown>
+      }
+      assert.deepEqual(pausedList.items, [])
+      assert.equal(pausedList.sshAccess?.proxyCommand, `corevelos sandbox ssh-proxy ${pausedId}`)
+
+      // 2. Revocation is refused while paused (the snapshot still holds the
+      // key), and neither the guest nor the DB grant is mutated.
+      await resumeSandbox(app, headers, pausedId)
+      const activeTokenRes = await app.inject({
+        method: 'POST',
+        url: `/api/v1/sandboxes/${pausedId}/ssh-tokens`,
+        headers,
+        payload: { label: 'pause-revoke' },
+      })
+      assert.equal(activeTokenRes.statusCode, 201, activeTokenRes.body)
+      const activeTokenId = (activeTokenRes.json() as { record: { id: string } }).record.id
+      const activeKeyRes = await app.inject({
+        method: 'POST',
+        url: `/api/v1/sandboxes/${pausedId}/ssh-keys`,
+        headers,
+        payload: { label: 'pause-key', publicKey: generateSshEd25519KeyPair('pause-key').publicKey },
+      })
+      assert.equal(activeKeyRes.statusCode, 201, activeKeyRes.body)
+      const activeKeyId = (activeKeyRes.json() as { record: { id: string } }).record.id
+      await pauseSandbox(app, headers, pausedId)
+      const beforePausedRevoke = sshCommands.length
+      const pausedRevokeRes = await app.inject({
+        method: 'DELETE',
+        url: `/api/v1/sandboxes/${pausedId}/ssh-tokens/${activeTokenId}`,
+        headers,
+      })
+      assert.equal(pausedRevokeRes.statusCode, 409, pausedRevokeRes.body)
+      assert.deepEqual(errorOf(pausedRevokeRes), {
+        code: 'sandbox_paused',
+        message: 'Resume the sandbox before revoking SSH access.',
+      })
+      const pausedRevokeKeyRes = await app.inject({
+        method: 'DELETE',
+        url: `/api/v1/sandboxes/${pausedId}/ssh-keys/${activeKeyId}`,
+        headers,
+      })
+      assert.equal(pausedRevokeKeyRes.statusCode, 409, pausedRevokeKeyRes.body)
+      assert.equal(errorOf(pausedRevokeKeyRes).code, 'sandbox_paused')
+      const pausedRevokeAllTokens = await app.inject({
+        method: 'DELETE',
+        url: `/api/v1/sandboxes/${pausedId}/ssh-tokens`,
+        headers,
+      })
+      assert.equal(pausedRevokeAllTokens.statusCode, 409, pausedRevokeAllTokens.body)
+      assert.equal(errorOf(pausedRevokeAllTokens).code, 'sandbox_paused')
+      const pausedRevokeAllKeys = await app.inject({
+        method: 'DELETE',
+        url: `/api/v1/sandboxes/${pausedId}/ssh-keys`,
+        headers,
+      })
+      assert.equal(pausedRevokeAllKeys.statusCode, 409, pausedRevokeAllKeys.body)
+      assert.equal(errorOf(pausedRevokeAllKeys).code, 'sandbox_paused')
+      assert.equal(sshCommands.length, beforePausedRevoke)
+      assert.equal((await loadSshRow(schema, activeTokenId))?.revoked_at, null)
+      assert.equal((await loadSshRow(schema, activeKeyId))?.revoked_at, null)
+      const pausedListActive = await app.inject({
+        method: 'GET',
+        url: `/api/v1/sandboxes/${pausedId}/ssh-tokens`,
+        headers,
+      })
+      const pausedActiveItem = (
+        pausedListActive.json() as { items: Array<{ id: string; active: boolean }> }
+      ).items.find((item) => item.id === activeTokenId)
+      assert.equal(pausedActiveItem?.active, true)
+
+      await resumeSandbox(app, headers, pausedId)
+      const resumeRevokeRes = await app.inject({
+        method: 'DELETE',
+        url: `/api/v1/sandboxes/${pausedId}/ssh-tokens/${activeTokenId}`,
+        headers,
+      })
+      assert.equal(resumeRevokeRes.statusCode, 200, resumeRevokeRes.body)
+      assert.deepEqual(resumeRevokeRes.json(), { revoked: true })
+      assert.equal(sshCommands.length, beforePausedRevoke + 1)
+      assert.notEqual((await loadSshRow(schema, activeTokenId))?.revoked_at, null)
+      const resumeRevokeKeyRes = await app.inject({
+        method: 'DELETE',
+        url: `/api/v1/sandboxes/${pausedId}/ssh-keys/${activeKeyId}`,
+        headers,
+      })
+      assert.equal(resumeRevokeKeyRes.statusCode, 200, resumeRevokeKeyRes.body)
+      assert.notEqual((await loadSshRow(schema, activeKeyId))?.revoked_at, null)
+
+      // 3. Paused sandbox with autoResume=true is woken before provisioning.
+      const autoId = await createSandbox(app, headers, { autoPause: true, autoResume: true })
+      await pauseSandbox(app, headers, autoId)
+      const beforeAutoCreate = sshCommands.length
+      const autoTokenRes = await app.inject({
+        method: 'POST',
+        url: `/api/v1/sandboxes/${autoId}/ssh-tokens`,
+        headers,
+        payload: { label: 'auto-resume' },
+      })
+      assert.equal(autoTokenRes.statusCode, 201, autoTokenRes.body)
+      assert.equal(cube.resumeCalls.includes(autoId), true)
+      assert.equal(sshCommands.length, beforeAutoCreate + 1)
+      const autoTokenBody = autoTokenRes.json() as { record: { id: string; active: boolean }; host: string }
+      assert.equal(autoTokenBody.record.active, true)
+      assert.equal(autoTokenBody.host, `${WS_PORT}-${autoId}.${DOMAIN}`)
+      assert.equal((await loadSshRow(schema, autoTokenBody.record.id))?.revoked_at, null)
+
+      // 4. Guest provisioning failure returns 502 and never persists a grant.
+      const failId = await createSandbox(app, headers, { metadata: { ssh_test: 'failure' } })
+      setCommandFailure({ match: /corevelos-ssh:/, exitCode: 1 })
+      const failedTokenRes = await app.inject({
+        method: 'POST',
+        url: `/api/v1/sandboxes/${failId}/ssh-tokens`,
+        headers,
+        payload: { label: 'will-fail' },
+      })
+      assert.equal(failedTokenRes.statusCode, 502, failedTokenRes.body)
+      assert.equal(errorOf(failedTokenRes).code, 'ssh_provisioning_failed')
+      assert.equal(failedTokenRes.body.includes('BEGIN OPENSSH'), false)
+      assert.equal(failedTokenRes.body.includes('PRIVATE KEY'), false)
+      const failedKeyRes = await app.inject({
+        method: 'POST',
+        url: `/api/v1/sandboxes/${failId}/ssh-keys`,
+        headers,
+        payload: { publicKey: generateSshEd25519KeyPair('fail-client').publicKey },
+      })
+      assert.equal(failedKeyRes.statusCode, 502, failedKeyRes.body)
+      assert.equal(errorOf(failedKeyRes).code, 'ssh_provisioning_failed')
+      setCommandFailure({
+        match: /corevelos-ssh:/,
+        exitCode: 0,
+        error: new Error('guest transport failed'),
+      })
+      const thrownTokenRes = await app.inject({
+        method: 'POST',
+        url: `/api/v1/sandboxes/${failId}/ssh-tokens`,
+        headers,
+        payload: {},
+      })
+      assert.equal(thrownTokenRes.statusCode, 502, thrownTokenRes.body)
+      assert.equal(errorOf(thrownTokenRes).code, 'ssh_provisioning_failed')
+      setCommandFailure(null)
+      assert.equal(await countSshRows(schema, failId), 0)
+      const failList = await app.inject({
+        method: 'GET',
+        url: `/api/v1/sandboxes/${failId}/ssh-tokens`,
+        headers,
+      })
+      assert.equal(failList.statusCode, 200, failList.body)
+      assert.deepEqual((failList.json() as { items: unknown[] }).items, [])
+
+      // 5. Guest revocation failure returns 502 and leaves the grant active.
+      const keepRes = await app.inject({
+        method: 'POST',
+        url: `/api/v1/sandboxes/${failId}/ssh-tokens`,
+        headers,
+        payload: { label: 'keep' },
+      })
+      assert.equal(keepRes.statusCode, 201, keepRes.body)
+      const keepId = (keepRes.json() as { record: { id: string } }).record.id
+      setCommandFailure({ match: /corevelos-ssh:/, exitCode: 1 })
+      const beforeFailedRevoke = sshCommands.length
+      const failedRevokeRes = await app.inject({
+        method: 'DELETE',
+        url: `/api/v1/sandboxes/${failId}/ssh-tokens/${keepId}`,
+        headers,
+      })
+      assert.equal(failedRevokeRes.statusCode, 502, failedRevokeRes.body)
+      assert.equal(errorOf(failedRevokeRes).code, 'ssh_revocation_failed')
+      assert.equal(sshCommands.length, beforeFailedRevoke + 1)
+      assert.equal(failedRevokeRes.body.includes('PRIVATE KEY'), false)
+      assert.equal((await loadSshRow(schema, keepId))?.revoked_at, null)
+      const keepList = await app.inject({
+        method: 'GET',
+        url: `/api/v1/sandboxes/${failId}/ssh-tokens`,
+        headers,
+      })
+      const keepItem = (keepList.json() as { items: Array<{ id: string; active: boolean }> }).items.find(
+        (item) => item.id === keepId,
+      )
+      assert.equal(keepItem?.active, true)
+      setCommandFailure(null)
+      const retryRevokeRes = await app.inject({
+        method: 'DELETE',
+        url: `/api/v1/sandboxes/${failId}/ssh-tokens/${keepId}`,
+        headers,
+      })
+      assert.equal(retryRevokeRes.statusCode, 200, retryRevokeRes.body)
+      assert.notEqual((await loadSshRow(schema, keepId))?.revoked_at, null)
+
+      // 6. A definitively gone sandbox is revoked without any guest call.
+      const goneId = await createSandbox(app, headers, { metadata: { ssh_test: 'gone' } })
+      const goneKeyPair = generateSshEd25519KeyPair('gone-key')
+      const goneKeyRes = await app.inject({
+        method: 'POST',
+        url: `/api/v1/sandboxes/${goneId}/ssh-keys`,
+        headers,
+        payload: { publicKey: goneKeyPair.publicKey },
+      })
+      assert.equal(goneKeyRes.statusCode, 201, goneKeyRes.body)
+      const goneKeyId = (goneKeyRes.json() as { record: { id: string } }).record.id
+      const goneTokenRes = await app.inject({
+        method: 'POST',
+        url: `/api/v1/sandboxes/${goneId}/ssh-tokens`,
+        headers,
+        payload: {},
+      })
+      assert.equal(goneTokenRes.statusCode, 201, goneTokenRes.body)
+      const goneTokenId = (goneTokenRes.json() as { record: { id: string } }).record.id
+      const killRes = await app.inject({
+        method: 'DELETE',
+        url: `/api/v1/sandboxes/${goneId}`,
+        headers,
+      })
+      assert.equal(killRes.statusCode, 204, killRes.body)
+      const beforeGoneRevokes = sshCommands.length
+      const goneKeyRevoke = await app.inject({
+        method: 'DELETE',
+        url: `/api/v1/sandboxes/${goneId}/ssh-keys/${goneKeyId}`,
+        headers,
+      })
+      assert.equal(goneKeyRevoke.statusCode, 200, goneKeyRevoke.body)
+      assert.deepEqual(goneKeyRevoke.json(), { revoked: true })
+      const goneTokenRevoke = await app.inject({
+        method: 'DELETE',
+        url: `/api/v1/sandboxes/${goneId}/ssh-tokens/${goneTokenId}`,
+        headers,
+      })
+      assert.equal(goneTokenRevoke.statusCode, 200, goneTokenRevoke.body)
+      assert.deepEqual(goneTokenRevoke.json(), { revoked: true })
+      assert.equal(sshCommands.length, beforeGoneRevokes)
+      assert.notEqual((await loadSshRow(schema, goneKeyId))?.revoked_at, null)
+      assert.notEqual((await loadSshRow(schema, goneTokenId))?.revoked_at, null)
+
+      // 7. Bulk revocation on a gone sandbox marks every unrevoked grant.
+      const goneBulkId = await createSandbox(app, headers, { metadata: { ssh_test: 'gone-bulk' } })
+      const goneBulkTokenIds: string[] = []
+      for (const label of ['gone-bulk-1', 'gone-bulk-2']) {
+        const res = await app.inject({
+          method: 'POST',
+          url: `/api/v1/sandboxes/${goneBulkId}/ssh-tokens`,
+          headers,
+          payload: { label },
+        })
+        assert.equal(res.statusCode, 201, res.body)
+        goneBulkTokenIds.push((res.json() as { record: { id: string } }).record.id)
+      }
+      const killBulkRes = await app.inject({
+        method: 'DELETE',
+        url: `/api/v1/sandboxes/${goneBulkId}`,
+        headers,
+      })
+      assert.equal(killBulkRes.statusCode, 204, killBulkRes.body)
+      const beforeGoneBulkRevoke = sshCommands.length
+      const goneBulkRevoke = await app.inject({
+        method: 'DELETE',
+        url: `/api/v1/sandboxes/${goneBulkId}/ssh-tokens`,
+        headers,
+      })
+      assert.equal(goneBulkRevoke.statusCode, 200, goneBulkRevoke.body)
+      assert.deepEqual(goneBulkRevoke.json(), { revoked: 2 })
+      assert.equal(sshCommands.length, beforeGoneBulkRevoke)
+      for (const id of goneBulkTokenIds) {
+        assert.notEqual((await loadSshRow(schema, id))?.revoked_at, null)
+      }
+    })
+  },
+)

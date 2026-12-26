@@ -58,6 +58,9 @@ export type ErrorCode =
   | 'ssh_gateway_unavailable'
   | 'ssh_not_available'
   | 'ssh_provisioning_failed'
+  | 'ssh_revocation_failed'
+  | 'sandbox_not_running'
+  | 'sandbox_paused'
   | 'internal_error'
 
 /** The only error body this service ever returns. */

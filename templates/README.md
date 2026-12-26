@@ -16,7 +16,7 @@ Official open-source OCI definitions for Corevelos MicroVM templates, automatica
 | `ssh` | `ghcr.io/corevelos/templates/ssh:v2` | `corevelos-ssh` | `2G` | `49983, 8081` |
 | `swe-bench` | `ghcr.io/corevelos/templates/swe-bench:v1` | `corevelos-swe-bench` | `6G` | `49983` |
 
-The `ssh` template is the first-party SSH-ready image (`corevelos-ssh`): OpenSSH on loopback `:22` behind a WebSocket-to-TCP bridge (`websocat`) on `:8081`, with key-only authentication plus the unchanged envd `:49983` entrypoint. Clients connect directly through CubeProxy at `wss://8081-<sandboxId>.<domain>`; the control plane provisions customer public keys into `/root/.ssh/authorized_keys`. No public port 22 and no runtime host-port lookup (`CUBE_API_ALLOW_GET_HOST_PORT`) are required. Other images can copy its `guest/` files (sshd drop-in, entrypoint wrapper, verify script) as described in [`ssh/README.md`](ssh/README.md).
+The `ssh` template is the first-party SSH-ready image (`corevelos-ssh`): OpenSSH on loopback `:22` behind a WebSocket-to-TCP bridge (`websocat`) on `:8081`, with key-only authentication plus the unchanged envd `:49983` entrypoint. Clients connect directly through CubeProxy at `wss://8081-<sandboxId>.<domain>`; the control plane provisions customer public keys into `/root/.ssh/authorized_keys`. No public port 22 and no runtime host-port lookup (`CUBE_API_ALLOW_GET_HOST_PORT`) are required. Other images can copy its `guest/` files (sshd drop-in, entrypoint wrapper, verify script) as described in [`ssh/README.md`](ssh/README.md); see [SSH Access](../docs/ssh.md) for the control-plane API/CLI flow.
 
 ## Registering a Published GHCR Template on CubeSandbox
 

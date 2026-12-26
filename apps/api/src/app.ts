@@ -469,6 +469,9 @@ export async function createOssApp(opts: CreateOssAppOptions = {}) {
 
   const tokenStore = new PgSandboxTokenStore({ db })
   const sshAccessStore = new PgSshAccessStore({ db })
+  // Legacy shared SSH gateway (raw TCP listener in this process). Only
+  // configured when SSH_GATEWAY_ENABLED; WSS direct SSH access needs no
+  // listener and must never instantiate SshGateway.
   const sshGatewayConfig = config.SSH_GATEWAY_ENABLED
     ? {
         publicHost: config.SSH_GATEWAY_PUBLIC_HOST,
@@ -476,6 +479,17 @@ export async function createOssApp(opts: CreateOssAppOptions = {}) {
         upstreamUser: config.SSH_GATEWAY_UPSTREAM_USER,
         upstreamPort: config.SSH_GATEWAY_UPSTREAM_PORT,
         secret: config.SSH_GATEWAY_SECRET ?? config.API_KEY_PEPPER,
+      }
+    : undefined
+  // Direct SSH over WebSocket through CubeProxy: the API provisions customer
+  // credentials into each guest's authorized_keys and clients connect to
+  // `wss://<wsPort>-<sandboxId>.<E2B_DOMAIN>`.
+  const sshAccessConfig = config.SSH_ACCESS_ENABLED
+    ? {
+        domain: config.E2B_DOMAIN,
+        wsPort: config.SSH_ACCESS_WS_PORT,
+        publicPort: config.SSH_ACCESS_PUBLIC_PORT,
+        username: config.SSH_ACCESS_USERNAME,
       }
     : undefined
   for (const record of await tokenStore.all()) {
@@ -577,6 +591,7 @@ export async function createOssApp(opts: CreateOssAppOptions = {}) {
       tokenStore,
       sshAccessStore,
       ...(sshGatewayConfig === undefined ? {} : { sshGateway: sshGatewayConfig }),
+      ...(sshAccessConfig === undefined ? {} : { sshAccess: sshAccessConfig }),
       storageStore: new PgStorageResourceStore(db),
       catalogVolumeService: async (volumeId) =>
         (
