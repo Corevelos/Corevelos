@@ -22,6 +22,18 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
+function parseMcpBody(body: string): Record<string, any> {
+  const trimmed = body.trim()
+  if (trimmed.startsWith('{')) return JSON.parse(trimmed)
+  const dataLines = trimmed
+    .split('\n')
+    .filter((line) => line.startsWith('data:'))
+    .map((line) => line.slice(5).trim())
+    .filter(Boolean)
+  assert.ok(dataLines.length > 0, `Expected JSON or SSE data in MCP response: ${body}`)
+  return JSON.parse(dataLines[dataLines.length - 1]!)
+}
+
 async function getFreePort(): Promise<number> {
   const server = createServer()
   await new Promise<void>((resolve, reject) => {
@@ -488,6 +500,100 @@ test('SSH tokens and public keys are per-sandbox, connect through the gateway, a
     assert.equal(autoExec.stdout, 'exec:echo auto-resumed\n')
     await closeClient(autoClient)
     assert.equal(cube.resumeCalls.includes(autoSandboxId), true)
+
+    // 9. Hosted /mcp exposes the same SSH capability tools and annotations
+    // against the tenant's API key.
+    const mcpHeaders = {
+      ...headers,
+      'content-type': 'application/json',
+      accept: 'application/json, text/event-stream',
+    }
+    let nextMcpId = 1
+    const rpc = async (method: string, params?: Record<string, unknown>) => {
+      const res = await app!.inject({
+        method: 'POST',
+        url: '/mcp',
+        headers: mcpHeaders,
+        payload: { jsonrpc: '2.0', id: nextMcpId++, method, ...(params === undefined ? {} : { params }) },
+      })
+      assert.equal(res.statusCode, 200, `${method} failed: ${res.body}`)
+      return parseMcpBody(res.body)
+    }
+    const callMcp = async (name: string, args: Record<string, unknown>) => {
+      const res = await rpc('tools/call', { name, arguments: args })
+      assert.equal(res.result?.isError, undefined, `${name} failed: ${JSON.stringify(res)}`)
+      const content = res.result.content[0] as { text: string }
+      return (JSON.parse(content.text) as { data: Record<string, any> }).data
+    }
+    const listedTools = await rpc('tools/list')
+    const mcpTools = listedTools.result.tools as Array<{
+      name: string
+      annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean }
+    }>
+    const mcpToolsByName = new Map(mcpTools.map((tool) => [tool.name, tool]))
+    for (const name of [
+      'create_ssh_token',
+      'list_ssh_tokens',
+      'revoke_ssh_token',
+      'revoke_all_ssh_tokens',
+      'add_ssh_key',
+      'list_ssh_keys',
+      'revoke_ssh_key',
+      'revoke_all_ssh_keys',
+    ]) {
+      assert.equal(mcpToolsByName.has(name), true, `hosted MCP is missing ${name}`)
+    }
+    assert.equal(mcpToolsByName.get('list_ssh_tokens')?.annotations?.readOnlyHint, true)
+    assert.equal(mcpToolsByName.get('list_ssh_keys')?.annotations?.readOnlyHint, true)
+    assert.equal(mcpToolsByName.get('revoke_ssh_token')?.annotations?.destructiveHint, true)
+    assert.equal(mcpToolsByName.get('revoke_all_ssh_keys')?.annotations?.destructiveHint, true)
+
+    const mcpToken = await callMcp('create_ssh_token', { sandboxId, label: 'mcp', ttlSeconds: 300 })
+    assert.equal(typeof mcpToken.token, 'string')
+    assert.equal(String(mcpToken.token).startsWith(SSH_ACCESS_TOKEN_PREFIX), true)
+    assert.equal(mcpToken.host, '127.0.0.1')
+    assert.equal(mcpToken.port, gatewayPort)
+    assert.equal(mcpToken.username, mcpToken.token)
+    assert.match(String(mcpToken.command), new RegExp(`ssh -p ${gatewayPort} `))
+    const mcpTokenGrant = mcpToken.record as { id: string; active: boolean }
+    assert.equal(mcpTokenGrant.active, true)
+
+    const mcpTokens = await callMcp('list_ssh_tokens', { sandboxId })
+    assert.equal(
+      (mcpTokens.items as Array<{ id: string }>).some((item) => item.id === mcpTokenGrant.id),
+      true,
+    )
+    assert.deepEqual(mcpTokens.gateway, { host: '127.0.0.1', port: gatewayPort })
+    assert.equal(JSON.stringify(mcpTokens).includes(String(mcpToken.token)), false)
+    assert.deepEqual(
+      await callMcp('revoke_ssh_token', { sandboxId, tokenId: mcpTokenGrant.id }),
+      { revoked: true },
+    )
+    const mcpTokensRevoked = await callMcp('revoke_all_ssh_tokens', { sandboxId })
+    assert.equal(typeof mcpTokensRevoked.revoked, 'number')
+    assert.equal(mcpTokensRevoked.revoked >= 1, true)
+
+    const mcpClientKey = deriveSshEd25519Key(SECRET, 'api-test-mcp-client-key', 'api-mcp')
+    const mcpParsedKey = parseSshPublicKey(mcpClientKey.publicKey)
+    assert.ok(mcpParsedKey !== null)
+    const mcpKey = await callMcp('add_ssh_key', {
+      sandboxId,
+      publicKey: mcpClientKey.publicKey,
+      label: 'mcp',
+    })
+    assert.equal(mcpKey.username, sandboxId)
+    assert.equal(mcpKey.record.fingerprint, mcpParsedKey.fingerprint)
+    assert.equal(mcpKey.record.active, true)
+    const mcpKeys = await callMcp('list_ssh_keys', { sandboxId })
+    assert.equal(
+      (mcpKeys.items as Array<{ id: string }>).some((item) => item.id === mcpKey.record.id),
+      true,
+    )
+    assert.deepEqual(
+      await callMcp('revoke_ssh_key', { sandboxId, keyId: mcpKey.record.id }),
+      { revoked: true },
+    )
+    assert.deepEqual(await callMcp('revoke_all_ssh_keys', { sandboxId }), { revoked: 0 })
   } finally {
     await app?.close()
     await upstream.close()

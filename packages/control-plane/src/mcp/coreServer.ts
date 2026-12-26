@@ -15,6 +15,8 @@ import {
   CreateHostedReleaseSchema,
   CreateHostedServiceSchema,
   CreatePreviewTokenBodySchema,
+  CreateSshKeyBodySchema,
+  CreateSshTokenBodySchema,
   CreateSnapshotBodySchema,
   CreateWebhookBodySchema,
   DeleteTableRowBodySchema,
@@ -36,6 +38,8 @@ import {
   RestartPolicySchema,
   RetryHostedReleaseSchema,
   SandboxNetworkPolicySchema,
+  SshKeyParamsSchema,
+  SshTokenParamsSchema,
   StorageBackendSchema,
   TriggerHostedDeploySchema,
   UpdateHostedServiceSourceSchema,
@@ -734,6 +738,117 @@ const CORE_TOOLS: readonly CoreToolDef[] = [
       const { token: _withheld, ...safe } = data
       return safe
     },
+  },
+  {
+    name: 'create_ssh_token',
+    description:
+      'Mint a short-lived per-sandbox SSH gateway token. Returns the one-time plaintext token, SSH username, host, port, and ready-to-use command. Requires an SSH-ready template (for example corevelos-ssh) and an SSH gateway enabled on the deployment.',
+    readOnly: false,
+    profiles: ['agent', 'sandbox', 'full'],
+    inputSchema: {
+      sandboxId: z.string().min(1),
+      label: CreateSshTokenBodySchema.shape.label,
+      ttlSeconds: CreateSshTokenBodySchema.shape.ttlSeconds,
+    },
+    run: (args, callApi) => {
+      const { sandboxId, ...raw } = args
+      return callApi(
+        'POST',
+        `/api/v1/sandboxes/${encodeURIComponent(String(sandboxId))}/ssh-tokens`,
+        CreateSshTokenBodySchema.parse(raw),
+      )
+    },
+  },
+  {
+    name: 'list_ssh_tokens',
+    description:
+      'List SSH gateway token metadata for a sandbox (plaintext tokens are never returned) and the public gateway endpoint when enabled.',
+    readOnly: true,
+    profiles: ['agent', 'sandbox', 'full'],
+    inputSchema: { sandboxId: z.string().min(1) },
+    run: (args, callApi) =>
+      callApi('GET', `/api/v1/sandboxes/${encodeURIComponent(String(args.sandboxId))}/ssh-tokens`),
+  },
+  {
+    name: 'revoke_ssh_token',
+    description:
+      'Revoke one SSH gateway token. Existing SSH connections are not cut mid-stream; new connections using the token fail.',
+    readOnly: false,
+    profiles: ['agent', 'sandbox', 'full'],
+    inputSchema: {
+      sandboxId: z.string().min(1),
+      tokenId: SshTokenParamsSchema.shape.tokenId,
+    },
+    run: (args, callApi) =>
+      callApi(
+        'DELETE',
+        `/api/v1/sandboxes/${encodeURIComponent(String(args.sandboxId))}/ssh-tokens/${encodeURIComponent(String(args.tokenId))}`,
+      ),
+  },
+  {
+    name: 'revoke_all_ssh_tokens',
+    description: 'Revoke every SSH gateway token for a sandbox.',
+    readOnly: false,
+    profiles: ['agent', 'sandbox', 'full'],
+    inputSchema: { sandboxId: z.string().min(1) },
+    run: (args, callApi) =>
+      callApi('DELETE', `/api/v1/sandboxes/${encodeURIComponent(String(args.sandboxId))}/ssh-tokens`),
+  },
+  {
+    name: 'add_ssh_key',
+    description:
+      'Authorize a customer-owned OpenSSH public key for SSH gateway login to a sandbox. The SSH username for key auth is the sandbox ID; private keys never reach Corevelos.',
+    readOnly: false,
+    profiles: ['agent', 'sandbox', 'full'],
+    inputSchema: {
+      sandboxId: z.string().min(1),
+      publicKey: CreateSshKeyBodySchema.shape.publicKey,
+      label: CreateSshKeyBodySchema.shape.label,
+      ttlSeconds: CreateSshKeyBodySchema.shape.ttlSeconds,
+    },
+    run: (args, callApi) => {
+      const { sandboxId, ...raw } = args
+      return callApi(
+        'POST',
+        `/api/v1/sandboxes/${encodeURIComponent(String(sandboxId))}/ssh-keys`,
+        CreateSshKeyBodySchema.parse(raw),
+      )
+    },
+  },
+  {
+    name: 'list_ssh_keys',
+    description:
+      'List authorized SSH gateway public key metadata for a sandbox (fingerprints only, never key material) and the public gateway endpoint when enabled.',
+    readOnly: true,
+    profiles: ['agent', 'sandbox', 'full'],
+    inputSchema: { sandboxId: z.string().min(1) },
+    run: (args, callApi) =>
+      callApi('GET', `/api/v1/sandboxes/${encodeURIComponent(String(args.sandboxId))}/ssh-keys`),
+  },
+  {
+    name: 'revoke_ssh_key',
+    description:
+      'Revoke one authorized SSH gateway public key. Existing SSH connections are not cut mid-stream; new logins with the key fail.',
+    readOnly: false,
+    profiles: ['agent', 'sandbox', 'full'],
+    inputSchema: {
+      sandboxId: z.string().min(1),
+      keyId: SshKeyParamsSchema.shape.keyId,
+    },
+    run: (args, callApi) =>
+      callApi(
+        'DELETE',
+        `/api/v1/sandboxes/${encodeURIComponent(String(args.sandboxId))}/ssh-keys/${encodeURIComponent(String(args.keyId))}`,
+      ),
+  },
+  {
+    name: 'revoke_all_ssh_keys',
+    description: 'Revoke every authorized SSH gateway public key for a sandbox.',
+    readOnly: false,
+    profiles: ['agent', 'sandbox', 'full'],
+    inputSchema: { sandboxId: z.string().min(1) },
+    run: (args, callApi) =>
+      callApi('DELETE', `/api/v1/sandboxes/${encodeURIComponent(String(args.sandboxId))}/ssh-keys`),
   },
   {
     name: 'get_network_policy',
@@ -2849,7 +2964,8 @@ export function createCoreMcpServerFactory(): McpServerFactory {
                   tool.name.startsWith('delete_') ||
                   tool.name.startsWith('disable_') ||
                   tool.name.startsWith('remove_') ||
-                  tool.name.startsWith('rollback_')),
+                  tool.name.startsWith('rollback_') ||
+                  tool.name.startsWith('revoke_')),
             },
           },
           async (args: Record<string, unknown>): Promise<CallToolResult> => {
