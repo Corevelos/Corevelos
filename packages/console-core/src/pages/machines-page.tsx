@@ -640,7 +640,14 @@ function ProjectResources({ search }: { search: MachinesPageSearch }) {
             ) : null}
             {!choosingProject && entries.length ? (
               <>
-                <FleetTable key={workspace ? 'workspace' : projectId} entries={entries} search={search} workspace={workspace} projectNames={projectNames} />
+                <FleetTable
+                  key={workspace ? 'workspace' : projectId}
+                  entries={entries}
+                  search={search}
+                  workspace={workspace}
+                  projectNames={projectNames}
+                  appsAvailable={!workspace && caps !== undefined}
+                />
                 <div className="flex items-center justify-center border-t border-border-subtle px-4 py-2 text-xs text-text-muted">
                   <button
                     type="button"

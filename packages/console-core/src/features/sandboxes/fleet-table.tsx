@@ -1,4 +1,4 @@
-import type { SandboxDto } from '@corevelos/contract'
+import type { HostedService } from '@corevelos/contract'
 import { ConsoleLink } from '../../runtime/console-link'
 import { Boxes, ChevronRight, Cpu, MemoryStick, Server } from 'lucide-react'
 import { Fragment, useState } from 'react'
@@ -8,7 +8,7 @@ import { Tooltip } from '../../components/ui/tooltip'
 import { QuietStatus } from '../networking/status-dot'
 import { formatAbsolute, formatRelative, truncateId } from '../../lib/format'
 import { applicationStatus, SERVICE_ACCESS } from '../../lib/hosting'
-import type { InventoryEntry } from '../../lib/machine-inventory'
+import type { InventoryEntry, MachineAppRole, MachineInventoryEntry } from '../../lib/machine-inventory'
 import type { FleetSearch } from '../../lib/core-url-state'
 import { cn } from '../../lib/utils'
 
@@ -26,15 +26,17 @@ export function FleetTable({
   search,
   workspace,
   projectNames,
+  appsAvailable,
 }: {
   entries: readonly InventoryEntry[]
   search: FleetSearch
   workspace: boolean
   projectNames: ReadonlyMap<string, string>
+  appsAvailable: boolean
 }) {
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
   return (
-    <table className="w-full table-fixed text-xs" aria-label={workspace ? 'Machines across projects' : 'Applications and machines'}>
+    <table className="w-full table-fixed text-xs" aria-label={workspace ? 'Machines across projects' : 'Machines and applications'}>
       <thead className="bg-surface-base/60">
         <tr>
           <th scope="col" className={headerClass}>Name</th>
@@ -46,58 +48,31 @@ export function FleetTable({
       </thead>
       <tbody>
         {entries.map(entry => {
-          if (entry.kind === 'machine') {
-            const machine = entry.machine
-            const project = workspace && machine.projectId ? projectNames.get(machine.projectId) : undefined
-            return <MachineRow key={machine.sandboxId} id={machine.sandboxId} machine={machine} project={project} />
+          if (entry.kind === 'application') {
+            return <ApplicationRow key={`app:${entry.app.id}`} app={entry.app} search={search} />
           }
-          const { app, runtimes, expandForSearch } = entry
-          const open = expanded[app.id] ?? expandForSearch
-          const status = applicationStatus(app)
-          const target = {
-            ...search,
-            project: app.projectId,
-            service: app.id,
-            section: app.latestDeployment ? 'deployments' as const : 'access' as const,
-          }
-          const endpoint = app.endpoint ?? SERVICE_ACCESS[app.mode].label
-          const runtimeLabel = runtimes.length === 1
-            ? runtimes[0]?.role === 'pending' ? 'Connecting machine' : '1 machine'
-            : `${runtimes.length} machines`
+          const hasApps = entry.apps.length > 0
+          const open = hasApps && (expanded[entry.id] ?? entry.expandForSearch)
+          const project = workspace && entry.machine?.projectId
+            ? projectNames.get(entry.machine.projectId)
+            : undefined
           return (
-            <Fragment key={app.id}>
-              <tr className={rowClass}>
-                <td className={cellClass}>
-                  <div className="flex min-w-0 items-center gap-2">
-                    <Button variant="ghost" size="icon-xs" disabled={!runtimes.length}
-                      aria-label={`${open ? 'Hide' : 'Show'} machines for ${app.name}`} aria-expanded={open && runtimes.length > 0}
-                      className={cn('shrink-0', !runtimes.length && 'invisible')}
-                      onClick={() => setExpanded(previous => ({ ...previous, [app.id]: !open }))}>
-                      <ChevronRight className={cn('size-4 transition-transform motion-reduce:transition-none', open && 'rotate-90')} />
-                    </Button>
-                    <span className={cn(iconClass, 'hidden sm:flex')}><Boxes className="size-4" aria-hidden /></span>
-                    <div className="min-w-0">
-                      <ConsoleLink to="/machines" search={target} className="block truncate text-sm font-medium text-text-primary hover:text-text-link hover:underline" title={app.name}>
-                        {app.name}
-                      </ConsoleLink>
-                      <span className="block truncate text-text-muted">Application</span>
-                      <span className="block truncate text-text-faint lg:hidden" title={endpoint}>{endpoint}</span>
-                    </div>
-                  </div>
-                </td>
-                <td className={cellClass}><QuietStatus tone={status.variant}>{status.label}</QuietStatus></td>
-                <td className={desktopCell}>
-                  <span className={cn('block truncate text-text-secondary', app.endpoint && 'font-mono')} title={endpoint}>{endpoint}</span>
-                </td>
-                <td className={desktopCell}>
-                  <span className={runtimes.length ? 'text-text-secondary' : 'text-text-faint'}>
-                    {runtimes.length ? runtimeLabel : 'No machine'}
-                  </span>
-                </td>
-                <td />
-              </tr>
-              {open ? runtimes.map(runtime => (
-                <MachineRow key={runtime.id} id={runtime.id} machine={runtime.machine} role={runtime.role} />
+            <Fragment key={`machine:${entry.id}`}>
+              <MachineRow
+                entry={entry}
+                project={project}
+                appsAvailable={appsAvailable}
+                open={open}
+                onToggle={() => setExpanded(previous => ({ ...previous, [entry.id]: !open }))}
+              />
+              {open ? entry.apps.map(({ app, role }) => (
+                <ApplicationRow
+                  key={`${entry.id}:${app.id}`}
+                  app={app}
+                  role={role}
+                  nested
+                  search={search}
+                />
               )) : null}
             </Fragment>
           )
@@ -107,25 +82,61 @@ export function FleetTable({
   )
 }
 
-function MachineRow({ id, machine, role, project }: {
-  id: string
-  machine?: SandboxDto
-  role?: 'current' | 'pending'
+function MachineRow({
+  entry,
+  project,
+  appsAvailable,
+  open,
+  onToggle,
+}: {
+  entry: MachineInventoryEntry
   project?: string
+  appsAvailable: boolean
+  open: boolean
+  onToggle: () => void
 }) {
+  const machine = entry.machine
   const name = machine?.metadata.name?.trim()
-  const shortId = truncateId(id, 14, 6)
-  const label = role === 'current' ? 'Current machine' : role === 'pending' ? 'Pending machine' : 'Machine'
+  const shortId = truncateId(entry.id, 14, 6)
+  const displayName = name || shortId
+  const hasApps = entry.apps.length > 0
+  const metaParts = ['Machine']
+  if (project) metaParts.push(project)
+  else if (name) metaParts.push(shortId)
+  if (!machine) metaParts.push('Not on this page')
+  if (appsAvailable) {
+    metaParts.push(hasApps ? `${entry.apps.length} ${entry.apps.length === 1 ? 'app' : 'apps'}` : 'No apps')
+  }
+  const meta = metaParts.join(' · ')
   return (
-    <tr className={cn(rowClass, role && 'bg-surface-base/40')}>
+    <tr className={rowClass}>
       <td className={cellClass}>
-        <div className={cn('flex min-w-0 items-center gap-2 pl-6', role && 'ml-3 border-l border-border-default pl-3 sm:ml-8')}>
+        <div className="flex min-w-0 items-center gap-2">
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            disabled={!hasApps}
+            aria-label={hasApps ? `${open ? 'Hide' : 'Show'} apps on ${displayName}` : undefined}
+            aria-expanded={hasApps ? open : undefined}
+            aria-hidden={!hasApps || undefined}
+            tabIndex={hasApps ? undefined : -1}
+            className={cn('shrink-0', !hasApps && 'invisible')}
+            onClick={onToggle}
+          >
+            <ChevronRight className={cn('size-4 transition-transform motion-reduce:transition-none', open && 'rotate-90')} />
+          </Button>
           <span className={cn(iconClass, 'hidden sm:flex')}><Server className="size-4" aria-hidden /></span>
           <div className="min-w-0">
-            <ConsoleLink to="/machines/$sandboxId" params={{ sandboxId: id }} search={{ tab: 'overview' }}
+            <ConsoleLink
+              to="/machines/$sandboxId"
+              params={{ sandboxId: entry.id }}
+              search={{ tab: 'overview' }}
               className={cn('block truncate text-sm text-text-primary hover:text-text-link hover:underline', name ? 'font-medium' : 'font-mono')}
-              title={name ? `${name} · ${id}` : id}>{name || shortId}</ConsoleLink>
-            <span className="block truncate text-text-muted" title={name ? id : undefined}>{label}{project ? ` · ${project}` : name ? ` · ${shortId}` : ''}</span>
+              title={name ? `${name} · ${entry.id}` : entry.id}
+            >
+              {displayName}
+            </ConsoleLink>
+            <span className="block truncate text-text-muted" title={meta}>{meta}</span>
             {machine ? <span className="block truncate text-text-faint lg:hidden" title={machine.template}>{machine.template}</span> : null}
           </div>
         </div>
@@ -153,6 +164,64 @@ function MachineRow({ id, machine, role, project }: {
       <td className="pr-2 text-right sm:pr-3">
         {machine ? <SandboxActionsMenu sandbox={machine} /> : null}
       </td>
+    </tr>
+  )
+}
+
+function ApplicationRow({
+  app,
+  role,
+  nested = false,
+  search,
+}: {
+  app: HostedService
+  role?: MachineAppRole
+  nested?: boolean
+  search: FleetSearch
+}) {
+  const status = applicationStatus(app)
+  const target = {
+    ...search,
+    project: app.projectId,
+    service: app.id,
+    section: app.latestDeployment ? 'deployments' as const : 'access' as const,
+  }
+  const endpoint = app.endpoint ?? SERVICE_ACCESS[app.mode].label
+  const bindingLabel = role === 'current' ? 'Current machine' : role === 'pending' ? 'Pending machine' : 'No machine'
+  const meta = `Application · ${bindingLabel}`
+  const detail = app.port != null ? `Port ${app.port}` : '—'
+  return (
+    <tr className={cn(rowClass, nested && 'bg-surface-base/40')}>
+      <td className={cellClass}>
+        <div className={cn('flex min-w-0 items-center gap-2', nested && 'pl-6 ml-3 border-l border-border-default pl-3 sm:ml-8')}>
+          {!nested ? (
+            <Button variant="ghost" size="icon-xs" disabled aria-hidden tabIndex={-1} className="invisible shrink-0">
+              <ChevronRight className="size-4" />
+            </Button>
+          ) : null}
+          <span className={cn(iconClass, 'hidden sm:flex')}><Boxes className="size-4" aria-hidden /></span>
+          <div className="min-w-0">
+            <ConsoleLink
+              to="/machines"
+              search={target}
+              className="block truncate text-sm font-medium text-text-primary hover:text-text-link hover:underline"
+              title={app.name}
+            >
+              {app.name}
+            </ConsoleLink>
+            <span className="block truncate text-text-muted" title={meta}>{meta}</span>
+            <span className="block truncate text-text-faint lg:hidden" title={endpoint}>{endpoint}</span>
+          </div>
+        </div>
+      </td>
+      <td className={cellClass}><QuietStatus tone={status.variant}>{status.label}</QuietStatus></td>
+      <td className={desktopCell}>
+        <span className={cn('block truncate text-text-secondary', app.endpoint && 'font-mono')} title={endpoint}>{endpoint}</span>
+      </td>
+      <td className={desktopCell}>
+        <span className={cn('font-mono tabular-nums', detail === '—' ? 'text-text-faint' : 'text-text-secondary')}>{detail}</span>
+      </td>
+      <td />
     </tr>
   )
 }

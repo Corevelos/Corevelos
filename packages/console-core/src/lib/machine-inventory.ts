@@ -2,15 +2,47 @@ import type { HostedService, SandboxDto } from '@corevelos/contract'
 import { matchesSandbox } from './fleet-filter'
 import { SERVICE_ACCESS } from './hosting'
 
-export type RuntimeMachine = {
-  id: string
-  role: 'current' | 'pending'
-  machine?: SandboxDto
+export type MachineAppRole = 'current' | 'pending'
+
+export interface MachineApp {
+  app: HostedService
+  role: MachineAppRole
 }
 
-export type InventoryEntry =
-  | { kind: 'application'; app: HostedService; runtimes: RuntimeMachine[]; expandForSearch: boolean }
-  | { kind: 'machine'; machine: SandboxDto }
+export interface MachineInventoryEntry {
+  kind: 'machine'
+  id: string
+  /** Absent when an app references a machine that is not on this page. */
+  machine: SandboxDto | undefined
+  /** Applications bound to this machine as their current or pending runtime. */
+  apps: MachineApp[]
+  expandForSearch: boolean
+}
+
+export interface ApplicationInventoryEntry {
+  kind: 'application'
+  app: HostedService
+}
+
+export type InventoryEntry = MachineInventoryEntry | ApplicationInventoryEntry
+
+function timestamp(value: string | undefined): number {
+  const parsed = Date.parse(value ?? '')
+  return Number.isFinite(parsed) ? parsed : 0
+}
+
+function newestTimestamp(values: readonly (string | undefined)[]): number {
+  return values.reduce((latest, value) => Math.max(latest, timestamp(value)), 0)
+}
+
+function referencedMachines(app: HostedService): { id: string; role: MachineAppRole }[] {
+  const references: { id: string; role: MachineAppRole }[] = []
+  if (app.sandboxId) references.push({ id: app.sandboxId, role: 'current' })
+  if (app.pendingSandboxId && app.pendingSandboxId !== app.sandboxId) {
+    references.push({ id: app.pendingSandboxId, role: 'pending' })
+  }
+  return references
+}
 
 export function buildMachineInventory({
   apps,
@@ -24,46 +56,84 @@ export function buildMachineInventory({
   filterMachines: boolean
 }): InventoryEntry[] {
   const needle = query?.trim().toLowerCase() ?? ''
-  const machinesById = new Map(machines.map(machine => [machine.sandboxId, machine]))
-  const attachedIds = new Set<string>()
-  const entries: InventoryEntry[] = []
-
+  const hasQuery = needle.length > 0
+  const appsByMachine = new Map<string, MachineApp[]>()
   for (const app of apps) {
-    const runtimes: RuntimeMachine[] = []
-    if (app.sandboxId) {
-      runtimes.push({ id: app.sandboxId, role: 'current', machine: machinesById.get(app.sandboxId) })
+    for (const { id, role } of referencedMachines(app)) {
+      const attached = appsByMachine.get(id)
+      if (attached) attached.push({ app, role })
+      else appsByMachine.set(id, [{ app, role }])
     }
-    if (app.pendingSandboxId && app.pendingSandboxId !== app.sandboxId) {
-      runtimes.push({ id: app.pendingSandboxId, role: 'pending', machine: machinesById.get(app.pendingSandboxId) })
-    }
-    for (const runtime of runtimes) attachedIds.add(runtime.id)
+  }
 
-    const visibleRuntimes = filterMachines ? runtimes.filter(runtime => runtime.machine) : runtimes
-    if (filterMachines && visibleRuntimes.length === 0) continue
+  const machinesById = new Map<string, SandboxDto>()
+  for (const machine of machines) {
+    if (!machinesById.has(machine.sandboxId)) machinesById.set(machine.sandboxId, machine)
+  }
 
-    const matchesApp = [app.name, app.id, app.endpoint, String(app.port ?? ''), SERVICE_ACCESS[app.mode].label]
+  const matchesApplication = (app: HostedService) =>
+    !hasQuery ||
+    [app.name, app.id, app.endpoint, String(app.port ?? ''), SERVICE_ACCESS[app.mode].label]
       .some(value => value?.toLowerCase().includes(needle))
-    const matchingRuntimes = visibleRuntimes.filter(runtime => runtime.id.toLowerCase().includes(needle) ||
-      (runtime.machine && matchesSandbox(runtime.machine, needle)))
-    if (matchesApp || matchingRuntimes.length) {
-      entries.push({
-        kind: 'application',
-        app,
-        runtimes: visibleRuntimes,
-        expandForSearch: !matchesApp && matchingRuntimes.length > 0,
+  const matchingApps = (attached: readonly MachineApp[]) =>
+    attached.filter(({ app }) => matchesApplication(app))
+
+  // Machine rows are the primary inventory. Every app bound to a machine is
+  // nested under that machine, including an app switching from its current
+  // machine to a pending replacement, so one app can appear under two machines.
+  const realMachines: MachineInventoryEntry[] = []
+  for (const machine of machinesById.values()) {
+    const attached = appsByMachine.get(machine.sandboxId) ?? []
+    const machineMatches = !hasQuery || matchesSandbox(machine, needle)
+    const visibleApps = machineMatches ? attached : matchingApps(attached)
+    if (!machineMatches && visibleApps.length === 0) continue
+    realMachines.push({
+      kind: 'machine',
+      id: machine.sandboxId,
+      machine,
+      apps: visibleApps,
+      expandForSearch: !machineMatches && visibleApps.length > 0,
+    })
+  }
+  realMachines.sort((left, right) => timestamp(right.machine?.startedAt) - timestamp(left.machine?.startedAt))
+
+  // An app can point at a machine outside this page (for example another
+  // pagination page). Keep it discoverable under a clearly labelled machine
+  // group so it is never silently dropped. Machine-scoped filters deliberately
+  // exclude those off-page references, matching the filtered machine list.
+  const offPageMachines: MachineInventoryEntry[] = []
+  if (!filterMachines) {
+    for (const [id, attached] of appsByMachine) {
+      if (machinesById.has(id)) continue
+      const machineMatches = !hasQuery || id.toLowerCase().includes(needle)
+      const visibleApps = machineMatches ? attached : matchingApps(attached)
+      if (!machineMatches && visibleApps.length === 0) continue
+      offPageMachines.push({
+        kind: 'machine',
+        id,
+        machine: undefined,
+        apps: visibleApps,
+        expandForSearch: !machineMatches && visibleApps.length > 0,
       })
     }
   }
+  offPageMachines.sort((left, right) =>
+    newestTimestamp(right.apps.map(({ app }) => app.createdAt)) -
+    newestTimestamp(left.apps.map(({ app }) => app.createdAt)))
 
-  for (const machine of machines) {
-    if (!attachedIds.has(machine.sandboxId) && matchesSandbox(machine, needle)) {
-      entries.push({ kind: 'machine', machine })
+  // An app with no machine at all cannot sit under a machine row. Keep it
+  // visible after the machine groups rather than hiding a real resource.
+  const unattachedApps: ApplicationInventoryEntry[] = []
+  if (!filterMachines) {
+    for (const app of apps) {
+      if (app.sandboxId || app.pendingSandboxId) continue
+      if (!matchesApplication(app)) continue
+      unattachedApps.push({ kind: 'application', app })
     }
   }
+  unattachedApps.sort((left, right) => timestamp(right.app.createdAt) - timestamp(left.app.createdAt))
 
-  const timestamp = (entry: InventoryEntry) =>
-    entry.kind === 'application' ? entry.app.createdAt : entry.machine.startedAt
-  return entries.sort((left, right) => Date.parse(timestamp(right)) - Date.parse(timestamp(left)))
+  return [...realMachines, ...offPageMachines, ...unattachedApps]
 }
 
 /**
