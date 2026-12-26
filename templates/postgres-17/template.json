@@ -3,7 +3,7 @@
   "alias": "corevelos-postgres-17",
   "title": "Managed PostgreSQL 17",
   "description": "Production PostgreSQL 17 MicroVM with PgBouncer pooling, pgBackRest S3/R2 continuous WAL & PITR, pgvector, PostGIS, pg_cron, and dynamic vCPU/RAM scaling from 1C/2GiB baseline up to 16C/32GiB",
-  "tag": "v1",
+  "tag": "v2",
   "platforms": "linux/amd64",
   "buildContext": ".",
   "cpu": 1000,
@@ -11,13 +11,13 @@
   "maxCpu": 16000,
   "maxMemory": 32768,
   "disk": "20G",
-  "ports": [49983, 5432, 6432],
+  "ports": [49983, 5432, 6432, 8081],
   "probePort": 49983,
   "probePath": "/health",
   "prePullImages": [],
   "readyHttpChecks": [
     { "port": 49983, "path": "/health", "status": 204 }
   ],
-  "verifyCmd": "python3 /opt/corevelos/postgres/verify.py",
-  "airgapVerifyCmd": "python3 /opt/corevelos/postgres/verify.py --airgapped"
+  "verifyCmd": "python3 /opt/corevelos/postgres/verify.py && /opt/corevelos/ssh/verify.sh",
+  "airgapVerifyCmd": "python3 /opt/corevelos/postgres/verify.py --airgapped && /opt/corevelos/ssh/verify.sh"
 }

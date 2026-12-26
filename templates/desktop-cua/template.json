@@ -3,14 +3,14 @@
   "alias": "corevelos-desktop-cua",
   "title": "Linux Desktop (Computer-Use & Opensky)",
   "description": "Unified CPU-only X11 Linux desktop MicroVM (TigerVNC Xvnc + XFCE4 + AT-SPI2 + PulseAudio virtual mic + Opensky v0.9.0 + local Whisper + Browser Studio + /cua API + Chrome CDP + LibreOffice/VS Code) for Opensky, CUA evals/RL, MCP agents, back-office automation, and parallel GUI testing",
-  "tag": "v1",
+  "tag": "v2",
   "platforms": "linux/amd64",
   "cpu": 1000,
   "memory": 2048,
   "maxCpu": 16000,
   "maxMemory": 32768,
   "disk": "10G",
-  "ports": [49983, 5900, 6080, 9222],
+  "ports": [49983, 5900, 6080, 9222, 8081],
   "probePort": 49983,
   "probePath": "/health",
   "prePullImages": [],
@@ -19,5 +19,5 @@
     { "port": 6080, "path": "/vnc.html", "status": 200 },
     { "port": 6080, "path": "/cua/health", "status": 200 }
   ],
-  "verifyCmd": "python3 /opt/corevelos/desktop-cua/verify-desktop.py"
+  "verifyCmd": "python3 /opt/corevelos/desktop-cua/verify-desktop.py && /opt/corevelos/ssh/verify.sh"
 }
