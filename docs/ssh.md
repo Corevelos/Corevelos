@@ -261,16 +261,21 @@ single-sandbox browser tokens (`cvs_...`) cannot mint or list SSH grants.
   on the node, so normal node/CubeProxy pause/resume and idle policy apply. The
   API does not proxy SSH traffic and does not touch activity per connection;
   creating or revoking a grant is an API operation, not a keep-alive.
-- **Revocation semantics:** revoking or expiring a key blocks new SSH logins;
-  already-open sessions are not terminated mid-stream. Use short TTLs for
-  temporary access.
+- **Revocation semantics:** revoking a key (or revoking all grants for a
+  sandbox) removes the `authorized_keys` marker(s) and then terminates the
+  sandbox's active SSH session `sshd` processes (the listener `sshd` stays
+  up), so revoked access ends for both new logins and open sessions. Expiry
+  removes keys for new logins at the guest; an already-open session is not
+  killed by expiry alone. Use short TTLs for temporary access.
 
 ## Security model
 
-- **End-to-end SSH:** OpenSSH client ↔ guest `sshd`; the API never sees or
-  terminates an SSH session. Cloudflare/CubeProxy TLS protects the WSS hop to
-  CubeProxy, which forwards WebSocket frames to the guest bridge; after the WS
-  upgrade the payload is the SSH protocol.
+- **End-to-end SSH:** OpenSSH client ↔ guest `sshd`; the API never sees SSH
+  payloads or session contents. Cloudflare/CubeProxy TLS protects the WSS hop
+  to CubeProxy, which forwards WebSocket frames to the guest bridge; after the
+  WS upgrade the payload is the SSH protocol. Revocation sends a guest control
+  command that kills session `sshd` processes (`sshd: <user> ...`), leaving
+  the `[listener]` running.
 - **No platform-derived guest keys:** the API never writes a deployment-derived
   root key into guests. It writes only a granted customer public key or an
   ephemeral token public key, marked `corevelos-ssh:<grantId>`, and removes it
@@ -432,7 +437,9 @@ a snapshot instead of a Dockerfile:
   sandboxes, gated by the per-sandbox traffic token.
 - Token/key creation and revocation require a running sandbox (auto-resume
   excepted for creation); revoking while paused returns `409` until resumed.
-  Revocation does not terminate active sessions.
+  Revocation removes the key and terminates active session `sshd` processes
+  for running sandboxes; expiry blocks new logins but does not kill open
+  sessions.
 - No Windows guest SSH, no remote forwarding/agent/X11, no SSH-over-TLS
   termination at the API, and no per-session platform audit inside the
   encrypted SSH stream.

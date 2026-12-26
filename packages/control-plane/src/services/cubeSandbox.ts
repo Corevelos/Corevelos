@@ -923,6 +923,43 @@ function sshAuthorizedKeysRemoveMarkersCommand(markers: readonly string[]): stri
 }
 
 /**
+ * Terminates active SSH sessions inside the guest while leaving the listener
+ * sshd running. Session processes carry `sshd: ...` cmdlines (for example
+ * `sshd: root@notty`, `[accepted]`, `[net]`), the listener carries
+ * `[listener]` on the same line, and descendants (remote shell, commands) are
+ * collected transitively by PPID before all of them are signalled.
+ */
+function sshTerminateActiveSessionsCommand(): string {
+  return [
+    'list=""',
+    'for p in /proc/[0-9]*; do',
+    '  pid=${p#/proc/}',
+    '  cmd=$(tr "\\000" " " < "$p/cmdline" 2>/dev/null || true)',
+    '  case "$cmd" in',
+    '    "sshd: "*"[listener]"*) ;;',
+    '    "sshd: "*) list="$list $pid" ;;',
+    '  esac',
+    'done',
+    'changed=1',
+    'while [ "$changed" = "1" ]; do',
+    '  changed=0',
+    '  for p in /proc/[0-9]*; do',
+    '    pid=${p#/proc/}',
+    '    case " $list " in *" $pid "*) continue ;; esac',
+    '    stat=$(cat "$p/stat" 2>/dev/null || true)',
+    '    rest=${stat##*) }',
+    '    set -- $rest',
+    '    ppid=${2:-0}',
+    '    case " $list " in',
+    '      *" $ppid "*) list="$list $pid"; changed=1 ;;',
+    '    esac',
+    '  done',
+    'done',
+    'for pid in $list; do kill "$pid" 2>/dev/null || true; done',
+  ].join('\n')
+}
+
+/**
  * Rotate the template's shared host key once per sandbox and print the new
  * ed25519 public key. The marker lives in the sandbox rootfs, so sandboxes
  * cloned from the same template start without it and each get a unique host
@@ -4706,6 +4743,28 @@ export class CubeSandboxService {
     }
   }
 
+  /**
+   * Best-effort termination of already-open SSH sessions after their grants
+   * were removed. Runs after the `authorized_keys` marker removal: if the
+   * guest cannot run the command, the grant is still revoked and new logins
+   * stay blocked; the warning is logged for operators.
+   */
+  private async terminateSshAccessSessionsBestEffort(sandboxId: string): Promise<void> {
+    try {
+      await this.runSshAccessGuestCommand(
+        sandboxId,
+        sshTerminateActiveSessionsCommand(),
+        SSH_REVOCATION_FAILURE,
+        'SSH active-session termination failed',
+      )
+    } catch (error) {
+      this.log.warn(
+        { sandboxId, errorName: error instanceof Error ? error.name : typeof error },
+        'SSH active-session termination failed after grant removal',
+      )
+    }
+  }
+
   /** Best-effort removal of guest markers after a DB insert failure. */
   private async cleanupSshAccessGuestMarkersBestEffort(
     sandboxId: string,
@@ -4954,6 +5013,7 @@ export class CubeSandboxService {
             SSH_REVOCATION_FAILURE,
             'SSH grant removal from guest failed',
           )
+          await this.terminateSshAccessSessionsBestEffort(sandboxId)
         }
       }
       const revokedNow = await this.sshAccessStore.revoke(row.id, sandboxId, Date.now())
@@ -5005,6 +5065,7 @@ export class CubeSandboxService {
           SSH_REVOCATION_FAILURE,
           'SSH grants removal from guest failed',
         )
+        await this.terminateSshAccessSessionsBestEffort(sandboxId)
       }
       return this.revokeAllSshGrantsInStore(user, sandboxId, kind)
     })
