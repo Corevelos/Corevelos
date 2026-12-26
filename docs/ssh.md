@@ -55,8 +55,10 @@ ssh client ──ProxyCommand──▶ corevelos sandbox ssh-proxy <sandboxId>
    envd, as marked lines (`corevelos-ssh:<grantId>`, with optional
    `expiry-time`). Revocation removes the marked line.
 4. OpenSSH in the guest authenticates the SSH client with that key. The API
-   never terminates or proxies an SSH session; traffic is encrypted end-to-end
-   between the SSH client and the guest `sshd`.
+   never proxies SSH payloads; traffic is encrypted end-to-end between the SSH
+   client and the guest `sshd`. Grant revocation removes marked keys and sends
+   a guest-side control command that terminates the sandbox's active session
+   `sshd` processes, leaving the listener running.
 
 There is no guest Linux password login; `PasswordAuthentication`,
 `KbdInteractiveAuthentication`, `UsePAM`, PAM, agent forwarding, X11, remote
