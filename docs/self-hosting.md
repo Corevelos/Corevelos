@@ -156,23 +156,35 @@ Set `COREVELOS_AUTH_MODE` in `.env`:
 
 All modes accept `Authorization: Bearer cv_...` for REST, SDK, CLI, and `/mcp` traffic.
 
-### SSH Gateway (Optional)
+### SSH Access (Optional)
 
-The embedded SSH gateway is disabled by default. To let customers use `ssh`, `scp`, `sftp`, and local port forwarding with the [`corevelos-ssh`](../templates/ssh/README.md) template:
+SSH is direct OpenSSH in the guest, exposed over CubeProxy's existing
+WebSocket route (`wss://8081-<sandboxId>.<E2B_DOMAIN>`). There is no API SSH
+gateway, no raw TCP port, and no host-port lookup to enable. To let customers
+use `ssh`, `scp`, `sftp`, and local port forwarding:
 
-1. Enable host-port lookup on the Cube runtime host: `CUBE_API_ALLOW_GET_HOST_PORT=true`.
+1. Keep the normal wildcard DNS/TLS for `*.<E2B_DOMAIN>` → CubeProxy (already
+   required for envd and previews). Restricted sandboxes use the existing
+   CubeProxy traffic token (`GET /api/v1/sandboxes/{id}/preview-urls`); the
+   CLI's `ssh-proxy` obtains it with normal API auth.
 2. In the control-plane `.env`:
    ```bash
-   SSH_GATEWAY_ENABLED=true
-   SSH_GATEWAY_PUBLIC_HOST=ssh.example.com
-   # Optional: SSH_GATEWAY_PUBLIC_PORT=2222
-   # Optional dedicated key-derivation secret (otherwise API_KEY_PEPPER is used):
-   # SSH_GATEWAY_SECRET=<long random string>
+   SSH_ACCESS_ENABLED=true
+   # Optional overrides (defaults shown):
+   # SSH_ACCESS_WS_PORT=8081
+   # SSH_ACCESS_PUBLIC_PORT=443
+   # SSH_ACCESS_USERNAME=root
    ```
-3. Publish TCP `2222` (or your configured port) to the API container. `compose.yaml` publishes it on `127.0.0.1` by default; set `SSH_GATEWAY_BIND=0.0.0.0` for direct public use or put a TCP load balancer in front. The gateway inside the container listens on `SSH_GATEWAY_HOST:SSH_GATEWAY_PORT` (`0.0.0.0:2222` by default).
-4. Register an SSH-ready template (the repository's `ssh` template). See the full [SSH Access guide](./ssh.md) for API, CLI, SDK, MCP, security, and HA details.
+3. Register the SSH-ready template (`corevelos-ssh`, the repository's `ssh`
+   template) with ports `49983` and `8081`. Do not expose port `22`; it exists
+   only inside the guest.
+4. See the full [SSH Access guide](./ssh.md) for client usage
+   (`corevelos sandbox ssh`, `sandbox ssh-proxy`, key grants), API, SDK, MCP,
+   security, and lifecycle details.
 
-Never expose the Cube runtime's host-port range (`20000–29999`) to the internet; only the gateway's SSH listener is public.
+No extra container port, firewall rule, or dedicated `ssh.*` DNS record is
+needed. The legacy `SSH_GATEWAY_*` shared gateway and port `2222` are
+deprecated and not part of a direct-WSS deployment.
 
 ### Multi-Replica Scaling, Observability & Backups
 
@@ -195,7 +207,9 @@ Never expose the Cube runtime's host-port range (`20000–29999`) to the interne
 - Internal cryptographic keys persisted at `0600` or injected from secret stores.
 - Control plane binds `127.0.0.1:8787` by default unless fronted by Caddy or explicitly bound via `COREVELOS_BIND`.
 - Restricted sandboxes (`exposure: "restricted"`, default) require per-sandbox CubeProxy traffic tokens on every port including `envd` (`49983`) and Jupyter (`49999`).
-- The SSH gateway is opt-in; when enabled, keep the Cube host-port range private and publish only `SSH_GATEWAY_PORT` through a firewall/L4 load balancer.
+- SSH access rides the existing CubeProxy/Cloudflare WebSocket edge; no API
+  SSH listener, public port `2222`, or node host-port exposure is involved.
+  Keep the Cube host-port range (`20000–29999`) private.
 - Zero telemetry, zero license server checks, zero external phone-home calls.
 
 ### Upgrading

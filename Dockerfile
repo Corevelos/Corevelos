@@ -57,7 +57,7 @@ RUN mkdir -p /data && chown -R node:node /app /data
 COPY --from=build --chown=node:node /runtime/ ./
 COPY --from=build --chown=node:node /source/apps/console/dist ./console-dist
 USER node
-EXPOSE 8787 2222
+EXPOSE 8787
 HEALTHCHECK --interval=30s --timeout=10s --start-period=20s --retries=3 \
   CMD ["node", "dist/container-health.js"]
 CMD ["node", "dist/server.js"]

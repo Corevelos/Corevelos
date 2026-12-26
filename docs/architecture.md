@@ -11,7 +11,6 @@ Browser / SDK / CLI / MCP Client
 ┌─────────────────────────────────────────┐
 │   Corevelos Control Plane (:8787)       │
 │   ├── REST API (/api/v1/*)              │
-│   ├── SSH Gateway (:2222, opt-in)       │
 │   ├── WebSocket PTY & Preview Proxy     │
 │   ├── Streamable HTTP MCP (/mcp)        │
 │   └── Operator Console SPA (/)          │
@@ -31,7 +30,7 @@ Browser / SDK / CLI / MCP Client
 | Path | Package | Responsibility |
 | :--- | :--- | :--- |
 | `packages/contract` | `@corevelos/contract` | Shared Zod schemas and TypeScript DTOs for sandboxes, files, templates, volumes, snapshots, projects, hosting, Velos, webhooks, schedules, and local auth. |
-| `packages/control-plane` | `@corevelos/control-plane` | Fastify 5 route plugins, sandbox orchestration, idle lifecycle reaper, signed preview proxy, shared SSH gateway and SFTP/forwarding proxy, App Hosting services, Velos BYOC agent, MCP dispatch, and core PostgreSQL migrations. |
+| `packages/control-plane` | `@corevelos/control-plane` | Fastify 5 route plugins, sandbox orchestration, idle lifecycle reaper, signed preview proxy, direct-WSS SSH grant management (no API SSH listener), App Hosting services, Velos BYOC agent, MCP dispatch, and core PostgreSQL migrations. |
 | `packages/console-core` | `@corevelos/console-core` | React 19 UI primitives, TanStack Query hooks, action registry, terminal/editor workspaces, and page screens shared across editions via `<ConsoleProvider>`. |
 | `apps/api` | `@corevelos/oss-api` | Thin single-tenant Fastify server composing `@corevelos/control-plane` with local auth, first-boot bootstrap, wildcard App Hosting, BYOC Velos, API-key MCP, and optional static console serving. |
 | `apps/console` | `@corevelos/oss-console` | Thin Vite 8 + TanStack Router SPA composing `@corevelos/console-core` with local setup/login screens. |
