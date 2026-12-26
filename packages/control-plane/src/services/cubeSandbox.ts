@@ -922,6 +922,53 @@ function sshAuthorizedKeysRemoveMarkersCommand(markers: readonly string[]): stri
   ].join('\n')
 }
 
+/**
+ * Rotate the template's shared host key once per sandbox and print the new
+ * ed25519 public key. The marker lives in the sandbox rootfs, so sandboxes
+ * cloned from the same template start without it and each get a unique host
+ * key on their first SSH grant; pause/resume keeps the marker and the key.
+ * The old sshd is only replaced after new keys validate, and the command waits
+ * for loopback:22 to listen again before returning the public key.
+ */
+function sshHostKeyEnsureCommand(): string {
+  return [
+    'set -e',
+    'umask 077',
+    'MARK=/etc/ssh/.corevelos-hostkey-v1',
+    'if [ ! -f "$MARK" ]; then',
+    '  rm -f /etc/ssh/ssh_host_*_key /etc/ssh/ssh_host_*_key.pub /etc/ssh/ssh_host_*_cert.pub',
+    '  /usr/bin/ssh-keygen -A >/dev/null',
+    '  /usr/sbin/sshd -t',
+    '  for p in /proc/[0-9]*; do',
+    '    pid=${p#/proc/}',
+    '    [ "$pid" = "$$" ] && continue',
+    '    [ "$(cat "$p/comm" 2>/dev/null || true)" = "sshd" ] || continue',
+    '    kill "$pid" 2>/dev/null || true',
+    '  done',
+    '  i=0',
+    '  while [ "$i" -lt 30 ] && grep -qiE ":0016 [0-9A-F]+:[0-9A-F]+ 0A " /proc/net/tcp /proc/net/tcp6 2>/dev/null; do sleep 0.1; i=$((i+1)); done',
+    '  setsid /usr/sbin/sshd -D -e >/var/log/corevelos-sshd.log 2>&1 </dev/null &',
+    '  i=0; ok=0',
+    '  while [ "$i" -lt 50 ]; do',
+    '    if grep -qiE ":0016 [0-9A-F]+:[0-9A-F]+ 0A " /proc/net/tcp /proc/net/tcp6 2>/dev/null; then ok=1; break; fi',
+    '    sleep 0.1; i=$((i+1))',
+    '  done',
+    '  [ "$ok" = "1" ]',
+    '  touch "$MARK"',
+    'fi',
+    'cat /etc/ssh/ssh_host_ed25519_key.pub',
+  ].join('\n')
+}
+
+/** Extract the canonical `type base64` SSH host key from guest stdout. */
+function parseSshGuestHostKey(stdout: string): string | undefined {
+  for (const line of stdout.split(/\r?\n/)) {
+    const match = /^(ssh-ed25519|ssh-rsa|ecdsa-sha2-\S+)\s+([A-Za-z0-9+/=]+)(?:\s+.*)?$/.exec(line.trim())
+    if (match !== null) return `${match[1]} ${match[2]}`
+  }
+  return undefined
+}
+
 /** WebSocket SSH host for direct access: `<wsPort>-<sandboxId>.<domain>`. */
 function sshAccessHost(sandboxId: string, config: SshAccessServiceConfig): string {
   return `${config.wsPort}-${sandboxId}.${config.domain}`
@@ -4607,11 +4654,13 @@ export class CubeSandboxService {
       message: string
     },
     logMessage: string,
-  ): Promise<void> {
+  ): Promise<string> {
     let exitCode: number
+    let stdout = ''
     try {
       const result = await this.driver.runCommand(sandboxId, { command, timeoutMs: 15_000 })
       exitCode = result.exitCode
+      stdout = result.stdout ?? ''
     } catch (error) {
       // Never log the command: a guest error may echo it and it embeds grant
       // key material (public key + marker).
@@ -4624,6 +4673,36 @@ export class CubeSandboxService {
     if (exitCode !== 0) {
       this.log.warn({ sandboxId, exitCode }, logMessage)
       throw new AppError(502, failure.code, failure.message)
+    }
+    return stdout
+  }
+
+  /**
+   * Ensures this sandbox has a host key unique to it (not the template
+   * snapshot's shared key) and returns its public key. Best effort: if the
+   * guest cannot rotate keys (for example an older template or a restricted
+   * test double), SSH access still works and the response omits `hostKey`.
+   */
+  private async ensureSshHostKey(sandboxId: string): Promise<string | undefined> {
+    try {
+      const stdout = await this.runSshAccessGuestCommand(
+        sandboxId,
+        sshHostKeyEnsureCommand(),
+        SSH_PROVISIONING_FAILURE,
+        'SSH host-key rotation failed',
+      )
+      const hostKey = parseSshGuestHostKey(stdout)
+      if (hostKey === undefined) {
+        this.log.warn({ sandboxId }, 'SSH host-key rotation produced no parseable public key')
+        return undefined
+      }
+      return hostKey
+    } catch (error) {
+      this.log.warn(
+        { sandboxId, errorName: error instanceof Error ? error.name : typeof error },
+        'SSH host-key rotation failed; continuing with template host key',
+      )
+      return undefined
     }
   }
 
@@ -4765,6 +4844,7 @@ export class CubeSandboxService {
     return this.withResourceLocks([this.sshMutationKey(sandboxId)], async () => {
       const record = await this.assertOwnedSandbox(user, sandboxId)
       await this.ensureSshAccessGuestReady(record)
+      const hostKey = await this.ensureSshHostKey(sandboxId)
       const now = Date.now()
       const ttlSeconds = body.ttlSeconds ?? 3600
       const expiresAt = now + ttlSeconds * 1000
@@ -4820,6 +4900,7 @@ export class CubeSandboxService {
         host: sshAccessHost(sandboxId, config),
         port: config.publicPort,
         username: config.username,
+        ...(hostKey === undefined ? {} : { hostKey }),
         proxyCommand: sshProxyCommand(sandboxId),
         command: `corevelos sandbox ssh ${sandboxId}`,
       }
@@ -4948,6 +5029,7 @@ export class CubeSandboxService {
         throw conflict('This SSH public key is already authorized for the sandbox.')
       }
       await this.ensureSshAccessGuestReady(record)
+      const hostKey = await this.ensureSshHostKey(sandboxId)
       const createdAt = Date.now()
       const expiresAt = body.ttlSeconds === undefined ? null : createdAt + body.ttlSeconds * 1000
       const id = `sshkey_${randomUUID()}`
@@ -4996,6 +5078,7 @@ export class CubeSandboxService {
         host: sshAccessHost(sandboxId, config),
         port: config.publicPort,
         username: config.username,
+        ...(hostKey === undefined ? {} : { hostKey }),
         proxyCommand: sshProxyCommand(sandboxId),
         command: sshKeyConnectCommand(config.username, sandboxId),
       }

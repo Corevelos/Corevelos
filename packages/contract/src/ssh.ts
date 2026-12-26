@@ -84,6 +84,8 @@ export const CreateSshTokenResponseSchema = z.object({
   port: z.number().int().min(1).max(65_535),
   /** Guest account the generated key is authorized for. */
   username: z.string(),
+  /** Per-sandbox SSH host public key (`ssh-ed25519 ...`) that clients should pin in known_hosts. */
+  hostKey: z.string().optional(),
   /** Command used as the client's SSH `ProxyCommand`. */
   proxyCommand: z.string(),
   /** Ready-to-use CLI command that connects with the one-time private key. */
@@ -98,6 +100,8 @@ export const CreateSshKeyResponseSchema = z.object({
   port: z.number().int().min(1).max(65_535),
   /** Guest account the customer key is authorized for. */
   username: z.string(),
+  /** Per-sandbox SSH host public key (`ssh-ed25519 ...`) that clients should pin in known_hosts. */
+  hostKey: z.string().optional(),
   /** Command used as the client's SSH `ProxyCommand`. */
   proxyCommand: z.string(),
   /** Example `ssh` invocation for the customer's own private key. */

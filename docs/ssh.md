@@ -120,11 +120,14 @@ forwarding (`ssh -L`), shell, exec, and SFTP subsystem are supported.
    key to a mode-`0600` temporary file, runs system `ssh` with a `ProxyCommand`
    that opens the authorized WebSocket (`corevelos sandbox ssh-proxy`), and
    revokes the grant and deletes the key when the SSH process exits. The remote
-   exit status is preserved; cleanup failures warn on stderr. The CLI pins the
-   guest host key on first contact with `StrictHostKeyChecking=accept-new` in
-   a persistent `known_hosts` file under the CLI config directory
-   (`COREVELOS_CONFIG_DIR`, default `~/.config/corevelos/known_hosts`); later
-   host-key changes for the same sandbox hostname are rejected.
+   exit status is preserved; cleanup failures warn on stderr. The API rotates
+   a **per-sandbox** SSH host key on the first grant for that sandbox and
+   returns its public key as `hostKey` in the token/key response; the CLI pins
+   that exact key for the connection with `StrictHostKeyChecking=yes` and a
+   temporary `known_hosts` entry (no TOFU). Against older APIs/templates
+   without `hostKey`, the CLI falls back to `StrictHostKeyChecking=accept-new`
+   in a persistent `known_hosts` under `COREVELOS_CONFIG_DIR` (default
+   `~/.config/corevelos/known_hosts`), so later key changes are still rejected.
 
 4. To use your own key for repeated/IDE access:
 
@@ -142,10 +145,12 @@ forwarding (`ssh -L`), shell, exec, and SFTP subsystem are supported.
    SSH destination hostname (`<sandboxId>`) is only a label for the
    `ProxyCommand`; `root` is the template guest account. For `scp`, `sftp`, and
    IDE Remote-SSH, use the same `ProxyCommand` (and `-i` key) with your own
-   `known_hosts` and `StrictHostKeyChecking=accept-new` (or stricter). Guest
-   host keys are generated once per template build and shared by sandboxes
-   cloned from that template, so pin the key per template, not per sandbox
-   boot; see [Host identity](#security-model).
+   `known_hosts`. The create-token/create-key response includes the sandbox's
+   `hostKey` (`ssh-ed25519 ...`); pin it as `<sandboxId> <hostKey>` (or use
+   `ssh-keyscan`/`StrictHostKeyChecking=accept-new` on older deployments).
+   Guest host keys are rotated to a unique key per sandbox on the first SSH
+   grant; a template's snapshot key is never the long-term sandbox identity.
+   See [Host identity](#security-model).
 
 5. Programmatic clients:
 
@@ -271,8 +276,9 @@ single-sandbox browser tokens (`cvs_...`) cannot mint or list SSH grants.
 - **Guest sshd hardening:** key-only authentication, no Linux password/PAM,
   root `prohibit-password`, no agent/X11/remote forwarding, local forwarding
   only, `StrictModes yes`, `PermitUserEnvironment no`, bounded auth tries and
-  login grace; host keys are generated for the template snapshot (the image
-  removes build-time keys).
+  login grace; the template snapshot carries a build-time host key only until
+  the first SSH grant, when the control plane rotates it to a unique
+  per-sandbox key (the image itself bakes no keys).
 - **Edge gates:** restricted sandboxes require the CubeProxy traffic token for
   the WSS handshake (as for every exposed port). Do not share that token or
   `cvs_...` browser tokens. Sandboxes with public exposure allow the WSS
@@ -282,14 +288,17 @@ single-sandbox browser tokens (`cvs_...`) cannot mint or list SSH grants.
   Customer private keys never reach Corevelos. Token/key grant creation and
   revocation are audit-logged (`sandbox.ssh_token.*`, `sandbox.ssh_key.*`);
   SSH session contents are not visible to the platform.
-- **Host identity:** guest host keys are generated when the template snapshot
-  is built and are shared by every sandbox cloned from that template; a
-  template rebuild produces a new key. The CLI pins the first-seen key per
-  sandbox hostname in its persistent `known_hosts` (`accept-new`), and manual
-  clients should do the same with `StrictHostKeyChecking=accept-new` or a
-  template-level `known_hosts` entry. TLS to the sandbox domain is terminated
-  at the Corevelos edge (wildcard certificate); the WSS hop is gated by the
-  per-sandbox traffic token for restricted sandboxes.
+- **Host identity:** guest host keys start from the template snapshot but the
+  control plane rotates them **per sandbox** on the first SSH grant
+  (`ssh-keygen -A`, old `sshd` replaced after validation, marker stored in the
+  sandbox rootfs so pause/resume keeps the key and new clones get their own).
+  The create-token/create-key response returns the sandbox's `hostKey`; the
+  CLI pins it with `StrictHostKeyChecking=yes` and a temporary `known_hosts`
+  entry (fixed in clients after 1.9.0; 1.9.0 and older APIs fall back to
+  persistent `known_hosts` + `accept-new`). Manual clients should pin
+  `<sandboxId> <hostKey>` from the grant response. TLS to the sandbox domain
+  is terminated at the Corevelos edge (wildcard certificate); the WSS hop is
+  gated by the per-sandbox traffic token for restricted sandboxes.
 - **Rate limiting:** guest `sshd` enforces limited authentication attempts
   (`MaxAuthTries`, `LoginGraceTime`) and the Cloudflare/CubeProxy edge gates
   connection floods; there is no API-process SSH listener or per-IP gateway
@@ -348,10 +357,10 @@ template (`templates/base/guest/`, `templates/docker/guest/`,
    expose `49983` and `8081` (never `22`), and add `/opt/corevelos/ssh/verify.sh`
    to the template verification command.
 
-A template created this way has its host key generated when the template
-snapshot is first built; sandboxes cloned from that template share that
-template's host key. Per-sandbox host-key rotation (API-driven regeneration on
-first grant) is not implemented yet.
+A template created this way has a host key generated when the template
+snapshot is first built. The control plane rotates it to a unique per-sandbox
+key on the first SSH grant (see [Host identity](#security-model)); the
+snapshot key is only a bootstrap key.
 
 ## SSH support matrix
 
@@ -392,13 +401,12 @@ bridge.
 - Guest login account is the configured root account (`SSH_ACCESS_USERNAME`,
   default `root`); other guest users need matching template `authorized_keys`
   setup.
-- SSH host keys are generated once per template build (CubeSandbox templates
-  are memory/rootfs snapshots, so sandboxes cloned from the same template
-  restore that template's host key). Use `StrictHostKeyChecking=accept-new`
-  or manage `known_hosts` per template; do not treat the host key as a
-  per-sandbox identity. The WSS hop is TLS-authenticated to the Corevelos
-  wildcard domain and, for restricted sandboxes, gated by the per-sandbox
-  traffic token.
+- Per-sandbox host keys are rotated on the first SSH grant; sandboxes that
+  have never been granted SSH still serve the template snapshot's bootstrap
+  key. On older APIs/templates without `hostKey`, use
+  `StrictHostKeyChecking=accept-new`/persistent `known_hosts`. The WSS hop is
+  TLS-authenticated to the Corevelos wildcard domain and, for restricted
+  sandboxes, gated by the per-sandbox traffic token.
 - Token/key creation and revocation require a running sandbox (auto-resume
   excepted for creation); revoking while paused returns `409` until resumed.
   Revocation does not terminate active sessions.

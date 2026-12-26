@@ -112,6 +112,13 @@ async function withWssApp(run: (ctx: WssContext) => Promise<void>): Promise<void
   const originalRunCommand = driver.runCommand.bind(driver)
   driver.runCommand = async (sandboxId, options) => {
     if (options.command.includes('/root/.ssh/authorized_keys')) sshCommands.push(options.command)
+    if (options.command.includes('.corevelos-hostkey-v1')) {
+      return {
+        exitCode: 0,
+        stdout: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestHostKeyMaterial00000000000000000000 host\n',
+        stderr: '',
+      }
+    }
     const failure = controller.failure
     if (failure !== null && failure.match.test(options.command)) {
       if (failure.error !== undefined) throw failure.error
@@ -332,6 +339,7 @@ test(
         host: string
         port: number
         username: string
+        hostKey?: string
         proxyCommand: string
         command: string
       }
@@ -341,6 +349,7 @@ test(
       assert.equal(tokenBody.host, expectedHost)
       assert.equal(tokenBody.port, PUBLIC_PORT)
       assert.equal(tokenBody.username, 'root')
+      assert.equal(tokenBody.hostKey?.startsWith('ssh-ed25519 '), true)
       assert.equal(tokenBody.proxyCommand, expectedProxy)
       assert.equal(tokenBody.command, `corevelos sandbox ssh ${sandboxId}`)
       assert.equal(tokenBody.record.id.startsWith('sshtok_'), true)
@@ -427,6 +436,7 @@ test(
         host: string
         port: number
         username: string
+        hostKey?: string
         proxyCommand: string
         command: string
       }
@@ -434,6 +444,7 @@ test(
       assert.equal(keyBody.host, expectedHost)
       assert.equal(keyBody.port, PUBLIC_PORT)
       assert.equal(keyBody.username, 'root')
+      assert.equal(keyBody.hostKey?.startsWith('ssh-ed25519 '), true)
       assert.equal(keyBody.proxyCommand, expectedProxy)
       assert.equal(
         keyBody.command,
