@@ -176,11 +176,14 @@ use `ssh`, `scp`, `sftp`, and local port forwarding:
    # SSH_ACCESS_USERNAME=root
    ```
 3. Use a template that includes the SSH overlay: the repository's first-party
-   `docker` (`corevelos-docker`), `opencode` (`corevelos-opencode`), and
-   `codex-cli` (`corevelos-codex-cli`) templates already expose `49983` and
-   `8081`. `corevelos-base` and arbitrary prebuilt images do not yet include
-   it; add the overlay as documented in [SSH Access](./ssh.md). Do not expose
-   port `22`; it exists only inside the guest.
+   `base` (`corevelos-base`, the default runtime), `docker`
+   (`corevelos-docker`), `opencode` (`corevelos-opencode`), `codex-cli`
+   (`corevelos-codex-cli`), `swe-bench` (`corevelos-swe-bench`), and
+   `rlvr-code` (`corevelos-rlvr-code`) templates already expose `8081` and
+   verify `sshd`/`websocat`. `desktop-cua`, `hosted-builder`, `postgres-17`,
+   and arbitrary prebuilt images do not yet include it; add the overlay as
+   documented in [SSH Access](./ssh.md). Do not expose port `22`; it exists
+   only inside the guest.
 4. See the full [SSH Access guide](./ssh.md) for client usage
    (`corevelos sandbox ssh`, `sandbox ssh-proxy`, key grants), API, SDK, MCP,
    security, and lifecycle details.

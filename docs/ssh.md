@@ -36,11 +36,14 @@ ssh client ──ProxyCommand──▶ corevelos sandbox ssh-proxy <sandboxId>
 1. The sandbox template runs OpenSSH on `:22` (only inside the guest) and a
    WebSocket→TCP bridge on `:8081` (for example `websocat -b --exit-on-eof
    ws-l:0.0.0.0:8081 tcp:127.0.0.1:22`). The first-party templates
-   `corevelos-docker` (`templates/docker/`), `corevelos-opencode`
-   (`templates/opencode/`), and `corevelos-codex-cli`
-   (`templates/codex-cli/`) include this overlay and expose `49983` + `8081`.
-   There is no standalone SSH-only template; custom images add the same
-   overlay (see [Adding SSH to a template](#adding-ssh-to-a-template)).
+   `corevelos-base` (`templates/base/`, the default Base runtime),
+   `corevelos-docker` (`templates/docker/`, also Hosted Docker Runtime),
+   `corevelos-opencode` (`templates/opencode/`), `corevelos-codex-cli`
+   (`templates/codex-cli/`), `corevelos-swe-bench` (`templates/swe-bench/`),
+   and `corevelos-rlvr-code` (`templates/rlvr-code/`) include this overlay and
+   expose `8081` (plus their normal ports). There is no standalone SSH-only
+   template; custom images add the same overlay (see
+   [Adding SSH to a template](#adding-ssh-to-a-template)).
 2. CubeProxy routes by the `<port>-<sandboxId>.<domain>` Host header to the
    current node's mapped guest port. Restricted sandboxes enforce the
    per-sandbox traffic token before upgrading the connection.
@@ -62,11 +65,16 @@ forwarding (`ssh -L`), shell, exec, and SFTP subsystem are supported.
 1. **CubeProxy wildcard DNS/TLS** for `*.<E2B_DOMAIN>` (already required for
    envd and previews). No new record is needed.
 2. **SSH-ready template:** runs `sshd` on `22` (key-only root auth), an
-   OpenSSH WebSocket bridge on `8081`, exposes ports `49983` and `8081`, and
-   keeps `envd` on `49983`. The first-party `docker`, `opencode`, and
-   `codex-cli` templates include it. `corevelos-base` (the stock Tencent
-   `sandbox-code` image) and prebuilt external catalog images do **not** yet
-   include the overlay. Port `22` is **not** exposed to CubeProxy.
+   OpenSSH WebSocket bridge on `8081`, exposes `8081` (alongside its normal
+   ports, including `49983`), and keeps `envd` on `49983`. The first-party
+   `base`, `docker`, `opencode`, `codex-cli`, `swe-bench`, and `rlvr-code`
+   templates include it. `base` is layered over the official Tencent
+   `sandbox-code` image, preserving its lightweight code interpreter, Jupyter
+   and envd `0.5.11` on `:49999`/`:49983`. Prebuilt external catalog images and
+   the not-yet-overlaid first-party templates (`desktop-cua`, `hosted-builder`,
+   `postgres-17`) do not include the overlay yet — see
+   [SSH support matrix](#ssh-support-matrix). Port `22` is **not** exposed to
+   CubeProxy.
 3. **SSH access enabled in the control plane:**
 
    ```bash
@@ -89,11 +97,12 @@ forwarding (`ssh -L`), shell, exec, and SFTP subsystem are supported.
 
 ## Quick start
 
-1. Use a template that includes the SSH overlay: the first-party `docker`
-   (`corevelos-docker`), `opencode` (`corevelos-opencode`), or `codex-cli`
-   (`corevelos-codex-cli`) images already expose `49983` and `8081` and probe
-   `/health` on `49983`. The template workflow prints the exact
-   `cubemastercli tpl create-from-image ...` command for each.
+1. Use a template that includes the SSH overlay: the first-party `base`
+   (`corevelos-base`), `docker` (`corevelos-docker`), `opencode`
+   (`corevelos-opencode`), `codex-cli` (`corevelos-codex-cli`), `swe-bench`
+   (`corevelos-swe-bench`), or `rlvr-code` (`corevelos-rlvr-code`) images
+   already expose `8081` and verify `sshd`/`websocat`. The template workflow
+   prints the exact `cubemastercli tpl create-from-image ...` command for each.
 2. Create a sandbox from one of those templates (or your own overlaid image).
 3. Use the CLI for a one-shot session:
 
@@ -107,7 +116,11 @@ forwarding (`ssh -L`), shell, exec, and SFTP subsystem are supported.
    key to a mode-`0600` temporary file, runs system `ssh` with a `ProxyCommand`
    that opens the authorized WebSocket (`corevelos sandbox ssh-proxy`), and
    revokes the grant and deletes the key when the SSH process exits. The remote
-   exit status is preserved; cleanup failures warn on stderr.
+   exit status is preserved; cleanup failures warn on stderr. The CLI pins the
+   guest host key on first contact with `StrictHostKeyChecking=accept-new` in
+   a persistent `known_hosts` file under the CLI config directory
+   (`COREVELOS_CONFIG_DIR`, default `~/.config/corevelos/known_hosts`); later
+   host-key changes for the same sandbox hostname are rejected.
 
 4. To use your own key for repeated/IDE access:
 
@@ -124,9 +137,11 @@ forwarding (`ssh -L`), shell, exec, and SFTP subsystem are supported.
    normal CLI session/API key and pipes stdio as binary WebSocket frames. The
    SSH destination hostname (`<sandboxId>`) is only a label for the
    `ProxyCommand`; `root` is the template guest account. For `scp`, `sftp`, and
-   IDE Remote-SSH, use the same `ProxyCommand` (and `-i` key). `known_hosts`
-   entries are per boot because the template generates guest host keys on first
-   boot; use `StrictHostKeyChecking=accept-new` or manage keys per sandbox.
+   IDE Remote-SSH, use the same `ProxyCommand` (and `-i` key) with your own
+   `known_hosts` and `StrictHostKeyChecking=accept-new` (or stricter). Guest
+   host keys are generated once per template build and shared by sandboxes
+   cloned from that template, so pin the key per template, not per sandbox
+   boot; see [Host identity](#security-model).
 
 5. Programmatic clients:
 
@@ -252,8 +267,8 @@ single-sandbox browser tokens (`cvs_...`) cannot mint or list SSH grants.
 - **Guest sshd hardening:** key-only authentication, no Linux password/PAM,
   root `prohibit-password`, no agent/X11/remote forwarding, local forwarding
   only, `StrictModes yes`, `PermitUserEnvironment no`, bounded auth tries and
-  login grace; per-boot host keys are generated (the image removes build-time
-  keys).
+  login grace; host keys are generated for the template snapshot (the image
+  removes build-time keys).
 - **Edge gates:** restricted sandboxes require the CubeProxy traffic token for
   the WSS handshake (as for every exposed port). Do not share that token or
   `cvs_...` browser tokens. Sandboxes with public exposure allow the WSS
@@ -263,10 +278,14 @@ single-sandbox browser tokens (`cvs_...`) cannot mint or list SSH grants.
   Customer private keys never reach Corevelos. Token/key grant creation and
   revocation are audit-logged (`sandbox.ssh_token.*`, `sandbox.ssh_key.*`);
   SSH session contents are not visible to the platform.
-- **Host identity:** because guest host keys are per-boot, automate
-  `known_hosts` by sandbox lifecycle or use `StrictHostKeyChecking=accept-new`;
-  a recreated sandbox legitimately has a new host key. TLS to the sandbox
-  domain is terminated at the Corevelos edge (wildcard certificate).
+- **Host identity:** guest host keys are generated when the template snapshot
+  is built and are shared by every sandbox cloned from that template; a
+  template rebuild produces a new key. The CLI pins the first-seen key per
+  sandbox hostname in its persistent `known_hosts` (`accept-new`), and manual
+  clients should do the same with `StrictHostKeyChecking=accept-new` or a
+  template-level `known_hosts` entry. TLS to the sandbox domain is terminated
+  at the Corevelos edge (wildcard certificate); the WSS hop is gated by the
+  per-sandbox traffic token for restricted sandboxes.
 - **Rate limiting:** guest `sshd` enforces limited authentication attempts
   (`MaxAuthTries`, `LoginGraceTime`) and the Cloudflare/CubeProxy edge gates
   connection floods; there is no API-process SSH listener or per-IP gateway
@@ -302,8 +321,9 @@ single-sandbox browser tokens (`cvs_...`) cannot mint or list SSH grants.
 ## Adding SSH to a template
 
 The overlay is deliberately small and copied into each first-party
-template (`templates/docker/guest/`, `templates/opencode/guest/`,
-`templates/codex-cli/guest/`):
+template (`templates/base/guest/`, `templates/docker/guest/`,
+`templates/opencode/guest/`, `templates/codex-cli/guest/`,
+`templates/swe-bench/guest/`, `templates/rlvr-code/guest/`):
 
 1. Keep `envd` and `/usr/local/bin/cube-entrypoint.sh` on `49983` (the stock
    CubeSandbox base contract).
@@ -327,14 +347,43 @@ snapshot is first built; sandboxes cloned from that template share that
 template's host key. Per-sandbox host-key rotation (API-driven regeneration on
 first grant) is not implemented yet.
 
+## SSH support matrix
+
+Production catalog/repo coverage as of 2026-12-26:
+
+| Template | Source | SSH-ready | Notes |
+|---|---|---|---|
+| **Base** (`corevelos-base`) | `templates/base` (FROM official Tencent `sandbox-code`) | **Yes** | Default runtime: code interpreter/Jupyter `:49999`, envd `:49983` (`0.5.11`), SSH overlay |
+| **Docker** (`corevelos-docker`) | `templates/docker` | **Yes** | Also used by Hosted Docker Runtime |
+| **Hosted Docker Runtime** | second replica of `templates/docker` | **Yes** | Distinct template ID required by catalog uniqueness; `HOSTING_RELEASE_DOCKER_TEMPLATE` |
+| **OpenAI Codex CLI** (`corevelos-codex-cli`) | `templates/codex-cli` | **Yes** | |
+| **SWE-bench / mini-swe-agent** (`corevelos-swe-bench`) | `templates/swe-bench` | **Yes** | v2 includes `:8081` + verify |
+| **RLVR Verifiable Code Judge** (`corevelos-rlvr-code`) | `templates/rlvr-code` | **Yes** | v2 includes `:8081` + air-gap SSH verify |
+| **Velos Agent (OpenCode)** | `templates/opencode` | **Internal** | Catalog `published:false`; internal `VELOS_TEMPLATE_ID` only, not customer-creatable |
+| Linux Desktop (Computer-Use) | `templates/desktop-cua` | Not yet | Heavy image; add overlay and rebuild |
+| Hosted Builder | `templates/hosted-builder` | Not yet | Add overlay and rebuild |
+| PostgreSQL 17 | `templates/postgres-17` | Not yet | Not currently in the production catalog |
+| Chromium | prebuilt external image | **No** | No public Dockerfile; needs upstream recipe/rebuild |
+| Pi Agent | prebuilt external image | **No** | No public Dockerfile; needs upstream recipe/rebuild |
+| Python Data Science / Code Interpreter | prebuilt external image | **No** | No public Dockerfile; needs upstream recipe/rebuild |
+| LangChain | prebuilt external image | **No** | No public Dockerfile; needs upstream recipe/rebuild |
+| OpenAI Agents SDK | prebuilt external image | **No** | No public Dockerfile; needs upstream recipe/rebuild |
+| OpenHands | prebuilt external image | **No** | No public Dockerfile; needs upstream recipe/rebuild |
+| Hermes Agent | prebuilt external image | **No** | No public Dockerfile; needs upstream recipe/rebuild |
+| Claude Code | prebuilt external image | **No** | No public Dockerfile; needs upstream recipe/rebuild |
+| OpenClaw Runtime | prebuilt external image | **No** | No public Dockerfile; needs upstream recipe/rebuild |
+
+Custom images can become SSH-ready with the overlay recipe below. Do not
+advertise SSH support for a template that does not run `sshd` and the `:8081`
+bridge.
+
 ## Limitations
 
 - Requires an SSH-ready template with a guest `sshd` and a WebSocket bridge on
-  the configured `wsPort`. First-party `corevelos-docker`,
-  `corevelos-opencode`, and `corevelos-codex-cli` include it; `corevelos-base`
-  and the prebuilt external catalog images (Chromium, Pi Agent, Data Science,
-  LangChain, OpenAI Agents, OpenHands, Hermes, Claude Code, OpenClaw) do not
-  yet include the overlay and require a rebuild or custom template.
+  the configured `wsPort`; see the [SSH support matrix](#ssh-support-matrix).
+  External prebuilt catalog images and the remaining first-party templates
+  (`desktop-cua`, `hosted-builder`, `postgres-17`) do not include the overlay
+  yet and require a rebuild or custom template.
 - Guest login account is the configured root account (`SSH_ACCESS_USERNAME`,
   default `root`); other guest users need matching template `authorized_keys`
   setup.
