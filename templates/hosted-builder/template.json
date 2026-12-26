@@ -3,15 +3,22 @@
   "alias": "corevelos-hosted-builder",
   "title": "Hosted Builder",
   "description": "Disposable BuildKit v0.35.2 + Railpack v0.46.1 + Skopeo MicroVM template for hosted GitHub source builds",
-  "tag": "v1",
+  "tag": "v2",
   "platforms": "linux/amd64",
   "disk": "10G",
-  "ports": [49983],
+  "ports": [
+    49983,
+    8081
+  ],
   "probePort": 49983,
   "probePath": "/health",
   "prePullImages": [],
   "readyHttpChecks": [
-    { "port": 49983, "path": "/health", "status": 204 }
+    {
+      "port": 49983,
+      "path": "/health",
+      "status": 204
+    }
   ],
-  "verifyCmd": "bash -lc 'buildctl --version | grep -q v0.35.2 && buildkitd --version | grep -q v0.35.2 && railpack --version | grep -q 0.46.1 && skopeo --version && git --version && python3 --version && command -v mkfs.ext4 && command -v losetup && command -v mkswap && command -v buildkit-cni-bridge && command -v buildkit-cni-loopback && command -v buildkit-cni-host-local && command -v buildkit-cni-firewall && command -v iptables && echo HOSTED_BUILDER_OK'"
+  "verifyCmd": "bash -lc 'buildctl --version | grep -q v0.35.2 && buildkitd --version | grep -q v0.35.2 && railpack --version | grep -q 0.46.1 && skopeo --version && git --version && python3 --version && command -v mkfs.ext4 && command -v losetup && command -v mkswap && command -v buildkit-cni-bridge && command -v buildkit-cni-loopback && command -v buildkit-cni-host-local && command -v buildkit-cni-firewall && command -v iptables && /opt/corevelos/ssh/verify.sh && echo HOSTED_BUILDER_OK'"
 }

@@ -180,9 +180,10 @@ use `ssh`, `scp`, `sftp`, and local port forwarding:
    (`corevelos-docker`), `opencode` (`corevelos-opencode`), `codex-cli`
    (`corevelos-codex-cli`), `swe-bench` (`corevelos-swe-bench`),
    `rlvr-code` (`corevelos-rlvr-code`), `desktop-cua`
-   (`corevelos-desktop-cua`), and `postgres-17` (`corevelos-postgres-17`)
-   templates already expose `8081` and verify `sshd`/`websocat`.
-   `hosted-builder` and arbitrary prebuilt images do not yet include it; add the overlay as
+   (`corevelos-desktop-cua`), `postgres-17` (`corevelos-postgres-17`), and
+   `hosted-builder` (`corevelos-hosted-builder`) templates already expose
+   `8081` and verify `sshd`/`websocat`. Arbitrary prebuilt images do not yet
+   include it; add the overlay as
    documented in [SSH Access](./ssh.md). Do not expose port `22`; it exists
    only inside the guest.
 4. See the full [SSH Access guide](./ssh.md) for client usage

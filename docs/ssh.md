@@ -41,8 +41,9 @@ ssh client ──ProxyCommand──▶ corevelos sandbox ssh-proxy <sandboxId>
    `corevelos-opencode` (`templates/opencode/`), `corevelos-codex-cli`
    (`templates/codex-cli/`), `corevelos-swe-bench` (`templates/swe-bench/`),
    `corevelos-rlvr-code` (`templates/rlvr-code/`), `corevelos-desktop-cua`
-   (`templates/desktop-cua/`), and `corevelos-postgres-17`
-   (`templates/postgres-17/`) include this overlay and expose `8081` (plus
+   (`templates/desktop-cua/`), `corevelos-postgres-17`
+   (`templates/postgres-17/`), and `corevelos-hosted-builder`
+   (`templates/hosted-builder/`) include this overlay and expose `8081` (plus
    their normal ports). There is no standalone SSH-only
    template; custom images add the same overlay (see
    [Adding SSH to a template](#adding-ssh-to-a-template)).
@@ -70,11 +71,10 @@ forwarding (`ssh -L`), shell, exec, and SFTP subsystem are supported.
    OpenSSH WebSocket bridge on `8081`, exposes `8081` (alongside its normal
    ports, including `49983`), and keeps `envd` on `49983`. The first-party
    `base`, `docker`, `opencode`, `codex-cli`, `swe-bench`, `rlvr-code`,
-   `desktop-cua`, and `postgres-17` templates include it. `base` is layered over the official Tencent
+   `desktop-cua`, `postgres-17`, and `hosted-builder` templates include it. `base` is layered over the official Tencent
    `sandbox-code` image, preserving its lightweight code interpreter, Jupyter
    and envd `0.5.11` on `:49999`/`:49983`. Prebuilt external catalog images and
-   the not-yet-overlaid first-party template (`hosted-builder`) does not
-   include the overlay yet — see
+   prebuilt external catalog images are not overlaid yet — see
    [SSH support matrix](#ssh-support-matrix). Port `22` is **not** exposed to
    CubeProxy.
 3. **SSH access enabled in the control plane:**
@@ -103,7 +103,8 @@ forwarding (`ssh -L`), shell, exec, and SFTP subsystem are supported.
    (`corevelos-base`), `docker` (`corevelos-docker`), `opencode`
    (`corevelos-opencode`), `codex-cli` (`corevelos-codex-cli`), `swe-bench`
    (`corevelos-swe-bench`), `rlvr-code` (`corevelos-rlvr-code`), `desktop-cua`
-   (`corevelos-desktop-cua`), or `postgres-17` (`corevelos-postgres-17`) images
+   (`corevelos-desktop-cua`), `postgres-17` (`corevelos-postgres-17`), or
+   `hosted-builder` (`corevelos-hosted-builder`) images
    already expose `8081` and verify `sshd`/`websocat`. The template workflow
    prints the exact `cubemastercli tpl create-from-image ...` command for each.
 2. Create a sandbox from one of those templates (or your own overlaid image).
@@ -327,7 +328,8 @@ The overlay is deliberately small and copied into each first-party
 template (`templates/base/guest/`, `templates/docker/guest/`,
 `templates/opencode/guest/`, `templates/codex-cli/guest/`,
 `templates/swe-bench/guest/`, `templates/rlvr-code/guest/`,
-`templates/desktop-cua/guest/`, `templates/postgres-17/guest/`):
+`templates/desktop-cua/guest/`, `templates/postgres-17/guest/`,
+`templates/hosted-builder/guest/`):
 
 1. Keep `envd` and `/usr/local/bin/cube-entrypoint.sh` on `49983` (the stock
    CubeSandbox base contract).
@@ -365,7 +367,7 @@ Production catalog/repo coverage as of 2026-12-26:
 | **RLVR Verifiable Code Judge** (`corevelos-rlvr-code`) | `templates/rlvr-code` | **Yes** | v2 includes `:8081` + air-gap SSH verify |
 | **Velos Agent (OpenCode)** | `templates/opencode` | **Internal** | Catalog `published:false`; internal `VELOS_TEMPLATE_ID` only, not customer-creatable |
 | Linux Desktop (Computer-Use) (`corevelos-desktop-cua`) | `templates/desktop-cua` | **Yes** | v2 includes `:8081` + SSH verify |
-| Hosted Builder (`corevelos-hosted-builder`) | `templates/hosted-builder` | Not yet | Add overlay and rebuild |
+| Hosted Builder (`corevelos-hosted-builder`) | `templates/hosted-builder` | **Yes** | v2 includes `:8081` + SSH verify in `HOSTED_BUILDER_OK` |
 | PostgreSQL 17 (`corevelos-postgres-17`) | `templates/postgres-17` | **Yes** (image) | v2 includes `:8081` + SSH/air-gap verify; not in the current production catalog |
 | Chromium | prebuilt external image | **No** | No public Dockerfile; needs upstream recipe/rebuild |
 | Pi Agent | prebuilt external image | **No** | No public Dockerfile; needs upstream recipe/rebuild |
@@ -385,9 +387,8 @@ bridge.
 
 - Requires an SSH-ready template with a guest `sshd` and a WebSocket bridge on
   the configured `wsPort`; see the [SSH support matrix](#ssh-support-matrix).
-  External prebuilt catalog images and the remaining first-party template
-  (`hosted-builder`) do not include the overlay yet and require a rebuild or
-  custom template.
+  External prebuilt catalog images do not include the overlay yet and require
+  a rebuild or custom template.
 - Guest login account is the configured root account (`SSH_ACCESS_USERNAME`,
   default `root`); other guest users need matching template `authorized_keys`
   setup.

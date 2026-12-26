@@ -26,6 +26,8 @@ RUN apt-get update -qq \
       iptables \
       iproute2 \
       mount \
+      openssh-client \
+      openssh-server \
       python3 \
       skopeo \
       util-linux \
@@ -119,5 +121,33 @@ RUN set -eu; \
     )"; \
     python3 -c "$py_script" "$cache" "$RAILPACK_FRONTEND_DIGEST" "$RAILPACK_MISE_TAG" "$RAILPACK_MISE_TAG"
 
-EXPOSE 49983
-# Inherit base ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/cube-entrypoint.sh"]
+# Direct SSH overlay: sshd on 127.0.0.1:22 + websocat WS->TCP on 0.0.0.0:8081.
+# Keys are provisioned into /root/.ssh/authorized_keys; the wrapper starts
+# sshd/websocat then execs the stock cube-entrypoint (envd owns :49983).
+ARG WEBSOCAT_VERSION=1.14.2
+ARG WEBSOCAT_SHA256=cd26f92cb507f620e2d54fe6e126f4dc191f3eee90f2b53bccf07eac0645ec84
+RUN set -eux; \
+    curl -fsSL --retry 3 --connect-timeout 15 --max-time 180 \
+      "https://github.com/vi/websocat/releases/download/v${WEBSOCAT_VERSION}/websocat.x86_64-unknown-linux-musl" \
+      -o /usr/local/bin/websocat; \
+    echo "${WEBSOCAT_SHA256}  /usr/local/bin/websocat" | sha256sum -c -; \
+    chmod 0755 /usr/local/bin/websocat; \
+    test -x /usr/local/bin/websocat; \
+    test "$(/usr/local/bin/websocat --version)" = "websocat ${WEBSOCAT_VERSION}"; \
+    rm -f /etc/ssh/ssh_host_*_key /etc/ssh/ssh_host_*_key.pub /etc/ssh/ssh_host_*_cert.pub; \
+    mkdir -p /run/sshd /opt/corevelos/ssh /root/.ssh; \
+    chmod 0755 /run/sshd; chmod 0700 /root/.ssh; \
+    touch /root/.ssh/authorized_keys; chmod 0600 /root/.ssh/authorized_keys
+
+COPY guest/00-corevelos-ssh.conf /etc/ssh/sshd_config.d/00-corevelos-ssh.conf
+COPY guest/corevelos-ssh-entrypoint.sh /usr/local/bin/corevelos-ssh-entrypoint.sh
+COPY guest/verify-ssh.sh /opt/corevelos/ssh/verify.sh
+
+RUN chmod 0755 /usr/local/bin/corevelos-ssh-entrypoint.sh /opt/corevelos/ssh/verify.sh \
+ && /usr/bin/ssh-keygen -A >/dev/null \
+ && /usr/sbin/sshd -t \
+ && rm -f /etc/ssh/ssh_host_*_key /etc/ssh/ssh_host_*_key.pub /etc/ssh/ssh_host_*_cert.pub \
+ && ! ls /etc/ssh/ssh_host_*_key >/dev/null 2>&1
+
+EXPOSE 49983 8081
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/corevelos-ssh-entrypoint.sh"]
