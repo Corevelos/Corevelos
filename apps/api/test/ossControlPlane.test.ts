@@ -340,6 +340,44 @@ test('OSS local auth lifecycle, HTTP cookie flags, CSRF, bootstrap, API keys wit
     assert.equal(summaryRes.json().running, 1)
     assert.equal(summaryRes.json().burnRateMicrosPerHour, 0)
 
+    // Live CPU/memory resize: auth, schema, ownership, success, and paused conflict.
+    const unauthResize = await app.inject({
+      method: 'POST',
+      url: `/api/v1/sandboxes/${sbx.sandboxId}/resize`,
+      payload: { cpu: 2000 },
+    })
+    assert.equal(unauthResize.statusCode, 401)
+
+    for (const invalid of [{}, { cpu: 1500 }, { memory: 100 }, { cpu: 2000, extra: true }]) {
+      const badResize = await app.inject({
+        method: 'POST',
+        url: `/api/v1/sandboxes/${sbx.sandboxId}/resize`,
+        headers: apiKeyHeaders,
+        payload: invalid,
+      })
+      assert.equal(badResize.statusCode, 400, `invalid resize body ${JSON.stringify(invalid)} must 400`)
+    }
+
+    const missingResize = await app.inject({
+      method: 'POST',
+      url: '/api/v1/sandboxes/sbx_oss_missing/resize',
+      headers: apiKeyHeaders,
+      payload: { cpu: 2000 },
+    })
+    assert.equal(missingResize.statusCode, 404)
+
+    const resizeRes = await app.inject({
+      method: 'POST',
+      url: `/api/v1/sandboxes/${sbx.sandboxId}/resize`,
+      headers: apiKeyHeaders,
+      payload: { cpu: 4000, memory: 4096 },
+    })
+    assert.equal(resizeRes.statusCode, 200)
+    assert.deepEqual(resizeRes.json(), { sandboxId: sbx.sandboxId, cpuCount: 4, memoryMB: 4096 })
+    assert.equal(driver.sandboxes.get(sbx.sandboxId)?.info.cpuCount, 4)
+    assert.equal(driver.sandboxes.get(sbx.sandboxId)?.info.memoryMB, 4096)
+    assert.deepEqual(cube.resizeCalls, [{ sandboxId: sbx.sandboxId, cpu: 4000, memory: 4096 }])
+
     // 5. Idle auto-pause -> Auth-Before-Wake -> signed preview token sets HTTP-safe SameSite=Lax cookie
     const pauseRes = await app.inject({
       method: 'POST',
@@ -348,6 +386,15 @@ test('OSS local auth lifecycle, HTTP cookie flags, CSRF, bootstrap, API keys wit
     })
     assert.equal(pauseRes.statusCode, 200)
     assert.equal(driver.sandboxes.get(sbx.sandboxId)?.info.state, 'paused')
+
+    const pausedResize = await app.inject({
+      method: 'POST',
+      url: `/api/v1/sandboxes/${sbx.sandboxId}/resize`,
+      headers: apiKeyHeaders,
+      payload: { cpu: 4000 },
+    })
+    assert.equal(pausedResize.statusCode, 409)
+    assert.equal(cube.resizeCalls.length, 1)
 
     // Unauthenticated preview access MUST fail 401 WITHOUT waking the paused sandbox
     const unauthPreview = await app.inject({

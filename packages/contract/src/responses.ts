@@ -387,6 +387,13 @@ export const ResumeResponseSchema = z.object({
   endAt: z.string().optional(),
 })
 
+/** Effective resources after a live CPU/memory resize. */
+export const ResizeSandboxResponseSchema = z.object({
+  sandboxId: z.string(),
+  cpuCount: z.number().int().positive().describe('Effective CPU allocation in whole vCPUs after resize.'),
+  memoryMB: z.number().int().positive().describe('Effective memory allocation in MiB after resize.'),
+})
+
 /**
  * What a refresh actually achieved.
  *

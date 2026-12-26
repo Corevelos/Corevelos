@@ -728,6 +728,45 @@ export class CubeApiClient {
   }
 
   /**
+   * Scale up a running sandbox's CPU and memory in place.
+   *
+   * A 404 from this route is ambiguous on older runtimes: the sandbox may be
+   * missing, or the runtime may predate the resize endpoint. Probe the detail
+   * route so an existing sandbox gets an explicit unsupported-runtime 503
+   * instead of a false "sandbox not found".
+   */
+  async resizeSandbox(
+    sandboxId: string,
+    body: { cpu?: number; memory?: number },
+  ): Promise<{ sandboxID: string; cpuCount: number; memoryMB: number }> {
+    try {
+      const raw = await this.send({
+        method: 'POST',
+        path: `/sandboxes/${encodeURIComponent(sandboxId)}/resize`,
+        body,
+        timeoutMs: this.lifecycleTimeoutMs,
+        expect: [200],
+      })
+      return this.parse<{ sandboxID: string; cpuCount: number; memoryMB: number }>(
+        raw,
+        'POST /sandboxes/{id}/resize',
+      )
+    } catch (error) {
+      if (error instanceof AppError && error.statusCode === 404) {
+        const existing = await this.getSandboxDetail(sandboxId).catch(() => undefined)
+        if (existing !== undefined) {
+          throw new AppError(
+            503,
+            'upstream_unavailable',
+            'Live CPU/memory resize is not supported by this CubeAPI runtime. Upgrade the runtime to a release with POST /sandboxes/{sandboxID}/resize.',
+          )
+        }
+      }
+      throw error
+    }
+  }
+
+  /**
    * Thaw a paused MicroVM. Upstream answers `201` with a `Sandbox` body.
    *
    * The axum handler uses a `Json<ResumedSandbox>` extractor, so the request

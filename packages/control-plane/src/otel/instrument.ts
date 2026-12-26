@@ -28,6 +28,7 @@ const INSTRUMENTED = {
   killSandbox: 'kill',
   pause: 'pause',
   resume: 'resume',
+  resizeSandbox: 'resize',
   createSnapshot: 'snapshot',
   rollback: 'rollback',
   forkSandbox: 'fork',

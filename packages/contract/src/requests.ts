@@ -529,6 +529,30 @@ export const AttachSandboxVolumeBodySchema = z
   })
   .strict()
 
+export const ResizeSandboxBodySchema = z
+  .object({
+    cpu: z
+      .number()
+      .int()
+      .min(1000)
+      .max(64000)
+      .refine((value) => value % 1000 === 0, 'cpu must be a whole vCPU multiple in millicores (e.g. 2000, 4000)')
+      .optional()
+      .describe('Target CPU in millicores; scale-up only, in whole-vCPU (1000 m) steps. Omitted keeps the current CPU.'),
+    memory: z
+      .number()
+      .int()
+      .min(128)
+      .max(262144)
+      .refine((value) => value % 128 === 0, 'memory must be a 128 MiB multiple (ACPI DIMM hotplug step)')
+      .optional()
+      .describe('Target memory in MiB; scale-up only, in 128 MiB steps. Omitted keeps the current memory.'),
+  })
+  .strict()
+  .refine((body) => body.cpu !== undefined || body.memory !== undefined, {
+    message: 'Specify cpu and/or memory; at least one target is required.',
+  })
+
 export const RollbackBodySchema = z
   .object({
     snapshotId: z.string().min(1).max(256).describe('Snapshot to restore in place.'),

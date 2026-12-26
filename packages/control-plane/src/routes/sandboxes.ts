@@ -15,6 +15,7 @@ import {
   ListSshTokensResponseSchema,
   ListSandboxGroupsQuerySchema,
   ListSandboxGroupsResponseSchema,
+  ResizeSandboxBodySchema,
   RevokeAllSshGrantsResponseSchema,
   RevokeSshGrantResponseSchema,
   SshKeyParamsSchema,
@@ -71,6 +72,7 @@ import {
   ReadFileResponseSchema,
   ForkSandboxResponseSchema,
   ResumeResponseSchema,
+  ResizeSandboxResponseSchema,
   RollbackBodySchema,
   RollbackResponseSchema,
   RunCodeResponseSchema,
@@ -1245,6 +1247,24 @@ const sandboxRoutes: FastifyPluginAsyncZod<SandboxRoutesOptions> = async (fastif
       },
     },
     async (request) => fastify.sandboxes.pause(requireUser(request), request.params.sandboxId),
+  )
+
+  fastify.post(
+    '/:sandboxId/resize',
+    {
+      schema: {
+        tags: TAGS,
+        security: SECURITY,
+        summary: 'Resize a running sandbox CPU and memory',
+        description:
+          'Native CubeAPI primitive, scale-up only. `cpu` is a whole-vCPU millicore target and `memory` is a 128 MiB-aligned MiB target; at least one is required. Invalid targets (including targets above the template ceiling) answer 400; paused, busy, capability-missing or capacity-exhausted sandboxes answer 409. Equal targets are an idempotent 200 no-op.',
+        params: SandboxIdParamsSchema,
+        body: ResizeSandboxBodySchema,
+        response: { 200: ResizeSandboxResponseSchema, 409: ErrorResponseSchema, ...ERRORS },
+      },
+    },
+    async (request) =>
+      fastify.sandboxes.resizeSandbox(requireUser(request), request.params.sandboxId, request.body),
   )
 
   fastify.post(

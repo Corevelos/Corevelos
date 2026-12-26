@@ -248,6 +248,7 @@ export interface InMemoryCubeDouble {
   templateDeleteCalls: Array<{ templateId: string; query: Record<string, string> }>
   pauseCalls: string[]
   resumeCalls: string[]
+  resizeCalls: Array<{ sandboxId: string; cpu?: number; memory?: number }>
   close: () => Promise<void>
 }
 
@@ -304,6 +305,7 @@ export async function startInMemoryCubeDouble(
   const templateDetails = new Map<string, CubeTemplateDetail>()
   const pauseCalls: string[] = []
   const resumeCalls: string[] = []
+  const resizeCalls: Array<{ sandboxId: string; cpu?: number; memory?: number }> = []
   const snapshots = new Map<string, { snapshotID: string; sandboxID: string; createdAt: string }>()
   const volumes = new Map<string, { volumeID: string; name: string; driver: string; createdAt: string }>()
   const builds = new Map<string, InMemoryBuildRecord>()
@@ -386,6 +388,32 @@ export async function startInMemoryCubeDouble(
         clientID: 'oss-client',
         startedAt: entry.info.startedAt,
         endAt: entry.info.endAt,
+      })
+    }
+
+    const resizeMatch = /^\/sandboxes\/([^/]+)\/resize$/.exec(path)
+    if (method === 'POST' && resizeMatch) {
+      const id = decodeURIComponent(resizeMatch[1]!)
+      const entry = driver.sandboxes.get(id)
+      if (!entry) return sendJson(res, 404, { message: 'sandbox not found' })
+      if (entry.info.state !== 'running') return sendJson(res, 409, { message: 'sandbox is paused' })
+      const body = await readJsonBody(req)
+      const cpu = typeof body.cpu === 'number' && body.cpu > 0 ? body.cpu : undefined
+      const memory = typeof body.memory === 'number' && body.memory > 0 ? body.memory : undefined
+      if (cpu === undefined && memory === undefined) {
+        return sendJson(res, 400, { message: 'cpu or memory is required to resize a sandbox' })
+      }
+      if (cpu !== undefined) entry.info.cpuCount = Math.ceil(cpu / 1000)
+      if (memory !== undefined) entry.info.memoryMB = memory
+      resizeCalls.push({
+        sandboxId: id,
+        ...(cpu === undefined ? {} : { cpu }),
+        ...(memory === undefined ? {} : { memory }),
+      })
+      return sendJson(res, 200, {
+        sandboxID: id,
+        cpuCount: entry.info.cpuCount ?? 1,
+        memoryMB: entry.info.memoryMB ?? 1024,
       })
     }
 
@@ -650,6 +678,7 @@ export async function startInMemoryCubeDouble(
     templateDeleteCalls,
     pauseCalls,
     resumeCalls,
+    resizeCalls,
     close: () => new Promise<void>((resolve) => server.close(() => resolve())),
   }
 }

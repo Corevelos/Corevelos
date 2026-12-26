@@ -6332,6 +6332,39 @@ export class CubeSandboxService {
   }
 
   /**
+   * Scale up a running sandbox's CPU and memory in place (native CubeAPI).
+   *
+   * Owned customer sandboxes only. Billing/entitlement integration for the new
+   * allocation is deliberately not applied here; that is owned separately.
+   * The runtime enforces scale-up-only, template ceilings and node capacity.
+   */
+  async resizeSandbox(
+    user: AuthenticatedUser,
+    sandboxId: string,
+    body: { cpu?: number; memory?: number },
+  ): Promise<{ sandboxId: string; cpuCount: number; memoryMB: number }> {
+    const record = await this.assertOwnedSandbox(user, sandboxId)
+    if (record.isTemplateBuilder) {
+      throw conflict('Disposable template build VMs cannot be resized.')
+    }
+    if (record.isManagedDatabase || record.isVelos || record.isBuilder) {
+      throw conflict('Managed databases, Velos agents, and internal build sandboxes cannot be resized through the sandbox API.')
+    }
+    const info = await this.driver.getInfo(sandboxId)
+    if (info.metadata.corevelosHostedRelease) {
+      throw conflict('Managed release runtimes cannot be resized through the sandbox API; resize the hosted service instead.')
+    }
+    return this.withResourceLocks([`sandbox-op:${sandboxId}`], async () => {
+      const result = await this.cubeApi.resizeSandbox(sandboxId, body)
+      return {
+        sandboxId: result.sandboxID || sandboxId,
+        cpuCount: result.cpuCount,
+        memoryMB: result.memoryMB,
+      }
+    })
+  }
+
+  /**
    * Thaw a paused MicroVM (native CubeAPI, 201 with a `Sandbox` body). The
    * request body is mandatory upstream, so the client always sends one.
    */

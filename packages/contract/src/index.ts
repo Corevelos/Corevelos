@@ -123,6 +123,7 @@ import {
   ListSnapshotsQuerySchema,
   PreviewPortSchema,
   ReadFileQuerySchema,
+  ResizeSandboxBodySchema,
   RollbackBodySchema,
   SandboxBrowserTokenScopeSchema,
   WatchFilesQuerySchema,
@@ -172,6 +173,7 @@ import {
   PreviewUrlsResponseSchema,
   ReadFileResponseSchema,
   ResumeResponseSchema,
+  ResizeSandboxResponseSchema,
   RollbackResponseSchema,
   RunCodeResponseSchema,
   CodeLanguagesResponseSchema,
@@ -254,6 +256,7 @@ export type ReadFileQuery = z.infer<typeof ReadFileQuerySchema>
 export type CreateSnapshotBody = z.infer<typeof CreateSnapshotBodySchema>
 export type AttachSandboxVolumeBody = z.infer<typeof AttachSandboxVolumeBodySchema>
 export type AttachSandboxVolumeBodyInput = z.input<typeof AttachSandboxVolumeBodySchema>
+export type ResizeSandboxBody = z.infer<typeof ResizeSandboxBodySchema>
 export type RollbackBody = z.infer<typeof RollbackBodySchema>
 export type ListSandboxesQuery = z.infer<typeof ListSandboxesQuerySchema>
 /**
@@ -363,6 +366,7 @@ export type RollbackResponse = z.infer<typeof RollbackResponseSchema>
 export type PauseResponse = z.infer<typeof PauseResponseSchema>
 export type ResumeResponse = z.infer<typeof ResumeResponseSchema>
 export type SandboxRefreshResponse = z.infer<typeof SandboxRefreshResponseSchema>
+export type ResizeSandboxResponse = z.infer<typeof ResizeSandboxResponseSchema>
 export type ForkSandboxResponse = z.infer<typeof ForkSandboxResponseSchema>
 export type SnapshotListItem = z.infer<typeof SnapshotListItemSchema>
 export type ListSnapshotsResponse = z.infer<typeof ListSnapshotsResponseSchema>
