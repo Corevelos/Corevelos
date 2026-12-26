@@ -94,6 +94,7 @@ Every number below comes from unedited logs and zero-dependency Python 3 harness
 ## Features
 
 - **MicroVM Sandboxes & Parallel Scale** — Boot dozens to hundreds of concurrent Linux VMs with live CPU/RAM sizing (`S`–`XXL`), WebSocket PTY terminals, file transfer/watch, and L7 egress policies. ([Parallel Evals](./docs/parallel-evals.md))
+- **Live CPU & Memory Resize** — Increase a running sandbox's CPU and memory in place without rebooting, through the REST API, CLI, SDKs, MCP, or Console. ([Live Resize](./docs/previews-and-lifecycle.md#live-cpu--memory-resize))
 - **Auto-Pause, Transparent Wake & Private Previews** — Freeze idle sandboxes automatically, wake transparently on incoming HTTP/SDK traffic, and share signed per-port preview URLs. ([Previews & Lifecycle](./docs/previews-and-lifecycle.md))
 - **Direct SSH Access** — Standard OpenSSH in the guest over CubeProxy's existing WebSocket route, with API-managed customer keys or short-lived ephemeral key grants; `ssh`/`scp`/`sftp` and local forwarding, baked into the first-party `corevelos-docker`, `corevelos-opencode`, and `corevelos-codex-cli` templates. ([SSH Access](./docs/ssh.md))
 - **Custom Templates, Snapshots & Volumes** — Build MicroVM templates from standard Docker/OCI images (with automatic guest-agent injection), roll back live snapshots, and mount persistent volumes across runs.
