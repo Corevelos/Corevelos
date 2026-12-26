@@ -155,11 +155,12 @@ test('OSS /mcp covers full VM networking, webhooks, snapshots, hosting, binding,
     // 1. Catalog count & strict tool registration
     const listed = await rpc('tools/list')
     const toolNames = new Set((listed.result.tools as Array<{ name: string }>).map((t) => t.name))
-    assert.equal(toolNames.size, 163)
+    assert.equal(toolNames.size, 164)
     for (const required of [
       'get_sandbox_summary',
       'list_sandbox_groups',
       'bulk_kill_sandboxes',
+      'resize_sandbox',
       'create_preview_token',
       'create_webhook',
       'rotate_webhook_secret',
@@ -195,6 +196,10 @@ test('OSS /mcp covers full VM networking, webhooks, snapshots, hosting, binding,
     })
     const sandboxId = String(created.sandboxId)
     try {
+      const resized = await callTool('resize_sandbox', { sandboxId, cpu: 2000, memory: 3072 })
+      assert.deepEqual(resized, { sandboxId, cpuCount: 2, memoryMB: 3072 })
+      await callToolExpectError('resize_sandbox', { sandboxId })
+
       const summary = await callTool('get_sandbox_summary')
       assert.ok(summary.activeCount >= 1 || summary.running >= 1)
 

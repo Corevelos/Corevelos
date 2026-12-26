@@ -300,6 +300,45 @@ const CORE_TOOLS: readonly CoreToolDef[] = [
     },
   },
   {
+    name: 'resize_sandbox',
+    description:
+      'Scale up a running sandbox CPU and/or memory in place. CPU is whole-vCPU millicores; memory is a 128 MiB-step MiB amount. Omit a dimension to keep it. Paused, busy, incapable or capacity-exhausted sandboxes fail with 409.',
+    readOnly: false,
+    profiles: ['agent', 'sandbox', 'full'],
+    inputSchema: {
+      sandboxId: z.string().min(1),
+      cpu: z
+        .number()
+        .int()
+        .min(1000)
+        .max(64000)
+        .refine((value) => value % 1000 === 0, 'cpu must be a whole vCPU multiple in millicores (e.g. 2000, 4000)')
+        .optional(),
+      memory: z
+        .number()
+        .int()
+        .min(128)
+        .max(262144)
+        .refine((value) => value % 128 === 0, 'memory must be a 128 MiB multiple')
+        .optional(),
+    },
+    run: async (args, callApi) => {
+      const cpu = typeof args.cpu === 'number' ? args.cpu : undefined
+      const memory = typeof args.memory === 'number' ? args.memory : undefined
+      if (cpu === undefined && memory === undefined) {
+        throw new Error('Specify cpu and/or memory; at least one target is required.')
+      }
+      return callApi(
+        'POST',
+        `/api/v1/sandboxes/${encodeURIComponent(String(args.sandboxId))}/resize`,
+        {
+          ...(cpu === undefined ? {} : { cpu }),
+          ...(memory === undefined ? {} : { memory }),
+        },
+      )
+    },
+  },
+  {
     name: 'fork_sandbox',
     description: 'Fork a running or paused sandbox into an independent copy.',
     readOnly: false,
