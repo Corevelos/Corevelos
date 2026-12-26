@@ -3,10 +3,10 @@
   "alias": "corevelos-rlvr-code",
   "title": "RLVR Verifiable Code Judge",
   "description": "CPU-only, high-concurrency, air-gap-ready SandboxFusion code judge for GRPO/RLVR, veRL, PipelineRL, and tool calling (13 CPU languages, verl#4074 fixed)",
-  "tag": "v1",
+  "tag": "v2",
   "platforms": "linux/amd64",
   "disk": "2G",
-  "ports": [49983, 8080],
+  "ports": [49983, 8080, 8081],
   "probePort": 49983,
   "probePath": "/health",
   "prePullImages": [],
@@ -14,6 +14,6 @@
     { "port": 49983, "path": "/health", "status": 204 },
     { "port": 8080, "path": "/v1/ping", "status": 200 }
   ],
-  "verifyCmd": "/opt/corevelos/rlvr-code/verify-rlvr.py",
-  "airgapVerifyCmd": "/opt/corevelos/rlvr-code/verify-rlvr.py --airgapped"
+  "verifyCmd": "/opt/corevelos/rlvr-code/verify-rlvr.py && /opt/corevelos/ssh/verify.sh",
+  "airgapVerifyCmd": "/opt/corevelos/rlvr-code/verify-rlvr.py --airgapped && /opt/corevelos/ssh/verify.sh"
 }

@@ -42,6 +42,8 @@ ENV DEBIAN_FRONTEND=noninteractive \
     RLVR_UVICORN_WORKERS=1 \
     PATH="/opt/sandbox-runtime/venv/bin:/usr/local/cargo/bin:/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
+ENV COREVELOS_SSH_ENTRYPOINT=/usr/local/bin/rlvr-entrypoint.sh
+
 # 1. Explicit CubeSandbox runtime binaries (envd 0.5.13 + tini)
 COPY --from=cube-base /usr/bin/tini /usr/bin/tini
 COPY --from=cube-base /usr/bin/envd /usr/bin/envd
@@ -69,6 +71,8 @@ RUN apt-get update -qq && apt-get install -y --no-install-recommends \
       libssl-dev \
       make \
       openjdk-21-jdk-headless \
+      openssh-client \
+      openssh-server \
       pkg-config \
       procps \
       sqlite3 \
@@ -214,7 +218,35 @@ ENV GOPROXY=off \
     npm_config_offline=true
 
 WORKDIR /root/sandbox
-EXPOSE 49983 8080
 
-ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/rlvr-entrypoint.sh"]
+# 12. Direct SSH access overlay: sshd on 127.0.0.1:22 + websocat WS->TCP on
+#     0.0.0.0:8081. Keys are provisioned into /root/.ssh/authorized_keys; the
+#     wrapper starts sshd/websocat then execs the RLVR entrypoint.
+ARG WEBSOCAT_VERSION=1.14.2
+ARG WEBSOCAT_SHA256=cd26f92cb507f620e2d54fe6e126f4dc191f3eee90f2b53bccf07eac0645ec84
+RUN set -eux; \
+    curl -fsSL --retry 3 --connect-timeout 15 --max-time 180 \
+      "https://github.com/vi/websocat/releases/download/v${WEBSOCAT_VERSION}/websocat.x86_64-unknown-linux-musl" \
+      -o /usr/local/bin/websocat; \
+    echo "${WEBSOCAT_SHA256}  /usr/local/bin/websocat" | sha256sum -c -; \
+    chmod 0755 /usr/local/bin/websocat; \
+    test -x /usr/local/bin/websocat; \
+    test "$(/usr/local/bin/websocat --version)" = "websocat ${WEBSOCAT_VERSION}"; \
+    rm -f /etc/ssh/ssh_host_*_key /etc/ssh/ssh_host_*_key.pub /etc/ssh/ssh_host_*_cert.pub; \
+    mkdir -p /run/sshd /opt/corevelos/ssh /root/.ssh; \
+    chmod 0755 /run/sshd; chmod 0700 /root/.ssh; \
+    touch /root/.ssh/authorized_keys; chmod 0600 /root/.ssh/authorized_keys
+
+COPY guest/00-corevelos-ssh.conf /etc/ssh/sshd_config.d/00-corevelos-ssh.conf
+COPY guest/corevelos-ssh-entrypoint.sh /usr/local/bin/corevelos-ssh-entrypoint.sh
+COPY guest/verify-ssh.sh /opt/corevelos/ssh/verify.sh
+
+RUN chmod 0755 /usr/local/bin/corevelos-ssh-entrypoint.sh /opt/corevelos/ssh/verify.sh \
+ && /usr/bin/ssh-keygen -A >/dev/null \
+ && /usr/sbin/sshd -t \
+ && rm -f /etc/ssh/ssh_host_*_key /etc/ssh/ssh_host_*_key.pub /etc/ssh/ssh_host_*_cert.pub \
+ && ! ls /etc/ssh/ssh_host_*_key >/dev/null 2>&1
+
+EXPOSE 49983 8080 8081
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/corevelos-ssh-entrypoint.sh"]
 CMD []

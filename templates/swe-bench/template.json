@@ -3,10 +3,10 @@
   "alias": "corevelos-swe-bench",
   "title": "SWE-bench / mini-swe-agent",
   "description": "Production SWE-bench MicroVM with mini-swe-agent 2.4.6, isolated Python 3.12 agent venv, Django testbed, and full SWE CLI toolchain",
-  "tag": "v1",
+  "tag": "v2",
   "platforms": "linux/amd64",
   "disk": "6G",
-  "ports": [49983],
+  "ports": [49983, 8081],
   "probePort": 49983,
   "probePath": "/health",
   "prePullImages": [
@@ -15,5 +15,5 @@
   "readyHttpChecks": [
     { "port": 49983, "path": "/health", "status": 204 }
   ],
-  "verifyCmd": "/opt/corevelos/swe-bench/verify-swe.py --check-network"
+  "verifyCmd": "/opt/corevelos/swe-bench/verify-swe.py --check-network && /opt/corevelos/ssh/verify.sh"
 }
