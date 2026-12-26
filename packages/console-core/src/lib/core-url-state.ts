@@ -101,6 +101,7 @@ export const WorkspaceSearchSchema = z.object({
       'desktop',
       'networking',
       'terminal',
+      'ssh',
       'files',
       'code',
       'processes',

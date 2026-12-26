@@ -58,6 +58,7 @@ services:
         condition: service_healthy
     ports:
       - "${COREVELOS_BIND:-127.0.0.1}:${PORT:-8787}:8787"
+      - "${SSH_GATEWAY_BIND:-127.0.0.1}:${SSH_GATEWAY_PUBLIC_PORT:-2222}:${SSH_GATEWAY_PORT:-2222}"
     env_file:
       - path: .env
         required: false

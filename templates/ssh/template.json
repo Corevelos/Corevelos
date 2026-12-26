@@ -1,0 +1,18 @@
+{
+  "slug": "ssh",
+  "alias": "corevelos-ssh",
+  "title": "SSH",
+  "description": "Minimal SSH-ready OpenSSH server MicroVM for gateway-authenticated SSH, scp/sftp, and port-forwarding access",
+  "tag": "v1",
+  "platforms": "linux/amd64",
+  "disk": "2G",
+  "ports": [49983, 22],
+  "probePort": 49983,
+  "probePath": "/health",
+  "prePullImages": [],
+  "readyHttpChecks": [
+    { "port": 49983, "path": "/health", "status": 204 }
+  ],
+  "verifyCmd": "/opt/corevelos/ssh/verify.sh",
+  "airgapVerifyCmd": "/opt/corevelos/ssh/verify.sh"
+}

@@ -15,10 +15,12 @@ Configure lifecycle behavior when creating a sandbox:
 }
 ```
 
-- **Activity tracking:** Real workspace operations (commands, code execution, PTY I/O, file reads/writes, active file-watch streams, and authorized preview requests) reset the idle timer. Passive metadata polls never reset it.
+- **Activity tracking:** Real workspace operations (commands, code execution, PTY I/O, file reads/writes, active file-watch streams, authorized preview requests, and authenticated SSH sessions) reset the idle timer. Passive metadata polls never reset it.
 - **Auth-Before-Wake:** Unauthenticated or unauthorized requests to a paused sandbox fail immediately (`401` / `403`) without waking the MicroVM.
 - **Single-flight resume:** Concurrent incoming preview or SDK requests coalesce into a single MicroVM resume call and expose measured wake time in `lastWakeLatencyMs` and `X-Corevelos-Wake-Ms`.
 - **Abandoned-paused reclaim:** `IdleLifecycleReaper` automatically reclaims paused sandboxes older than `pausedTtlSeconds` (default `DEFAULT_PAUSED_SANDBOX_TTL_SECONDS=604800`, `0` disables).
+
+SSH sessions follow the same lifecycle. Opening an SSH connection touches activity, and while the client connection is open the gateway refreshes it every `SSH_GATEWAY_ACTIVITY_INTERVAL_MS`. If a sandbox is paused and was created with `autoResume: true`, SSH authentication wakes it before opening the guest connection; without `autoResume`, authentication fails until the sandbox is resumed. See [SSH Access](./ssh.md).
 
 ## Private-by-Default Signed Preview URLs
 

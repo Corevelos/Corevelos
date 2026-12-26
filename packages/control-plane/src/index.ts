@@ -30,6 +30,10 @@ export {
 export * from './version.js'
 export * from './sandboxEnvdAuth.js'
 export * from './sandboxGateway.js'
+export * from './ssh/keys.js'
+export * from './ssh/store.js'
+export * from './ssh/types.js'
+export * from './ssh/gateway.js'
 
 // Ports
 export * from './ports/auth.js'

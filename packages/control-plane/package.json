@@ -57,11 +57,13 @@
     "fastify-type-provider-zod": "7.0.0",
     "ioredis": "6.0.0",
     "light-my-request": "6.6.0",
+    "ssh2": "1.17.0",
     "ws": "8.23.1"
   },
   "devDependencies": {
     "@types/node": "26.4.1",
     "@types/pg": "8.23.1",
+    "@types/ssh2": "1.15.6",
     "@types/ws": "8.18.1",
     "fastify": "5.12.7",
     "pg": "8.23.0",

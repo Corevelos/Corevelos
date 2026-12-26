@@ -4,6 +4,8 @@ import {
   CreateApiKeyResponseSchema,
   CreatePreviewTokenResponseSchema,
   CreateSnapshotResponseSchema,
+  CreateSshKeyResponseSchema,
+  CreateSshTokenResponseSchema,
   CreateWebhookResponseSchema,
   DeleteSnapshotResponseSchema,
   DeleteTemplateResponseSchema,
@@ -26,6 +28,8 @@ import {
   ListSandboxesResponseSchema,
   ListSchedulesResponseSchema,
   ListSnapshotsResponseSchema,
+  ListSshKeysResponseSchema,
+  ListSshTokensResponseSchema,
   ListTemplatesResponseSchema,
   ListVelosCredentialsResponseSchema,
   ListVelosMessagesResponseSchema,
@@ -44,6 +48,8 @@ import {
   RemoveFileResponseSchema,
   ResumeResponseSchema,
   RevokeApiKeyResponseSchema,
+  RevokeAllSshGrantsResponseSchema,
+  RevokeSshGrantResponseSchema,
   RollbackResponseSchema,
   RotateWebhookResponseSchema,
   RunCodeResponseSchema,
@@ -87,6 +93,8 @@ import {
   type CreateSandboxBodyInput,
   type CreateScheduleBody,
   type CreateSnapshotBody,
+  type CreateSshKeyBodyInput,
+  type CreateSshTokenBodyInput,
   type CreateTemplateBodyInput,
   type CreateTemplateFromSandboxBody,
   type CreateVelosCredentialBody,
@@ -495,6 +503,63 @@ export const coreApi = {
       method: 'POST',
       path: sandboxPath(sandboxId, '/preview-token'),
       body,
+      signal,
+    }),
+
+  // ── SSH gateway access ─────────────────────────────────────────────────
+  createSshToken: (sandboxId: string, body: CreateSshTokenBodyInput, signal?: AbortSignal) =>
+    apiRequest(CreateSshTokenResponseSchema, {
+      method: 'POST',
+      path: sandboxPath(sandboxId, '/ssh-tokens'),
+      body,
+      signal,
+    }),
+
+  listSshTokens: (sandboxId: string, signal?: AbortSignal) =>
+    apiRequest(ListSshTokensResponseSchema, {
+      path: sandboxPath(sandboxId, '/ssh-tokens'),
+      signal,
+    }),
+
+  revokeSshToken: (sandboxId: string, tokenId: string, signal?: AbortSignal) =>
+    apiRequest(RevokeSshGrantResponseSchema, {
+      method: 'DELETE',
+      path: sandboxPath(sandboxId, `/ssh-tokens/${encodeURIComponent(tokenId)}`),
+      signal,
+    }),
+
+  revokeAllSshTokens: (sandboxId: string, signal?: AbortSignal) =>
+    apiRequest(RevokeAllSshGrantsResponseSchema, {
+      method: 'DELETE',
+      path: sandboxPath(sandboxId, '/ssh-tokens'),
+      signal,
+    }),
+
+  createSshKey: (sandboxId: string, body: CreateSshKeyBodyInput, signal?: AbortSignal) =>
+    apiRequest(CreateSshKeyResponseSchema, {
+      method: 'POST',
+      path: sandboxPath(sandboxId, '/ssh-keys'),
+      body,
+      signal,
+    }),
+
+  listSshKeys: (sandboxId: string, signal?: AbortSignal) =>
+    apiRequest(ListSshKeysResponseSchema, {
+      path: sandboxPath(sandboxId, '/ssh-keys'),
+      signal,
+    }),
+
+  revokeSshKey: (sandboxId: string, keyId: string, signal?: AbortSignal) =>
+    apiRequest(RevokeSshGrantResponseSchema, {
+      method: 'DELETE',
+      path: sandboxPath(sandboxId, `/ssh-keys/${encodeURIComponent(keyId)}`),
+      signal,
+    }),
+
+  revokeAllSshKeys: (sandboxId: string, signal?: AbortSignal) =>
+    apiRequest(RevokeAllSshGrantsResponseSchema, {
+      method: 'DELETE',
+      path: sandboxPath(sandboxId, '/ssh-keys'),
       signal,
     }),
 

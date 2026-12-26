@@ -94,6 +94,32 @@ export const CoreEnvSchema = z.object({
   // ── API keys & scoped preview tokens ────────────────────────────────────
   API_KEY_PEPPER: z.string().min(16).default('dev-insecure-pepper-change-in-production'),
 
+  // ── SSH access gateway ───────────────────────────────────────────────────
+  /** Customer-facing SSH gateway. Disabled by default; set PUBLIC_HOST and enable to use. */
+  SSH_GATEWAY_ENABLED: booleanish(false),
+  SSH_GATEWAY_HOST: z.string().trim().min(1).default('0.0.0.0'),
+  SSH_GATEWAY_PORT: z.coerce.number().int().min(1).max(65535).default(2222),
+  /** Host clients should use in SSH commands (for example `ssh.corevelos.com`). */
+  SSH_GATEWAY_PUBLIC_HOST: z.string().trim().default(''),
+  /** Optional public port; defaults to SSH_GATEWAY_PORT. */
+  SSH_GATEWAY_PUBLIC_PORT: z
+    .preprocess(
+      (value) => (value === '' ? undefined : value),
+      z.coerce.number().int().min(1).max(65535).optional(),
+    ),
+  /** Guest account the gateway uses; SSH-ready templates allow root key login. */
+  SSH_GATEWAY_UPSTREAM_USER: z.string().trim().min(1).default('root'),
+  /** Guest port the template must expose to the node. */
+  SSH_GATEWAY_UPSTREAM_PORT: z.coerce.number().int().min(1).max(65535).default(22),
+  /** Optional dedicated gateway secret; falls back to API_KEY_PEPPER when unset. */
+  SSH_GATEWAY_SECRET: z.preprocess(
+    (value) => (value === '' ? undefined : value),
+    z.string().min(16).optional(),
+  ),
+  SSH_GATEWAY_AUTH_FAILURE_LIMIT: z.coerce.number().int().min(1).max(10_000).default(20),
+  SSH_GATEWAY_AUTH_FAILURE_WINDOW_MS: z.coerce.number().int().min(1_000).max(3_600_000).default(60_000),
+  SSH_GATEWAY_ACTIVITY_INTERVAL_MS: z.coerce.number().int().min(1_000).max(600_000).default(30_000),
+
   // ── Sandbox runtime (CubeSandbox / E2B-compatible) ──────────────────────
   E2B_DOMAIN: z.string().min(1).default('cube.app'),
   E2B_API_URL: z.string().url().default('http://127.0.0.1:3000'),
@@ -244,6 +270,9 @@ export function parseCoreConfig(source: NodeJS.ProcessEnv = process.env) {
     throw new Error(
       'VELOS_CREDENTIAL_LEASE_SECONDS must fit within the Velos sandbox timeout window, with at least six VELOS_REAPER_POLL_MS ticks per lease.',
     )
+  }
+  if (env.SSH_GATEWAY_ENABLED && env.SSH_GATEWAY_PUBLIC_HOST.length === 0) {
+    throw new Error('SSH_GATEWAY_PUBLIC_HOST must be set when SSH_GATEWAY_ENABLED is true.')
   }
   return {
     ...env,

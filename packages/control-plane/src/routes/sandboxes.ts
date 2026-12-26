@@ -4,11 +4,21 @@ import {
   BulkKillSandboxesResponseSchema,
   CreatePreviewTokenBodySchema,
   CreatePreviewTokenResponseSchema,
+  CreateSshKeyBodySchema,
+  CreateSshKeyResponseSchema,
+  CreateSshTokenBodySchema,
+  CreateSshTokenResponseSchema,
   CreateSandboxTokenBodySchema,
   CreateSandboxTokenResponseSchema,
   ExposedPortEndpointSchema,
+  ListSshKeysResponseSchema,
+  ListSshTokensResponseSchema,
   ListSandboxGroupsQuerySchema,
   ListSandboxGroupsResponseSchema,
+  RevokeAllSshGrantsResponseSchema,
+  RevokeSshGrantResponseSchema,
+  SshKeyParamsSchema,
+  SshTokenParamsSchema,
   SandboxQuotaSummaryResponseSchema,
 } from '@corevelos/contract'
 /**
@@ -394,6 +404,157 @@ const sandboxRoutes: FastifyPluginAsyncZod<SandboxRoutesOptions> = async (fastif
       reply.code(201)
       return result
     },
+  )
+
+  fastify.post(
+    '/:sandboxId/ssh-tokens',
+    {
+      schema: {
+        tags: TAGS,
+        security: SECURITY,
+        summary: 'Mint a short-lived SSH access token for a sandbox',
+        description:
+          'Creates a per-sandbox bearer credential used as the SSH username at the deployment SSH gateway. The plaintext token is returned once and only its SHA-256 hash is stored. Requires an SSH-ready template and a deployment with the SSH gateway enabled. Default TTL is 1 hour (max 24 hours).',
+        params: SandboxIdParamsSchema,
+        body: CreateSshTokenBodySchema,
+        response: {
+          201: CreateSshTokenResponseSchema,
+          403: ErrorResponseSchema,
+          ...ERRORS,
+        },
+      },
+    },
+    async (request, reply) => {
+      const result = await fastify.sandboxes.createSshToken(
+        requireUser(request),
+        request.params.sandboxId,
+        request.body,
+      )
+      reply.code(201)
+      return result
+    },
+  )
+
+  fastify.get(
+    '/:sandboxId/ssh-tokens',
+    {
+      schema: {
+        tags: TAGS,
+        security: SECURITY,
+        summary: 'List SSH access tokens for a sandbox',
+        description: 'Returns token metadata only; the plaintext token is never readable again after creation.',
+        params: SandboxIdParamsSchema,
+        response: { 200: ListSshTokensResponseSchema, 403: ErrorResponseSchema, ...ERRORS },
+      },
+    },
+    async (request) => fastify.sandboxes.listSshTokens(requireUser(request), request.params.sandboxId),
+  )
+
+  fastify.delete(
+    '/:sandboxId/ssh-tokens',
+    {
+      schema: {
+        tags: TAGS,
+        security: SECURITY,
+        summary: 'Revoke all SSH access tokens for a sandbox',
+        description: 'Revokes every token grant for the sandbox. Existing SSH sessions are closed only as their connections end.',
+        params: SandboxIdParamsSchema,
+        response: { 200: RevokeAllSshGrantsResponseSchema, 403: ErrorResponseSchema, ...ERRORS },
+      },
+    },
+    async (request) => fastify.sandboxes.revokeAllSshTokens(requireUser(request), request.params.sandboxId),
+  )
+
+  fastify.delete(
+    '/:sandboxId/ssh-tokens/:tokenId',
+    {
+      schema: {
+        tags: TAGS,
+        security: SECURITY,
+        summary: 'Revoke one SSH access token',
+        params: SshTokenParamsSchema,
+        response: { 200: RevokeSshGrantResponseSchema, 403: ErrorResponseSchema, ...ERRORS },
+      },
+    },
+    async (request) =>
+      fastify.sandboxes.revokeSshToken(
+        requireUser(request),
+        request.params.sandboxId,
+        request.params.tokenId,
+      ),
+  )
+
+  fastify.post(
+    '/:sandboxId/ssh-keys',
+    {
+      schema: {
+        tags: TAGS,
+        security: SECURITY,
+        summary: 'Authorize an OpenSSH public key for SSH access',
+        description:
+          'Authorizes a customer-owned OpenSSH public key for the sandbox. The SSH username for this grant is the sandbox id. Requires an SSH-ready template and a deployment with the SSH gateway enabled.',
+        params: SandboxIdParamsSchema,
+        body: CreateSshKeyBodySchema,
+        response: {
+          201: CreateSshKeyResponseSchema,
+          403: ErrorResponseSchema,
+          409: ErrorResponseSchema,
+          ...ERRORS,
+        },
+      },
+    },
+    async (request, reply) => {
+      const result = await fastify.sandboxes.createSshKey(
+        requireUser(request),
+        request.params.sandboxId,
+        request.body,
+      )
+      reply.code(201)
+      return result
+    },
+  )
+
+  fastify.get(
+    '/:sandboxId/ssh-keys',
+    {
+      schema: {
+        tags: TAGS,
+        security: SECURITY,
+        summary: 'List authorized SSH public keys for a sandbox',
+        params: SandboxIdParamsSchema,
+        response: { 200: ListSshKeysResponseSchema, 403: ErrorResponseSchema, ...ERRORS },
+      },
+    },
+    async (request) => fastify.sandboxes.listSshKeys(requireUser(request), request.params.sandboxId),
+  )
+
+  fastify.delete(
+    '/:sandboxId/ssh-keys',
+    {
+      schema: {
+        tags: TAGS,
+        security: SECURITY,
+        summary: 'Revoke all SSH public key grants for a sandbox',
+        params: SandboxIdParamsSchema,
+        response: { 200: RevokeAllSshGrantsResponseSchema, 403: ErrorResponseSchema, ...ERRORS },
+      },
+    },
+    async (request) => fastify.sandboxes.revokeAllSshKeys(requireUser(request), request.params.sandboxId),
+  )
+
+  fastify.delete(
+    '/:sandboxId/ssh-keys/:keyId',
+    {
+      schema: {
+        tags: TAGS,
+        security: SECURITY,
+        summary: 'Revoke one authorized SSH public key',
+        params: SshKeyParamsSchema,
+        response: { 200: RevokeSshGrantResponseSchema, 403: ErrorResponseSchema, ...ERRORS },
+      },
+    },
+    async (request) =>
+      fastify.sandboxes.revokeSshKey(requireUser(request), request.params.sandboxId, request.params.keyId),
   )
 
   fastify.delete(

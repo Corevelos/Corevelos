@@ -1,5 +1,6 @@
 export { ExposedPortEndpointSchema } from './responses.js'
 export { RootfsSizeSchema, formatRootfsSizeMib, parseRootfsSizeMib } from './requests.js'
+export * from './ssh.js'
 export * from './runtime.js'
 /**
  * `@corevelos/contract` — the wire contract for the Corevelos control plane.

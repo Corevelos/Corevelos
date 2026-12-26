@@ -13,7 +13,10 @@ Official open-source OCI definitions for Corevelos MicroVM templates, automatica
 | `opencode` | `ghcr.io/corevelos/templates/opencode:v1` | `corevelos-opencode` | `4G` | `3000, 4096, 4173, 5000, 5173, 8000, 8080, 8888, 49983` |
 | `postgres-17` | `ghcr.io/corevelos/templates/postgres-17:v1` | `corevelos-postgres-17` | `4G` | `49983, 5432, 6432` |
 | `rlvr-code` | `ghcr.io/corevelos/templates/rlvr-code:v1` | `corevelos-rlvr-code` | `2G` | `49983, 8080` |
+| `ssh` | `ghcr.io/corevelos/templates/ssh:v1` | `corevelos-ssh` | `2G` | `49983, 22` |
 | `swe-bench` | `ghcr.io/corevelos/templates/swe-bench:v1` | `corevelos-swe-bench` | `6G` | `49983` |
+
+The `ssh` template is the first-party SSH-ready image (`corevelos-ssh`): OpenSSH on `:22` with key-only authentication plus the unchanged envd `:49983` entrypoint. It pairs with the shared SSH gateway (see [SSH Access](../docs/ssh.md)). Other images can copy its `guest/` entrypoint and sshd drop-in as described in [`ssh/README.md`](ssh/README.md). The Cube runtime must run with `CUBE_API_ALLOW_GET_HOST_PORT=true` for the gateway to resolve exposed host ports.
 
 ## Registering a Published GHCR Template on CubeSandbox
 

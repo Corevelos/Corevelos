@@ -47,6 +47,8 @@ export const coreQueryKeys = {
     logsAll: (sandboxId: string) => ['sandboxes', 'logs', sandboxId] as const,
     network: (sandboxId: string) => ['sandboxes', 'network', sandboxId] as const,
     previewUrls: (sandboxId: string) => ['sandboxes', 'previewUrls', sandboxId] as const,
+    sshTokens: (sandboxId: string) => ['sandboxes', 'sshTokens', sandboxId] as const,
+    sshKeys: (sandboxId: string) => ['sandboxes', 'sshKeys', sandboxId] as const,
   },
 
   snapshots: {

@@ -58,6 +58,12 @@ console.info(`  • Auth mode     : ${config.COREVELOS_AUTH_MODE}`)
 console.info(
   `  • Sandbox proxy : ${transport.sandboxGateway?.address ?? '(host DNS)'} (*.${config.E2B_DOMAIN})`,
 )
+if (config.SSH_GATEWAY_ENABLED) {
+  const publicPort = config.SSH_GATEWAY_PUBLIC_PORT ?? config.SSH_GATEWAY_PORT
+  console.info(
+    `  • SSH gateway   : ${config.SSH_GATEWAY_PUBLIC_HOST}:${publicPort} (listening ${config.SSH_GATEWAY_HOST}:${config.SSH_GATEWAY_PORT})`,
+  )
+}
 if (app.templateSync.authFailed) {
   console.warn('  ──────────────────────────────────────────────────────────')
   console.warn(`  ! Runtime auth error: CubeAPI (${config.E2B_API_URL}) rejected E2B_API_KEY (HTTP 401/403).`)

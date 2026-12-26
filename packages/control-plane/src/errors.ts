@@ -55,6 +55,9 @@ export type ErrorCode =
   | 'upstream_rate_limited'
   | 'upstream_error'
   | 'network_policy_unconfirmed'
+  | 'ssh_gateway_unavailable'
+  | 'ssh_not_available'
+  | 'ssh_provisioning_failed'
   | 'internal_error'
 
 /** The only error body this service ever returns. */

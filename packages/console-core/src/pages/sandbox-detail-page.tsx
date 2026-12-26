@@ -9,6 +9,7 @@ import {
   FileCode,
   Globe,
   Info,
+  KeyRound,
   ListTree,
   Monitor,
   PackageX,
@@ -32,6 +33,7 @@ import { Inspector } from '../features/sandboxes/inspector'
 import { SandboxActionsMenu } from '../features/sandboxes/sandbox-actions'
 import { Lifetime, StateBadge } from '../features/sandboxes/sandbox-state'
 import { SnapshotsPanel } from '../features/sandboxes/snapshots-panel'
+import { SshAccessPanel } from '../features/sandboxes/ssh-access-panel'
 import { isNotFound } from '../lib/api/errors'
 import { useGuestRoots, useSandbox } from '../lib/api/core-hooks'
 import { truncateId } from '../lib/format'
@@ -104,6 +106,7 @@ const TABS: readonly { value: WorkspaceTab; label: string; icon: typeof Info }[]
   { value: 'desktop', label: 'Desktop', icon: Monitor },
   { value: 'metrics', label: 'Metrics', icon: Activity },
   { value: 'terminal', label: 'Terminal', icon: TerminalIcon },
+  { value: 'ssh', label: 'SSH', icon: KeyRound },
   { value: 'files', label: 'Files', icon: FileCode },
   { value: 'code', label: 'Run code', icon: CirclePlay },
   { value: 'processes', label: 'Processes', icon: ListTree },
@@ -396,6 +399,14 @@ export function SandboxDetailPage({
             <Suspense fallback={<PanelLoading />}>
               <ProcessesPanel sandboxId={sandbox.sandboxId} paused={paused} />
             </Suspense>
+          </TabsContent>
+
+          <TabsContent value="ssh" className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-5">
+            <SshAccessPanel
+              sandboxId={sandbox.sandboxId}
+              paused={paused}
+              autoResume={sandbox.autoResume}
+            />
           </TabsContent>
 
           <TabsContent value="metrics" className="flex min-h-0 flex-1 flex-col">
