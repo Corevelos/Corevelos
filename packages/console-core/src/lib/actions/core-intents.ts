@@ -14,6 +14,7 @@ import {
   MoveFileBodySchema,
   ProcessIdParamsSchema,
   RemoveFileQuerySchema,
+  ResizeSandboxBodySchema,
   RollbackBodySchema,
   SandboxIdParamsSchema,
   SandboxNetworkPolicySchema,
@@ -116,6 +117,7 @@ const {
  * `Record<string, unknown>`, which defeats the point of validating at all.
  */
 const ResumeInputSchema = SandboxIdParamsSchema.extend(ResumeBodySchema.shape)
+const ResizeInputSchema = z.intersection(SandboxIdParamsSchema, ResizeSandboxBodySchema)
 const ExtendInputSchema = SandboxIdParamsSchema.extend(SetTimeoutBodySchema.shape)
 const RefreshInputSchema = SandboxIdParamsSchema.extend(RefreshBodySchema.shape)
 const ForkInputSchema = SandboxIdParamsSchema.extend(ForkSandboxBodySchema.shape)
@@ -214,6 +216,20 @@ export const coreIntents = {
     resolveInput: (limits) => SandboxIdParamsSchema.extend(requestSchemasFor(limits).ResumeBodySchema.shape),
     label: (input) => `Resume ${short(input.sandboxId)}`,
     run: ({ sandboxId, ...body }, context) => api.resumeSandbox(sandboxId, body, context.signal),
+    invalidates: (input) => sandboxCaches(input.sandboxId),
+  }),
+
+  'sandbox.resize': defineIntent({
+    name: 'sandbox.resize',
+    input: ResizeInputSchema,
+    label: (input) => {
+      const targets = [
+        input.cpu === undefined ? null : `${input.cpu / 1000} vCPU`,
+        input.memory === undefined ? null : `${input.memory} MiB`,
+      ].filter((part): part is string => part !== null)
+      return `Resize ${short(input.sandboxId)} to ${targets.join(' / ')}`
+    },
+    run: ({ sandboxId, ...body }, context) => api.resizeSandbox(sandboxId, body, context.signal),
     invalidates: (input) => sandboxCaches(input.sandboxId),
   }),
 

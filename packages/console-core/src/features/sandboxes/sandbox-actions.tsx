@@ -8,6 +8,7 @@ import {
   CirclePlay,
   Clock,
   Copy,
+  Cpu,
   EllipsisVertical,
   GitFork,
   Trash2,
@@ -50,6 +51,7 @@ import { copyText } from '../../components/ui/copy-button'
 import { formatDuration, truncateId } from '../../lib/format'
 
 import { isEffectiveUnlimited, Lifetime } from './sandbox-state'
+import { ResizeSandboxDialog } from './resize-sandbox-dialog'
 
 /**
  * Every lifecycle operation on one sandbox, in one menu.
@@ -73,7 +75,7 @@ export function SandboxActionsMenu({
   triggerClassName?: string
 }) {
   const guardUsage = useUsageGuard()
-  const [dialog, setDialog] = useState<'none' | 'extend' | 'fork' | 'snapshot' | 'delete'>('none')
+  const [dialog, setDialog] = useState<'none' | 'extend' | 'resize' | 'fork' | 'snapshot' | 'delete'>('none')
 
   const pause = useAction('sandbox.pause')
   const resume = useAction('sandbox.resume')
@@ -87,6 +89,7 @@ export function SandboxActionsMenu({
   const busy = pause.isPending || resume.isPending || remove.isPending
   const paused = sandbox.state === 'paused'
   const pausing = sandbox.state === 'pausing'
+  const running = sandbox.state === 'running'
 
   return (
     <>
@@ -123,6 +126,18 @@ export function SandboxActionsMenu({
           <DropdownMenuItem onSelect={() => setDialog('extend')}>
             <Clock />
             Set runtime…
+          </DropdownMenuItem>
+
+          <DropdownMenuItem
+            disabled={!running}
+            title={running ? undefined : 'Resume the machine before resizing'}
+            onSelect={() => {
+              if (!running) return
+              setDialog('resize')
+            }}
+          >
+            <Cpu />
+            Resize CPU / memory…
           </DropdownMenuItem>
 
           <DropdownMenuItem
@@ -178,6 +193,12 @@ export function SandboxActionsMenu({
         sandbox={sandbox}
         open={dialog === 'extend'}
         onOpenChange={(next) => setDialog(next ? 'extend' : 'none')}
+      />
+
+      <ResizeSandboxDialog
+        sandbox={sandbox}
+        open={dialog === 'resize'}
+        onOpenChange={(next) => setDialog(next ? 'resize' : 'none')}
       />
 
       <ForkDialog

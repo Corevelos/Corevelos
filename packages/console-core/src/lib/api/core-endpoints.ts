@@ -46,6 +46,7 @@ import {
   ReadFileResponseSchema,
   RedeliverWebhookResponseSchema,
   RemoveFileResponseSchema,
+  ResizeSandboxResponseSchema,
   ResumeResponseSchema,
   RevokeApiKeyResponseSchema,
   RevokeAllSshGrantsResponseSchema,
@@ -112,6 +113,7 @@ import {
   type PrepareDockerTemplateBody,
   type PtyQueryInput,
   type RefreshBodyInput,
+  type ResizeSandboxBody,
   type ResumeBody,
   type RollbackBody,
   type RunCodeBodyInput,
@@ -261,6 +263,14 @@ export const coreApi = {
       method: 'POST',
       path: sandboxPath(sandboxId, '/pause'),
       body: {},
+      signal,
+    }),
+
+  resizeSandbox: (sandboxId: string, body: ResizeSandboxBody, signal?: AbortSignal) =>
+    apiRequest(ResizeSandboxResponseSchema, {
+      method: 'POST',
+      path: sandboxPath(sandboxId, '/resize'),
+      body,
       signal,
     }),
 

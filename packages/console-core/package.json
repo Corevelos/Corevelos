@@ -215,6 +215,7 @@
     "./lib/preferences": "./src/lib/preferences.ts",
     "./lib/preview-url": "./src/lib/preview-url.ts",
     "./lib/resource-history": "./src/lib/resource-history.ts",
+    "./lib/sandbox-resize": "./src/lib/sandbox-resize.ts",
     "./lib/schedules": "./src/lib/schedules.ts",
     "./lib/template-builder": "./src/lib/template-builder.ts",
     "./lib/template-guides": "./src/lib/template-guides.ts",
