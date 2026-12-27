@@ -121,6 +121,7 @@ export function parseOssConfig(source: NodeJS.ProcessEnv = process.env) {
     'SSH_ACCESS_WS_PORT',
     'SSH_ACCESS_PUBLIC_PORT',
     'SSH_ACCESS_USERNAME',
+    'SSH_ACCESS_AUTH_FAILURE_ALERT_THRESHOLD',
   ]) {
     if (normalized[key] !== undefined && normalized[key]!.trim() === '') {
       delete normalized[key]

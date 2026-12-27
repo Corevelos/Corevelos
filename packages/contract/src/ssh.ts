@@ -122,6 +122,31 @@ export const SshAccessEndpointSchema = z.object({
   proxyCommand: z.string(),
 })
 
+/** One accepted or failed SSH login observed in the guest sshd auth log. */
+export const SshAuthEventSchema = z.object({
+  event: z.enum(['accepted', 'failed']),
+  user: z.string().nullable(),
+  fingerprint: z.string().nullable(),
+  source: z.string().nullable(),
+  reason: z.string().nullable(),
+})
+
+/** SSH session/auth audit snapshot for one sandbox. */
+export const SshAccessAuditSchema = z.object({
+  sandboxId: z.string(),
+  username: z.string(),
+  activeSessions: z.number().int().nonnegative(),
+  accepted: z.number().int().nonnegative(),
+  failed: z.number().int().nonnegative(),
+  logAvailable: z.boolean(),
+  recent: z.array(SshAuthEventSchema),
+  alert: z.object({
+    threshold: z.number().int().min(1),
+    triggered: z.boolean(),
+  }),
+  checkedAt: z.string(),
+})
+
 export const ListSshTokensResponseSchema = z.object({
   items: z.array(SshTokenSummarySchema),
   /** Direct WebSocket SSH endpoint, when direct SSH access is enabled on this deployment. */
@@ -152,6 +177,8 @@ export type CreateSshKeyBody = z.infer<typeof CreateSshKeyBodySchema>
 export type CreateSshKeyBodyInput = z.input<typeof CreateSshKeyBodySchema>
 export type SshGatewayEndpoint = z.infer<typeof SshGatewayEndpointSchema>
 export type SshAccessEndpoint = z.infer<typeof SshAccessEndpointSchema>
+export type SshAuthEvent = z.infer<typeof SshAuthEventSchema>
+export type SshAccessAudit = z.infer<typeof SshAccessAuditSchema>
 export type SshTokenSummary = z.infer<typeof SshTokenSummarySchema>
 export type SshKeySummary = z.infer<typeof SshKeySummarySchema>
 export type CreateSshTokenResponse = z.infer<typeof CreateSshTokenResponseSchema>

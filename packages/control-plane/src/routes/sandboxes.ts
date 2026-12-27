@@ -18,6 +18,7 @@ import {
   ResizeSandboxBodySchema,
   RevokeAllSshGrantsResponseSchema,
   RevokeSshGrantResponseSchema,
+  SshAccessAuditSchema,
   SshKeyParamsSchema,
   SshTokenParamsSchema,
   SandboxQuotaSummaryResponseSchema,
@@ -568,6 +569,22 @@ const sandboxRoutes: FastifyPluginAsyncZod<SandboxRoutesOptions> = async (fastif
     },
     async (request) =>
       fastify.sandboxes.revokeSshKey(requireUser(request), request.params.sandboxId, request.params.keyId),
+  )
+
+  fastify.get(
+    '/:sandboxId/ssh-audit',
+    {
+      schema: {
+        tags: TAGS,
+        security: SECURITY,
+        summary: 'Read the SSH session and authentication audit snapshot for a sandbox',
+        description:
+          'Returns the active guest sshd session count and recent accepted/failed SSH login events parsed from the guest sshd auth log, plus alert state when failed logins reach the configured threshold. Requires direct SSH access and a running sandbox.',
+        params: SandboxIdParamsSchema,
+        response: { 200: SshAccessAuditSchema, 403: ErrorResponseSchema, 409: ErrorResponseSchema, ...ERRORS },
+      },
+    },
+    async (request) => fastify.sandboxes.getSshAccessAudit(requireUser(request), request.params.sandboxId),
   )
 
   fastify.delete(

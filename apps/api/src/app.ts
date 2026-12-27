@@ -490,6 +490,7 @@ export async function createOssApp(opts: CreateOssAppOptions = {}) {
         wsPort: config.SSH_ACCESS_WS_PORT,
         publicPort: config.SSH_ACCESS_PUBLIC_PORT,
         username: config.SSH_ACCESS_USERNAME,
+        authFailureAlertThreshold: config.SSH_ACCESS_AUTH_FAILURE_ALERT_THRESHOLD,
       }
     : undefined
   for (const record of await tokenStore.all()) {
@@ -587,6 +588,14 @@ export async function createOssApp(opts: CreateOssAppOptions = {}) {
       ...(startAdmission ? { startAdmission } : {}),
       billing: noopResourcePolicyHooks,
       audit,
+      sshMetrics: {
+        increment: (name, by = 1, attributes = {}) => {
+          if (otel.enabled) otel.incrementCounter(name, by, attributes)
+        },
+        gauge: (name, value, attributes = {}) => {
+          if (otel.enabled) otel.setGauge(name, value, attributes)
+        },
+      },
       onboarding,
       tokenStore,
       sshAccessStore,

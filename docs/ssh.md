@@ -30,7 +30,8 @@ ssh client ──ProxyCommand──▶ corevelos sandbox ssh-proxy <sandboxId>
                                    ▼
                     guest :8081 websocat ──▶ guest sshd :22
                                    │  OpenSSH public-key auth
-                                   └─ /root/.ssh/authorized_keys
+                                   ├─ /home/<username>/.ssh/authorized_keys  (non-root account)
+                                   └─ /root/.ssh/authorized_keys             (default root mode)
 ```
 
 1. The sandbox template runs OpenSSH on `:22` (only inside the guest) and a
@@ -51,9 +52,14 @@ ssh client ──ProxyCommand──▶ corevelos sandbox ssh-proxy <sandboxId>
    current node's mapped guest port. Restricted sandboxes enforce the
    per-sandbox traffic token before upgrading the connection.
 3. The control plane writes granted customer public keys (or short-lived
-   ephemeral token keys) into the guest's `/root/.ssh/authorized_keys` through
-   envd, as marked lines (`corevelos-ssh:<grantId>`, with optional
-   `expiry-time`). Revocation removes the marked line.
+   ephemeral token keys) into the configured guest account's
+   `authorized_keys` through envd, as marked lines
+   (`corevelos-ssh:<grantId>`, with optional `expiry-time`). The account is
+   `root` (`/root/.ssh/authorized_keys`) by default; a non-root
+   `SSH_ACCESS_USERNAME` (the managed cloud uses `corevelos`) is provisioned
+   in the guest on the first grant under `/home/<username>/.ssh/authorized_keys`
+   with passwordless sudo and `PermitRootLogin no`. Revocation removes the
+   marked line.
 4. OpenSSH in the guest authenticates the SSH client with that key. The API
    never proxies SSH payloads; traffic is encrypted end-to-end between the SSH
    client and the guest `sshd`. Grant revocation removes marked keys and sends
@@ -69,7 +75,7 @@ forwarding (`ssh -L`), shell, exec, and SFTP subsystem are supported.
 
 1. **CubeProxy wildcard DNS/TLS** for `*.<E2B_DOMAIN>` (already required for
    envd and previews). No new record is needed.
-2. **SSH-ready template:** runs `sshd` on `22` (key-only root auth), an
+2. **SSH-ready template:** runs `sshd` on `22` (key-only auth for the configured
    OpenSSH WebSocket bridge on `8081`, exposes `8081` (alongside its normal
    ports, including `49983`), and keeps `envd` on `49983`. The first-party
    `base`, `docker`, `opencode`, `codex-cli`, `swe-bench`, `rlvr-code`,
@@ -90,6 +96,11 @@ forwarding (`ssh -L`), shell, exec, and SFTP subsystem are supported.
    # SSH_ACCESS_WS_PORT=8081
    # SSH_ACCESS_PUBLIC_PORT=443
    # SSH_ACCESS_USERNAME=root
+   # Non-root login account (managed cloud: corevelos). Created in the guest on
+   # first SSH grant with passwordless sudo; root key login is disabled.
+   # SSH_ACCESS_USERNAME=corevelos
+   # Failed-login alert threshold for GET /ssh-audit (default 5).
+   # SSH_ACCESS_AUTH_FAILURE_ALERT_THRESHOLD=5
    ```
 
    `E2B_DOMAIN`, `CUBE_SANDBOX_GATEWAY=dns`, and the normal wildcard
@@ -142,13 +153,15 @@ forwarding (`ssh -L`), shell, exec, and SFTP subsystem are supported.
 
    ssh -i ~/.ssh/id_ed25519 \
      -o ProxyCommand='corevelos sandbox ssh-proxy <sandboxId>' \
-     root@<sandboxId>
+     <ssh-user>@<sandboxId>
    ```
 
    `ssh-proxy` fetches the sandbox's WSS endpoint and traffic token with your
    normal CLI session/API key and pipes stdio as binary WebSocket frames. The
    SSH destination hostname (`<sandboxId>`) is only a label for the
-   `ProxyCommand`; `root` is the template guest account. For `scp`, `sftp`, and
+   `ProxyCommand`; `<ssh-user>` is the `username` returned by the grant
+   response (`corevelos` on the managed cloud, `root` on the default
+   self-hosted root mode). For `scp`, `sftp`, and
    IDE Remote-SSH, use the same `ProxyCommand` (and `-i` key) with your own
    `known_hosts`. The create-token/create-key response includes the sandbox's
    `hostKey` (`ssh-ed25519 ...`); pin it as `<sandboxId> <hostKey>` (or use
@@ -174,7 +187,8 @@ forwarding (`ssh -L`), shell, exec, and SFTP subsystem are supported.
    - `host` — `<wsPort>-<sandboxId>.<E2B_DOMAIN>` (for example
      `8081-abc123.sandbox.example.com`)
    - `port` — public WSS port (default `443`)
-   - `username` — guest account (`root`)
+   - `username` — guest account (`SSH_ACCESS_USERNAME`; `corevelos` on the
+     managed cloud, `root` by default)
    - `proxyCommand` — `corevelos sandbox ssh-proxy <sandboxId>`
    - `command` — `corevelos sandbox ssh <sandboxId>`
 
@@ -183,7 +197,7 @@ forwarding (`ssh -L`), shell, exec, and SFTP subsystem are supported.
    ```bash
    ssh -i ./sandbox-key \
      -o ProxyCommand='corevelos sandbox ssh-proxy <sandboxId>' \
-     root@<sandboxId>
+     <ssh-user>@<sandboxId>
    ```
 
    `POST /ssh-keys` returns `{record, host, port, username, proxyCommand,
@@ -217,12 +231,16 @@ All routes require normal ownership/auth and are under
 | `GET /ssh-keys` | — | `200` `{ items, sshAccess?: {...} }` |
 | `DELETE /ssh-keys/{keyId}` | — | `200` `{ "revoked": true }` |
 | `DELETE /ssh-keys` | — | `200` `{ "revoked": <count> }` |
+| `GET /ssh-audit` | — | `200` `{ sandboxId, username, activeSessions, accepted, failed, logAvailable, recent[], alert: { threshold, triggered }, checkedAt }` |
 
 Grant summary fields are `id`, `sandboxId`, `label`, `createdAt`, `expiresAt`,
 `revokedAt`, `lastUsedAt`, and `active`. Token private keys are returned only
 by `POST /ssh-tokens`; the database stores only a hash and the public key
 fingerprint. Key grants keep the canonical public key and fingerprint. Scoped
 single-sandbox browser tokens (`cvs_...`) cannot mint or list SSH grants.
+`GET /ssh-audit` is read-only and requires a running sandbox (409
+`sandbox_paused` while paused); it returns the active guest sshd session count
+and parsed recent accepted/failed login events from the guest sshd auth log.
 
 ### SDK and MCP surfaces
 
@@ -279,25 +297,44 @@ single-sandbox browser tokens (`cvs_...`) cannot mint or list SSH grants.
   command that kills session `sshd` processes (`sshd: <user> ...`), leaving
   the `[listener]` running.
 - **No platform-derived guest keys:** the API never writes a deployment-derived
-  root key into guests. It writes only a granted customer public key or an
+  guest account key into guests. It writes only a granted customer public key or an
   ephemeral token public key, marked `corevelos-ssh:<grantId>`, and removes it
   on revoke. There is no `SSH_GATEWAY_SECRET` or key derived from
   `API_KEY_PEPPER` in this path.
+- **Non-root SSH account (managed cloud):** with
+  `SSH_ACCESS_USERNAME=corevelos`, the first direct SSH grant provisions the
+  account in the guest: `useradd -m`, `sudo` installed through the template's
+  apt if missing, `/etc/sudoers.d/90-corevelos` (`NOPASSWD:ALL`), an empty
+  `/home/corevelos/.ssh/authorized_keys`, and migration of any existing
+  `/root/.ssh/authorized_keys` lines so pre-rollout grants keep working under
+  the new account. Active `PermitRootLogin` settings are rewritten to `no`
+  (new root logins are refused), the listener is restarted with the validated
+  config, and a `/etc/ssh/.corevelos-nonroot-user-v1` marker makes later
+  grants no-ops. Existing authenticated root sessions survive until revoked
+  or disconnected; pause/resume keeps the account, sudoers and marker in the
+  rootfs. Templates need `useradd` and `apt`/`apt-get` (all first-party and
+  committed catalog templates do).
 - **Guest sshd hardening:** key-only authentication, no Linux password/PAM,
-  root `prohibit-password`, no agent/X11/remote forwarding, local forwarding
-  only, `StrictModes yes`, `PermitUserEnvironment no`, bounded auth tries and
-  login grace; the template snapshot carries a build-time host key only until
-  the first SSH grant, when the control plane rotates it to a unique
-  per-sandbox key (the image itself bakes no keys).
+  root key login disabled in non-root mode (`prohibit-password` in default
+  root mode), no agent/X11/remote forwarding, local forwarding only,
+  `StrictModes yes`, `PermitUserEnvironment no`; non-root provisioning applies
+  `MaxAuthTries 3`, `LoginGraceTime 20`, and `MaxStartups 10:30:60` where the
+  image sets no explicit value. The template snapshot carries a build-time
+  host key only until the first SSH grant, when the control plane rotates it
+  to a unique per-sandbox key (the image itself bakes no keys).
 - **Edge gates:** restricted sandboxes require the CubeProxy traffic token for
   the WSS handshake (as for every exposed port). Do not share that token or
   `cvs_...` browser tokens. Sandboxes with public exposure allow the WSS
   endpoint without the token; SSH auth is still required by the guest.
 - **Credentials:** token private keys are shown once; store them like
   passwords and prefer ephemeral one-shot sessions or your own public keys.
-  Customer private keys never reach Corevelos. Token/key grant creation and
-  revocation are audit-logged (`sandbox.ssh_token.*`, `sandbox.ssh_key.*`);
-  SSH session contents are not visible to the platform.
+  Customer private keys never reach Corevelos. Token/key grant creation,
+  revocation, non-root user provisioning, host-key rotation, session
+  termination and audit reads are audit-logged (`sandbox.ssh_token.*`,
+  `sandbox.ssh_key.*`, `sandbox.ssh_user.provision`,
+  `sandbox.ssh_host_key.rotate`, `sandbox.ssh_session.terminate` with the
+  terminated count, `sandbox.ssh_audit.read`); SSH session contents are not
+  visible to the platform.
 - **Host identity:** guest host keys start from the template snapshot but the
   control plane rotates them **per sandbox** on the first SSH grant
   (`ssh-keygen -A`, old `sshd` replaced after validation, marker stored in the
@@ -309,8 +346,20 @@ single-sandbox browser tokens (`cvs_...`) cannot mint or list SSH grants.
   `<sandboxId> <hostKey>` from the grant response. TLS to the sandbox domain
   is terminated at the Corevelos edge (wildcard certificate); the WSS hop is
   gated by the per-sandbox traffic token for restricted sandboxes.
-- **Rate limiting:** guest `sshd` enforces limited authentication attempts
-  (`MaxAuthTries`, `LoginGraceTime`) and the Cloudflare/CubeProxy edge gates
+- **Audit & metrics:** `GET /sandboxes/{sandboxId}/ssh-audit` reports active
+  sessions and the last 20 `Accepted publickey` / `Failed ...` events parsed
+  from the guest sshd log tail (usernames, key fingerprints, sshd-observed
+  source; in the direct-WSS topology sshd sees the guest loopback bridge).
+  When `failed` reaches `SSH_ACCESS_AUTH_FAILURE_ALERT_THRESHOLD` (default 5)
+  the API logs a warning and sets `alert.triggered`. Low-cardinality OTel
+  metrics: `corevelos.ssh.grants.created`, `corevelos.ssh.grants.revoked`,
+  `corevelos.ssh.sessions.terminated`, `corevelos.ssh.host_keys.rotated`,
+  `corevelos.ssh.users.provisioned`, `corevelos.ssh.provision.failures`,
+  `corevelos.ssh.active_sessions` (gauge), `corevelos.ssh.auth_failed_recent`
+  (gauge), `corevelos.ssh.auth.alerts`.
+- **Rate limiting:** guest `sshd` enforces `MaxAuthTries 3`,
+  `LoginGraceTime 20`, and `MaxStartups 10:30:60` in non-root mode, failed
+  logins raise the audit alert above, and the Cloudflare/CubeProxy edge gates
   connection floods; there is no API-process SSH listener or per-IP gateway
   bucket to size.
 - **Forwarding boundary:** `ssh -L` uses the guest sshd's local forwarding to
@@ -428,9 +477,11 @@ a snapshot instead of a Dockerfile:
   The prebuilt catalog templates ship as committed snapshots with the overlay
   on Node2; prebuilt images that have not been converted fail fast with
   `ssh_provisioning_failed`.
-- Guest login account is the configured root account (`SSH_ACCESS_USERNAME`,
-  default `root`); other guest users need matching template `authorized_keys`
-  setup.
+- Guest login account is `SSH_ACCESS_USERNAME` (default `root`; managed cloud
+  `corevelos`). Non-root mode provisions the account dynamically on first
+  grant (requires `useradd`, and `apt`/`apt-get` when `sudo` is not already in
+  the image) and rewrites `PermitRootLogin` in the guest. Custom images that
+  lack those tools fail provisioning with `ssh_provisioning_failed`.
 - Per-sandbox host keys are rotated on the first SSH grant; sandboxes that
   have never been granted SSH still serve the template snapshot's bootstrap
   key. On older APIs/templates without `hostKey`, use

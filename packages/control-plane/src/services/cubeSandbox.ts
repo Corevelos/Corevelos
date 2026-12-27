@@ -67,6 +67,7 @@ import type {
   PrepareDockerTemplateBody,
   RevokeAllSshGrantsResponse,
   RevokeSshGrantResponse,
+  SshAccessAudit,
   SshAccessEndpoint,
   SshKeySummary,
   SshTokenSummary,
@@ -717,6 +718,12 @@ const TEMPLATE_BUILD_MAX_SECONDS = 20 * 60
 /** Build disk headroom (MiB) passed to StartAdmission for template-build VMs (matches hosted source builds: 10 GiB). */
 const TEMPLATE_BUILD_STORAGE_MIB = 10 * 1024
 
+/** Optional low-cardinality SSH access metrics sink (OTel in production). Telemetry faults are swallowed. */
+export interface SshAccessMetricsRecorder {
+  increment(name: string, by?: number, attributes?: Record<string, string | number | boolean>): void
+  gauge?(name: string, value: number, attributes?: Record<string, string | number | boolean>): void
+}
+
 export interface CubeSandboxServiceOptions {
   captureTemplate?: TemplateCapture
   /** Max concurrent disposable template-build VMs across the node (default 1, matching hosted source builds). */
@@ -831,6 +838,8 @@ export interface CubeSandboxServiceOptions {
    * the legacy gateway branch is bypassed.
    */
   sshAccess?: SshAccessServiceConfig
+  /** Optional metrics recorder for SSH grant/session/auth lifecycle counts and gauges. */
+  sshMetrics?: SshAccessMetricsRecorder
 }
 
 function sshShellQuote(value: string): string {
@@ -862,6 +871,20 @@ function sshAccessMarker(grantId: string): string {
   return `corevelos-ssh:${grantId}`
 }
 
+/**
+ * Guest home for the configured SSH login account. `root` keeps `/root`; any
+ * other account is created with `useradd -m` under `/home/<username>`.
+ */
+function sshGuestHome(username: string): string {
+  return username === 'root' ? '/root' : `/home/${username}`
+}
+
+/** Ownership lines for non-root guest SSH files; empty for root (preserves root commands verbatim). */
+function sshGuestOwnership(username: string, home: string): string[] {
+  if (username === 'root') return []
+  return [`chown ${username}:${username} ${home}/.ssh ${home}/.ssh/authorized_keys`]
+}
+
 /** OpenSSH `expiry-time` option timestamp: UTC `YYYYMMDDHHMMSS`. */
 function sshAuthorizedKeysExpiry(ms: number): string {
   const date = new Date(ms)
@@ -881,43 +904,47 @@ function sshAuthorizedKeyLine(publicKey: string, grantId: string, expiresAt: num
 }
 
 /**
- * Idempotently authorize one key line in root's authorized_keys.
+ * Idempotently authorize one key line in the login account's authorized_keys.
  *
  * Any prior line carrying the same grant marker is dropped first, so a retry
  * never leaves a stale duplicate; unrelated lines are preserved. `grep` exit
  * code 1 means "no line matched" and is not an error; any higher status aborts
  * the shell before the file is rewritten.
  */
-function sshAuthorizedKeysAddCommand(line: string, marker: string): string {
+function sshAuthorizedKeysAddCommand(line: string, marker: string, username = 'root'): string {
   const quotedLine = sshShellQuote(line)
   const quotedMarker = sshShellQuote(marker)
+  const home = sshGuestHome(username)
   return [
     'set -e',
     'umask 077',
-    'mkdir -p /root/.ssh',
-    'chmod 700 /root/.ssh',
-    'touch /root/.ssh/authorized_keys',
-    'chmod 600 /root/.ssh/authorized_keys',
-    `status=0; grep -vF -e ${quotedMarker} /root/.ssh/authorized_keys > /root/.ssh/authorized_keys.tmp || status=$?`,
-    'if [ "$status" -gt 1 ]; then rm -f /root/.ssh/authorized_keys.tmp; exit "$status"; fi',
-    'cat /root/.ssh/authorized_keys.tmp > /root/.ssh/authorized_keys',
-    'rm -f /root/.ssh/authorized_keys.tmp',
-    `printf '%s\\n' ${quotedLine} >> /root/.ssh/authorized_keys`,
+    `mkdir -p ${home}/.ssh`,
+    `chmod 700 ${home}/.ssh`,
+    `touch ${home}/.ssh/authorized_keys`,
+    `chmod 600 ${home}/.ssh/authorized_keys`,
+    ...sshGuestOwnership(username, home),
+    `status=0; grep -vF -e ${quotedMarker} ${home}/.ssh/authorized_keys > ${home}/.ssh/authorized_keys.tmp || status=$?`,
+    `if [ "$status" -gt 1 ]; then rm -f ${home}/.ssh/authorized_keys.tmp; exit "$status"; fi`,
+    `cat ${home}/.ssh/authorized_keys.tmp > ${home}/.ssh/authorized_keys`,
+    `rm -f ${home}/.ssh/authorized_keys.tmp`,
+    `printf '%s\\n' ${quotedLine} >> ${home}/.ssh/authorized_keys`,
   ].join('\n')
 }
 
 /** Remove every authorized_keys line matching one of `markers`, preserving unrelated lines. */
-function sshAuthorizedKeysRemoveMarkersCommand(markers: readonly string[]): string {
+function sshAuthorizedKeysRemoveMarkersCommand(markers: readonly string[], username = 'root'): string {
   const patterns = markers.map((marker) => `-e ${sshShellQuote(marker)}`).join(' ')
+  const home = sshGuestHome(username)
   return [
     'set -e',
     'umask 077',
-    'if [ -f /root/.ssh/authorized_keys ]; then',
+    `if [ -f ${home}/.ssh/authorized_keys ]; then`,
     '  status=0',
-    `  grep -vF ${patterns} /root/.ssh/authorized_keys > /root/.ssh/authorized_keys.tmp || status=$?`,
-    '  if [ "$status" -gt 1 ]; then rm -f /root/.ssh/authorized_keys.tmp; exit "$status"; fi',
-    '  cat /root/.ssh/authorized_keys.tmp > /root/.ssh/authorized_keys',
-    '  rm -f /root/.ssh/authorized_keys.tmp',
+    `  grep -vF ${patterns} ${home}/.ssh/authorized_keys > ${home}/.ssh/authorized_keys.tmp || status=$?`,
+    `  if [ "$status" -gt 1 ]; then rm -f ${home}/.ssh/authorized_keys.tmp; exit "$status"; fi`,
+    `  cat ${home}/.ssh/authorized_keys.tmp > ${home}/.ssh/authorized_keys`,
+    `  rm -f ${home}/.ssh/authorized_keys.tmp`,
+    ...sshGuestOwnership(username, home).map((line) => `  ${line}`),
     'fi',
   ].join('\n')
 }
@@ -931,6 +958,7 @@ function sshAuthorizedKeysRemoveMarkersCommand(markers: readonly string[]): stri
  */
 function sshTerminateActiveSessionsCommand(): string {
   return [
+    '# corevelos-ssh-terminate',
     'list=""',
     'for p in /proc/[0-9]*; do',
     '  pid=${p#/proc/}',
@@ -955,7 +983,11 @@ function sshTerminateActiveSessionsCommand(): string {
     '    esac',
     '  done',
     'done',
-    'for pid in $list; do kill "$pid" 2>/dev/null || true; done',
+    'count=0',
+    'for pid in $list; do',
+    '  if kill "$pid" 2>/dev/null; then count=$((count+1)); fi',
+    'done',
+    `printf 'COREVELOS_SSH_TERMINATED=%s\\n' "$count"`,
   ].join('\n')
 }
 
@@ -969,9 +1001,11 @@ function sshTerminateActiveSessionsCommand(): string {
  */
 function sshHostKeyEnsureCommand(): string {
   return [
+    '# corevelos-ssh-hostkey',
     'set -e',
     'umask 077',
     'MARK=/etc/ssh/.corevelos-hostkey-v1',
+    'rotated=0',
     'if [ ! -f "$MARK" ]; then',
     '  rm -f /etc/ssh/ssh_host_*_key /etc/ssh/ssh_host_*_key.pub /etc/ssh/ssh_host_*_cert.pub',
     '  /usr/bin/ssh-keygen -A >/dev/null',
@@ -992,9 +1026,244 @@ function sshHostKeyEnsureCommand(): string {
     '  done',
     '  [ "$ok" = "1" ]',
     '  touch "$MARK"',
+    '  rotated=1',
     'fi',
+    `printf 'COREVELOS_SSH_HOSTKEY_ROTATED=%s\\n' "$rotated"`,
     'cat /etc/ssh/ssh_host_ed25519_key.pub',
   ].join('\n')
+}
+
+/**
+ * Provision the non-root login account once per sandbox on its first direct
+ * SSH grant, without rebuilding templates:
+ * - creates `<username>` with `useradd -m`, installs `sudo` through the
+ *   template's package manager when missing (Base images ship without sudo),
+ *   and grants passwordless sudo (`/etc/sudoers.d/90-corevelos`);
+ * - creates `/home/<username>/.ssh/authorized_keys` and migrates any existing
+ *   `/root/.ssh/authorized_keys` lines (pre-rollout root grants keep working
+ *   under the new account);
+ * - rewrites active `PermitRootLogin` settings to `no`, applies conservative
+ *   auth-failure hardening (`MaxAuthTries 3`, `LoginGraceTime 20`,
+ *   `MaxStartups 10:30:60`) where unset, validates with `sshd -t`, and
+ *   restarts the listener with the validated config (existing sessions are
+ *   not killed here; fresh sandboxes are restarted again by host-key rotation).
+ * Prints `COREVELOS_SSH_USER=1` when provisioning ran, `=0` when the marker
+ * and account were already present.
+ */
+function sshNonRootUserEnsureCommand(username: string): string {
+  const home = sshGuestHome(username)
+  return [
+    '# corevelos-ssh-user-ensure',
+    'set -eu',
+    'umask 022',
+    `USER=${sshShellQuote(username)}`,
+    `HOME_DIR=${sshShellQuote(home)}`,
+    'MARK=/etc/ssh/.corevelos-nonroot-user-v1',
+    'if [ -f "$MARK" ] && [ "$(cat "$MARK" 2>/dev/null || true)" = "$USER" ] && id -u "$USER" >/dev/null 2>&1; then',
+    '  echo COREVELOS_SSH_USER=0',
+    '  exit 0',
+    'fi',
+    'if ! id -u "$USER" >/dev/null 2>&1; then',
+    '  if command -v useradd >/dev/null 2>&1; then',
+    '    useradd -m -U -d "$HOME_DIR" -s /bin/bash "$USER" >/dev/null 2>&1 || useradd -m -d "$HOME_DIR" -s /bin/bash "$USER"',
+    '  else',
+    '    echo "corevelos: useradd is unavailable; cannot provision the SSH user" >&2',
+    '    exit 1',
+    '  fi',
+    'fi',
+    'if ! command -v sudo >/dev/null 2>&1; then',
+    '  if command -v apt-get >/dev/null 2>&1; then',
+    '    DEBIAN_FRONTEND=noninteractive apt-get update -qq',
+    '    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends sudo',
+    '  elif command -v apt >/dev/null 2>&1; then',
+    '    DEBIAN_FRONTEND=noninteractive apt update -qq',
+    '    DEBIAN_FRONTEND=noninteractive apt install -y -qq --no-install-recommends sudo',
+    '  else',
+    '    echo "corevelos: sudo is missing and apt is unavailable" >&2',
+    '    exit 1',
+    '  fi',
+    'fi',
+    'mkdir -p /etc/sudoers.d',
+    `printf '%s ALL=(ALL) NOPASSWD:ALL\\n' "$USER" > /etc/sudoers.d/90-corevelos`,
+    'chmod 440 /etc/sudoers.d/90-corevelos',
+    'if command -v visudo >/dev/null 2>&1; then visudo -cf /etc/sudoers.d/90-corevelos >/dev/null; fi',
+    `install -d -m 700 -o "$USER" -g "$USER" ${home}/.ssh`,
+    `AK=${home}/.ssh/authorized_keys`,
+    'touch "$AK"',
+    'chmod 600 "$AK"',
+    'chown "$USER:$USER" "$AK"',
+    '# Migrate existing root grants so pre-rollout keys keep working as the new account.',
+    'if [ -f /root/.ssh/authorized_keys ]; then',
+    '  while IFS= read -r line || [ -n "$line" ]; do',
+    '    [ -n "$line" ] || continue',
+    `    grep -qxF "$line" "$AK" || printf '%s\\n' "$line" >> "$AK"`,
+    '  done < /root/.ssh/authorized_keys',
+    '  chown "$USER:$USER" "$AK"',
+    'fi',
+    '# Disable root login for new SSH sessions; first-value-wins means active lines are rewritten in place.',
+    'found=0',
+    'for f in /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf; do',
+    '  [ -f "$f" ] || continue',
+    `  if grep -qE '^[[:space:]]*PermitRootLogin[[:space:]]' "$f"; then`,
+    `    sed -i -E 's/^[[:space:]]*PermitRootLogin[[:space:]].*/PermitRootLogin no/' "$f"`,
+    '    found=1',
+    '  fi',
+    'done',
+    'mkdir -p /etc/ssh/sshd_config.d',
+    'if [ "$found" = "0" ]; then',
+    `  printf 'PermitRootLogin no\\n' >> /etc/ssh/sshd_config.d/99-corevelos-nonroot.conf`,
+    'fi',
+    '# Conservative auth-failure hardening (rate limits) where the image sets no explicit value.',
+    'replace_setting() {',
+    '  key="$1"; val="$2"; replaced=0',
+    '  for f in /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf; do',
+    '    [ -f "$f" ] || continue',
+    `    if grep -qE "^[[:space:]]*\${key}[[:space:]]" "$f"; then`,
+    `      sed -i -E "s/^[[:space:]]*\${key}[[:space:]].*/\${key} \${val}/" "$f"`,
+    '      replaced=1',
+    '    fi',
+    '  done',
+    `  if [ "$replaced" = "0" ]; then printf '%s %s\\n' "$key" "$val" >> /etc/ssh/sshd_config.d/99-corevelos-nonroot.conf; fi`,
+    '}',
+    'replace_setting MaxAuthTries 3',
+    'replace_setting LoginGraceTime 20',
+    'replace_setting MaxStartups 10:30:60',
+    '/usr/sbin/sshd -t',
+    '# Restart only the listener; existing authenticated sessions survive until revoked.',
+    'for p in /proc/[0-9]*; do',
+    '  pid=${p#/proc/}',
+    '  [ "$pid" = "$$" ] && continue',
+    '  cmd=$(tr "\\000" " " < "$p/cmdline" 2>/dev/null || true)',
+    '  case "$cmd" in',
+    '    *"[listener]"*) kill "$pid" 2>/dev/null || true ;;',
+    '  esac',
+    'done',
+    'i=0',
+    'while [ "$i" -lt 30 ] && grep -qiE ":0016 [0-9A-F]+:[0-9A-F]+ 0A " /proc/net/tcp /proc/net/tcp6 2>/dev/null; do sleep 0.1; i=$((i+1)); done',
+    'setsid /usr/sbin/sshd -D -e >>/var/log/corevelos-sshd.log 2>&1 </dev/null &',
+    'i=0; ok=0',
+    'while [ "$i" -lt 50 ]; do',
+    '  if grep -qiE ":0016 [0-9A-F]+:[0-9A-F]+ 0A " /proc/net/tcp /proc/net/tcp6 2>/dev/null; then ok=1; break; fi',
+    '  sleep 0.1; i=$((i+1))',
+    'done',
+    '[ "$ok" = "1" ]',
+    `printf '%s\\n' "$USER" > "$MARK"`,
+    'echo COREVELOS_SSH_USER=1',
+  ].join('\n')
+}
+
+/**
+ * Read-only guest SSH audit snapshot: active session count from `/proc` and
+ * the tail of the guest sshd auth log (`-e` output). No secrets are read; the
+ * log contains usernames, key fingerprints and the sshd-observed source
+ * address (loopback in the default direct-WSS topology).
+ */
+function sshAuditCommand(): string {
+  return [
+    '# corevelos-ssh-audit',
+    'set -eu',
+    'active=0',
+    'for p in /proc/[0-9]*; do',
+    '  pid=${p#/proc/}',
+    '  [ "$pid" = "$$" ] && continue',
+    '  cmd=$(tr "\\000" " " < "$p/cmdline" 2>/dev/null || true)',
+    '  case "$cmd" in',
+    '    "sshd: "*"[listener]"*) ;;',
+    '    "sshd: "*) active=$((active+1)) ;;',
+    '  esac',
+    'done',
+    `printf 'COREVELOS_SSH_ACTIVE=%s\\n' "$active"`,
+    'for f in /var/log/corevelos-sshd.log /var/log/sshd.log; do',
+    '  if [ -f "$f" ]; then',
+    `    printf 'COREVELOS_SSH_LOG=1\\n'`,
+    '    tail -n 300 "$f"',
+    '    echo COREVELOS_SSH_LOG_END',
+    '    exit 0',
+    '  fi',
+    'done',
+    `echo 'COREVELOS_SSH_LOG=0'`,
+  ].join('\n')
+}
+
+/** One parsed SSH authentication event from the guest sshd log. */
+export interface SshAuthEvent {
+  event: 'accepted' | 'failed'
+  user: string | null
+  fingerprint: string | null
+  source: string | null
+  reason: string | null
+}
+
+export interface SshAccessAuditSnapshot {
+  activeSessions: number
+  logAvailable: boolean
+  accepted: number
+  failed: number
+  recent: SshAuthEvent[]
+}
+
+const SSH_AUDIT_RECENT_LIMIT = 20
+
+/** Parse `sshAuditCommand` output. `Invalid user` lines are folded into the matching `Failed ...` attempt. */
+export function parseSshAccessAudit(stdout: string): SshAccessAuditSnapshot {
+  const active = /^COREVELOS_SSH_ACTIVE=(\d+)$/m.exec(stdout)
+  const activeSessions = active === null ? 0 : Number(active[1])
+  const logAvailable = /^COREVELOS_SSH_LOG=1$/m.test(stdout)
+  if (!logAvailable) return { activeSessions, logAvailable, accepted: 0, failed: 0, recent: [] }
+  const marker = /^COREVELOS_SSH_LOG=1$/m.exec(stdout)
+  const lines = stdout.slice(marker === null ? 0 : marker.index).split(/\r?\n/).slice(1)
+  let accepted = 0
+  let failed = 0
+  const events: SshAuthEvent[] = []
+  const pendingInvalid = new Map<string, SshAuthEvent>()
+  const keyOf = (user: string, source: string, port: string): string => `${user}\u0000${source}\u0000${port}`
+  const pushEvent = (event: SshAuthEvent): void => {
+    events.push(event)
+    if (events.length > SSH_AUDIT_RECENT_LIMIT) events.shift()
+  }
+  for (const raw of lines) {
+    const line = raw.trim()
+    if (line === 'COREVELOS_SSH_LOG_END') break
+    if (line.length === 0) continue
+    let match = /^Accepted publickey for (\S+) from (\S+) port (\d+) ssh2: (\S+) (SHA256:\S+)/.exec(line)
+    if (match !== null) {
+      accepted += 1
+      pushEvent({ event: 'accepted', user: match[1] ?? null, fingerprint: match[5] ?? null, source: match[2] ?? null, reason: 'publickey' })
+      continue
+    }
+    match = /^Failed publickey for (invalid user )?(\S+) from (\S+) port (\d+) ssh2: (\S+) (SHA256:\S+)/.exec(line)
+    if (match !== null) {
+      failed += 1
+      const invalid = match[1] !== undefined
+      if (invalid) pendingInvalid.delete(keyOf(match[2] ?? '', match[3] ?? '', match[4] ?? ''))
+      pushEvent({ event: 'failed', user: match[2] ?? null, fingerprint: match[6] ?? null, source: match[3] ?? null, reason: invalid ? 'invalid-user-publickey' : 'publickey' })
+      continue
+    }
+    match = /^Failed (?:password|keyboard-interactive\/pam|none|hostbased) for (invalid user )?(\S+) from (\S+) port (\d+)/.exec(line)
+    if (match !== null) {
+      failed += 1
+      const invalid = match[1] !== undefined
+      if (invalid) pendingInvalid.delete(keyOf(match[2] ?? '', match[3] ?? '', match[4] ?? ''))
+      pushEvent({ event: 'failed', user: match[2] ?? null, fingerprint: null, source: match[3] ?? null, reason: invalid ? 'invalid-user' : 'password' })
+      continue
+    }
+    match = /^Invalid user (\S+) from (\S+) port (\d+)/.exec(line)
+    if (match !== null) {
+      pendingInvalid.set(keyOf(match[1] ?? '', match[2] ?? '', match[3] ?? ''), {
+        event: 'failed',
+        user: match[1] ?? null,
+        fingerprint: null,
+        source: match[2] ?? null,
+        reason: 'invalid-user',
+      })
+    }
+  }
+  // Invalid-user connections with no accompanying Failed line still count once.
+  for (const event of pendingInvalid.values()) {
+    failed += 1
+    pushEvent(event)
+  }
+  return { activeSessions, logAvailable, accepted, failed, recent: events }
 }
 
 /** Extract the canonical `type base64` SSH host key from guest stdout. */
@@ -1177,6 +1446,8 @@ export class CubeSandboxService {
   private readonly sshGateway: SshGatewayServiceConfig | undefined
   /** Direct SSH-over-WebSocket endpoint configuration, when enabled. */
   private readonly sshAccess: SshAccessServiceConfig | undefined
+  /** Optional SSH lifecycle metrics sink; undefined keeps telemetry a no-op. */
+  private readonly sshMetrics: SshAccessMetricsRecorder | undefined
   /**
    * Lifecycle events. Fire-and-forget by the port's contract: a webhook fault
    * degrades delivery, never a sandbox operation.
@@ -1339,6 +1610,7 @@ export class CubeSandboxService {
     this.sshAccessStore = options.sshAccessStore ?? new MemorySshAccessStore()
     this.sshGateway = options.sshGateway
     this.sshAccess = options.sshAccess
+    this.sshMetrics = options.sshMetrics
     this.events = options.events ?? noopLifecycleEvents
     this.audit = options.audit ?? noopAudit
     this.onboarding = options.onboarding ?? noopOnboardingTracker
@@ -4661,6 +4933,67 @@ export class CubeSandboxService {
   // ── Direct SSH over WebSocket (guest authorized_keys provisioning) ──────
 
   /**
+   * Read-only SSH audit snapshot for one sandbox: the active guest sshd
+   * session count and per-login accepted/failed auth events parsed from the
+   * guest sshd log tail. Failed events at or above the configured threshold
+   * log an alert warning and set `alert.triggered`. Records an audit event and
+   * updates low-cardinality OTel gauges/counters. Requires direct SSH access.
+   */
+  async getSshAccessAudit(user: AuthenticatedUser, sandboxId: string): Promise<SshAccessAudit> {
+    const config = this.requireSshAccessConfig()
+    const record = await this.assertOwnedSandbox(user, sandboxId)
+    const state = await this.resolveSshAccessSandboxState(record)
+    if (state === 'paused') {
+      throw new AppError(409, 'sandbox_paused', 'Resume the sandbox before reading its SSH audit.')
+    }
+    if (state === 'gone') throw sandboxNotFound(sandboxId)
+    const stdout = await this.runSshAccessGuestCommand(
+      sandboxId,
+      sshAuditCommand(),
+      SSH_PROVISIONING_FAILURE,
+      'SSH audit collection failed',
+      30_000,
+    )
+    const snapshot = parseSshAccessAudit(stdout)
+    const threshold = config.authFailureAlertThreshold ?? 5
+    const triggered = snapshot.failed >= threshold
+    if (triggered) {
+      this.log.warn(
+        { sandboxId, failed: snapshot.failed, threshold, activeSessions: snapshot.activeSessions },
+        'SSH authentication failures reached the alert threshold',
+      )
+      this.recordSshMetric('corevelos.ssh.auth.alerts', 1, { threshold: String(threshold) })
+    }
+    this.recordSshMetric('corevelos.ssh.active_sessions', snapshot.activeSessions, undefined, true)
+    this.recordSshMetric('corevelos.ssh.auth_failed_recent', snapshot.failed, undefined, true)
+    this.audit.record(user, {
+      action: 'sandbox.ssh_audit.read',
+      resourceType: 'sandbox',
+      resourceId: sandboxId,
+      details: {
+        username: config.username,
+        activeSessions: snapshot.activeSessions,
+        accepted: snapshot.accepted,
+        failed: snapshot.failed,
+        logAvailable: snapshot.logAvailable,
+        alertTriggered: triggered,
+        threshold,
+      },
+    })
+    return {
+      sandboxId,
+      username: config.username,
+      activeSessions: snapshot.activeSessions,
+      accepted: snapshot.accepted,
+      failed: snapshot.failed,
+      logAvailable: snapshot.logAvailable,
+      recent: snapshot.recent,
+      alert: { threshold, triggered },
+      checkedAt: new Date().toISOString(),
+    }
+  }
+
+  /**
    * Direct SSH provisioning targets a running guest. A paused sandbox is
    * woken only when its policy allows inbound traffic to auto-resume it;
    * otherwise (or in any other non-running state) the caller must resume it
@@ -4682,6 +5015,22 @@ export class CubeSandboxService {
     }
   }
 
+  /** Telemetry is best-effort: an exporter/sink fault never fails an SSH operation. */
+  private recordSshMetric(
+    name: string,
+    value: number,
+    attributes?: Record<string, string | number | boolean>,
+    gauge = false,
+  ): void {
+    try {
+      if (this.sshMetrics === undefined) return
+      if (gauge) this.sshMetrics.gauge?.(name, value, attributes)
+      else this.sshMetrics.increment(name, value, attributes)
+    } catch {
+      // Ignored by contract: telemetry faults never fail SSH access operations.
+    }
+  }
+
   /** Runs one guest shell command for SSH access, mapping any failure to a 502. */
   private async runSshAccessGuestCommand(
     sandboxId: string,
@@ -4691,11 +5040,12 @@ export class CubeSandboxService {
       message: string
     },
     logMessage: string,
+    timeoutMs = 15_000,
   ): Promise<string> {
     let exitCode: number
     let stdout = ''
     try {
-      const result = await this.driver.runCommand(sandboxId, { command, timeoutMs: 15_000 })
+      const result = await this.driver.runCommand(sandboxId, { command, timeoutMs })
       exitCode = result.exitCode
       stdout = result.stdout ?? ''
     } catch (error) {
@@ -4705,13 +5055,44 @@ export class CubeSandboxService {
         { sandboxId, errorName: error instanceof Error ? error.name : typeof error },
         logMessage,
       )
+      this.recordSshMetric('corevelos.ssh.provision.failures', 1, { code: failure.code })
       throw new AppError(502, failure.code, failure.message)
     }
     if (exitCode !== 0) {
       this.log.warn({ sandboxId, exitCode }, logMessage)
+      this.recordSshMetric('corevelos.ssh.provision.failures', 1, { code: failure.code })
       throw new AppError(502, failure.code, failure.message)
     }
     return stdout
+  }
+
+  /**
+   * Provision the non-root login account in the guest on its first direct SSH
+   * grant (see `sshNonRootUserEnsureCommand`). Root keeps the template's
+   * `/root` account and runs no provisioning command.
+   */
+  private async ensureSshNonRootUser(
+    user: AuthenticatedUser,
+    sandboxId: string,
+    username: string,
+  ): Promise<void> {
+    if (username === 'root') return
+    const stdout = await this.runSshAccessGuestCommand(
+      sandboxId,
+      sshNonRootUserEnsureCommand(username),
+      SSH_PROVISIONING_FAILURE,
+      'SSH non-root user provisioning failed',
+      90_000,
+    )
+    if (/^COREVELOS_SSH_USER=1$/m.test(stdout)) {
+      this.recordSshMetric('corevelos.ssh.users.provisioned', 1)
+      this.audit.record(user, {
+        action: 'sandbox.ssh_user.provision',
+        resourceType: 'sandbox',
+        resourceId: sandboxId,
+        details: { username },
+      })
+    }
   }
 
   /**
@@ -4720,7 +5101,7 @@ export class CubeSandboxService {
    * guest cannot rotate keys (for example an older template or a restricted
    * test double), SSH access still works and the response omits `hostKey`.
    */
-  private async ensureSshHostKey(sandboxId: string): Promise<string | undefined> {
+  private async ensureSshHostKey(sandboxId: string, user: AuthenticatedUser): Promise<string | undefined> {
     try {
       const stdout = await this.runSshAccessGuestCommand(
         sandboxId,
@@ -4728,6 +5109,15 @@ export class CubeSandboxService {
         SSH_PROVISIONING_FAILURE,
         'SSH host-key rotation failed',
       )
+      if (/^COREVELOS_SSH_HOSTKEY_ROTATED=1$/m.test(stdout)) {
+        this.recordSshMetric('corevelos.ssh.host_keys.rotated', 1)
+        this.audit.record(user, {
+          action: 'sandbox.ssh_host_key.rotate',
+          resourceType: 'sandbox',
+          resourceId: sandboxId,
+          details: { algorithm: 'ssh-ed25519' },
+        })
+      }
       const hostKey = parseSshGuestHostKey(stdout)
       if (hostKey === undefined) {
         this.log.warn({ sandboxId }, 'SSH host-key rotation produced no parseable public key')
@@ -4749,19 +5139,34 @@ export class CubeSandboxService {
    * guest cannot run the command, the grant is still revoked and new logins
    * stay blocked; the warning is logged for operators.
    */
-  private async terminateSshAccessSessionsBestEffort(sandboxId: string): Promise<void> {
+  private async terminateSshAccessSessionsBestEffort(
+    sandboxId: string,
+    user: AuthenticatedUser,
+    trigger: string,
+  ): Promise<number | undefined> {
     try {
-      await this.runSshAccessGuestCommand(
+      const stdout = await this.runSshAccessGuestCommand(
         sandboxId,
         sshTerminateActiveSessionsCommand(),
         SSH_REVOCATION_FAILURE,
         'SSH active-session termination failed',
       )
+      const match = /^COREVELOS_SSH_TERMINATED=(\d+)$/m.exec(stdout)
+      const terminated = match === null ? 0 : Number(match[1])
+      this.recordSshMetric('corevelos.ssh.sessions.terminated', terminated, { trigger })
+      this.audit.record(user, {
+        action: 'sandbox.ssh_session.terminate',
+        resourceType: 'sandbox',
+        resourceId: sandboxId,
+        details: { terminated, trigger },
+      })
+      return terminated
     } catch (error) {
       this.log.warn(
         { sandboxId, errorName: error instanceof Error ? error.name : typeof error },
         'SSH active-session termination failed after grant removal',
       )
+      return undefined
     }
   }
 
@@ -4769,11 +5174,12 @@ export class CubeSandboxService {
   private async cleanupSshAccessGuestMarkersBestEffort(
     sandboxId: string,
     grantIds: readonly string[],
+    username = 'root',
   ): Promise<void> {
     if (grantIds.length === 0) return
     try {
       const result = await this.driver.runCommand(sandboxId, {
-        command: sshAuthorizedKeysRemoveMarkersCommand(grantIds.map(sshAccessMarker)),
+        command: sshAuthorizedKeysRemoveMarkersCommand(grantIds.map(sshAccessMarker), username),
         timeoutMs: 15_000,
       })
       if (result.exitCode !== 0) {
@@ -4878,6 +5284,7 @@ export class CubeSandboxService {
   ): Promise<RevokeAllSshGrantsResponse> {
     const revoked = await this.sshAccessStore.revokeAll(sandboxId, kind, Date.now())
     if (revoked > 0) {
+      this.recordSshMetric('corevelos.ssh.grants.revoked', revoked, { kind, scope: 'all' })
       this.audit.record(user, {
         action: kind === 'token' ? 'sandbox.ssh_token.revoke_all' : 'sandbox.ssh_key.revoke_all',
         resourceType: 'sandbox',
@@ -4903,7 +5310,8 @@ export class CubeSandboxService {
     return this.withResourceLocks([this.sshMutationKey(sandboxId)], async () => {
       const record = await this.assertOwnedSandbox(user, sandboxId)
       await this.ensureSshAccessGuestReady(record)
-      const hostKey = await this.ensureSshHostKey(sandboxId)
+      await this.ensureSshNonRootUser(user, sandboxId, config.username)
+      const hostKey = await this.ensureSshHostKey(sandboxId, user)
       const now = Date.now()
       const ttlSeconds = body.ttlSeconds ?? 3600
       const expiresAt = now + ttlSeconds * 1000
@@ -4912,7 +5320,7 @@ export class CubeSandboxService {
       const id = `sshtok_${randomUUID()}`
       await this.runSshAccessGuestCommand(
         sandboxId,
-        sshAuthorizedKeysAddCommand(sshAuthorizedKeyLine(publicKey, id, expiresAt), sshAccessMarker(id)),
+        sshAuthorizedKeysAddCommand(sshAuthorizedKeyLine(publicKey, id, expiresAt), sshAccessMarker(id), config.username),
         SSH_PROVISIONING_FAILURE,
         'SSH token guest key provisioning failed',
       )
@@ -4937,10 +5345,11 @@ export class CubeSandboxService {
       } catch (error) {
         // The guest now trusts a key the database has no record of; remove it
         // best-effort before surfacing the storage failure.
-        await this.cleanupSshAccessGuestMarkersBestEffort(sandboxId, [id])
+        await this.cleanupSshAccessGuestMarkersBestEffort(sandboxId, [id], config.username)
         throw error
       }
       this.touchActivity(sandboxId)
+      this.recordSshMetric('corevelos.ssh.grants.created', 1, { kind: 'token' })
       this.audit.record(user, {
         action: 'sandbox.ssh_token.create',
         resourceType: 'sandbox',
@@ -4991,6 +5400,7 @@ export class CubeSandboxService {
     grantId: string,
     kind: SshGrantKind,
   ): Promise<RevokeSshGrantResponse> {
+    const config = this.requireSshAccessConfig()
     const notFoundMessage = kind === 'token' ? 'SSH token not found.' : 'SSH public key not found.'
     return this.withResourceLocks([this.sshMutationKey(sandboxId)], async () => {
       const { row, record } = await this.resolveSshRevocationTarget(
@@ -5009,15 +5419,22 @@ export class CubeSandboxService {
         if (state === 'running') {
           await this.runSshAccessGuestCommand(
             sandboxId,
-            sshAuthorizedKeysRemoveMarkersCommand([sshAccessMarker(row.id)]),
+            sshAuthorizedKeysRemoveMarkersCommand([sshAccessMarker(row.id)], config.username),
             SSH_REVOCATION_FAILURE,
             'SSH grant removal from guest failed',
           )
-          await this.terminateSshAccessSessionsBestEffort(sandboxId)
+          await this.terminateSshAccessSessionsBestEffort(
+            sandboxId,
+            user,
+            kind === 'token' ? 'token_revoke' : 'key_revoke',
+          )
         }
       }
       const revokedNow = await this.sshAccessStore.revoke(row.id, sandboxId, Date.now())
-      if (revokedNow) this.auditSshGrantRevocation(user, kind, sandboxId, row.id)
+      if (revokedNow) {
+        this.recordSshMetric('corevelos.ssh.grants.revoked', 1, { kind, scope: 'one' })
+        this.auditSshGrantRevocation(user, kind, sandboxId, row.id)
+      }
       return { revoked: true }
     })
   }
@@ -5032,6 +5449,7 @@ export class CubeSandboxService {
     sandboxId: string,
     kind: SshGrantKind,
   ): Promise<RevokeAllSshGrantsResponse> {
+    const config = this.requireSshAccessConfig()
     return this.withResourceLocks([this.sshMutationKey(sandboxId)], async () => {
       const existing = this.sandboxes.get(sandboxId) ?? await this.recoverOne(sandboxId)
       if (existing === undefined) {
@@ -5061,11 +5479,15 @@ export class CubeSandboxService {
       if (state === 'running') {
         await this.runSshAccessGuestCommand(
           sandboxId,
-          sshAuthorizedKeysRemoveMarkersCommand(activeIds.map(sshAccessMarker)),
+          sshAuthorizedKeysRemoveMarkersCommand(activeIds.map(sshAccessMarker), config.username),
           SSH_REVOCATION_FAILURE,
           'SSH grants removal from guest failed',
         )
-        await this.terminateSshAccessSessionsBestEffort(sandboxId)
+        await this.terminateSshAccessSessionsBestEffort(
+          sandboxId,
+          user,
+          kind === 'token' ? 'token_revoke_all' : 'key_revoke_all',
+        )
       }
       return this.revokeAllSshGrantsInStore(user, sandboxId, kind)
     })
@@ -5090,13 +5512,14 @@ export class CubeSandboxService {
         throw conflict('This SSH public key is already authorized for the sandbox.')
       }
       await this.ensureSshAccessGuestReady(record)
-      const hostKey = await this.ensureSshHostKey(sandboxId)
+      await this.ensureSshNonRootUser(user, sandboxId, config.username)
+      const hostKey = await this.ensureSshHostKey(sandboxId, user)
       const createdAt = Date.now()
       const expiresAt = body.ttlSeconds === undefined ? null : createdAt + body.ttlSeconds * 1000
       const id = `sshkey_${randomUUID()}`
       await this.runSshAccessGuestCommand(
         sandboxId,
-        sshAuthorizedKeysAddCommand(sshAuthorizedKeyLine(parsed.publicKey, id, expiresAt), sshAccessMarker(id)),
+        sshAuthorizedKeysAddCommand(sshAuthorizedKeyLine(parsed.publicKey, id, expiresAt), sshAccessMarker(id), config.username),
         SSH_PROVISIONING_FAILURE,
         'SSH public key guest provisioning failed',
       )
@@ -5119,10 +5542,11 @@ export class CubeSandboxService {
       try {
         await this.sshAccessStore.insert(grant)
       } catch (error) {
-        await this.cleanupSshAccessGuestMarkersBestEffort(sandboxId, [id])
+        await this.cleanupSshAccessGuestMarkersBestEffort(sandboxId, [id], config.username)
         throw error
       }
       this.touchActivity(sandboxId)
+      this.recordSshMetric('corevelos.ssh.grants.created', 1, { kind: 'key' })
       this.audit.record(user, {
         action: 'sandbox.ssh_key.create',
         resourceType: 'sandbox',

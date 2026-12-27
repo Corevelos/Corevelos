@@ -55,6 +55,7 @@ interface WssContext {
   driver: InMemorySandboxDriver
   headers: Headers
   sshCommands: string[]
+  sshOtherCommands: string[]
   setCommandFailure: (failure: CommandFailure | null) => void
 }
 
@@ -104,18 +105,28 @@ async function countSshRows(schema: OssSchema, sandboxId: string): Promise<numbe
   return Number(result.rows[0]?.count ?? 0)
 }
 
-async function withWssApp(run: (ctx: WssContext) => Promise<void>): Promise<void> {
+async function withWssApp(
+  run: (ctx: WssContext) => Promise<void>,
+  envOverrides: Record<string, string> = {},
+): Promise<void> {
   const schema = await createOssSchemaDb({ connectionString: TEST_DB_URL })
   const driver = new InMemorySandboxDriver()
   const sshCommands: string[] = []
+  const sshOtherCommands: string[] = []
   const controller: { failure: CommandFailure | null } = { failure: null }
   const originalRunCommand = driver.runCommand.bind(driver)
   driver.runCommand = async (sandboxId, options) => {
-    if (options.command.includes('/root/.ssh/authorized_keys')) sshCommands.push(options.command)
+    if (
+      options.command.includes('.ssh/authorized_keys') &&
+      !options.command.includes('corevelos-ssh-user-ensure')
+    ) {
+      sshCommands.push(options.command)
+    }
     if (options.command.includes('.corevelos-hostkey-v1')) {
       return {
         exitCode: 0,
-        stdout: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestHostKeyMaterial00000000000000000000 host\n',
+        stdout:
+          'COREVELOS_SSH_HOSTKEY_ROTATED=1\nssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestHostKeyMaterial00000000000000000000 host\n',
         stderr: '',
       }
     }
@@ -123,6 +134,31 @@ async function withWssApp(run: (ctx: WssContext) => Promise<void>): Promise<void
     if (failure !== null && failure.match.test(options.command)) {
       if (failure.error !== undefined) throw failure.error
       return { exitCode: failure.exitCode ?? 1, stdout: '', stderr: 'simulated guest failure' }
+    }
+    if (options.command.includes('corevelos-ssh-user-ensure')) {
+      sshOtherCommands.push(options.command)
+      return { exitCode: 0, stdout: 'COREVELOS_SSH_USER=1\n', stderr: '' }
+    }
+    if (options.command.includes('corevelos-ssh-audit')) {
+      sshOtherCommands.push(options.command)
+      return {
+        exitCode: 0,
+        stdout: [
+          'COREVELOS_SSH_ACTIVE=2',
+          'COREVELOS_SSH_LOG=1',
+          'Accepted publickey for corevelos from 127.0.0.1 port 40000 ssh2: ED25519 SHA256:AAAA',
+          'Failed publickey for invalid user bob from 127.0.0.1 port 40001 ssh2: ED25519 SHA256:BBBB',
+          'Failed password for corevelos from 127.0.0.1 port 40002',
+          'Invalid user mallory from 127.0.0.1 port 40003',
+          'Connection closed by invalid user mallory 127.0.0.1 port 40003',
+          'COREVELOS_SSH_LOG_END',
+        ].join('\n'),
+        stderr: '',
+      }
+    }
+    if (options.command.includes('corevelos-ssh-terminate')) {
+      sshOtherCommands.push(options.command)
+      return { exitCode: 0, stdout: 'COREVELOS_SSH_TERMINATED=2\n', stderr: '' }
     }
     return originalRunCommand(sandboxId, options)
   }
@@ -142,6 +178,7 @@ async function withWssApp(run: (ctx: WssContext) => Promise<void>): Promise<void
     SSH_ACCESS_USERNAME: 'root',
     // Legacy shared gateway stays off; direct SSH access must not require it.
     SSH_GATEWAY_ENABLED: 'false',
+    ...envOverrides,
   }
   const config = parseOssConfig(env)
   let app: OssApp | undefined
@@ -164,6 +201,7 @@ async function withWssApp(run: (ctx: WssContext) => Promise<void>): Promise<void
       driver,
       headers: { authorization: `Bearer ${boot.bootstrapApiKey}` },
       sshCommands,
+      sshOtherCommands,
       setCommandFailure: (failure) => {
         controller.failure = failure
       },
@@ -221,6 +259,26 @@ test('SSH direct access configuration is opt-in with defaults and keeps the lega
   assert.equal(enabled.SSH_ACCESS_WS_PORT, 9000)
   assert.equal(enabled.SSH_ACCESS_PUBLIC_PORT, 8443)
   assert.equal(enabled.SSH_ACCESS_USERNAME, 'guest')
+  assert.equal(enabled.SSH_ACCESS_AUTH_FAILURE_ALERT_THRESHOLD, 5)
+
+  // Non-root usernames are validated and the failure-alert threshold is bounded.
+  assert.throws(
+    () => parseOssConfig({ NODE_ENV: 'test', SSH_ACCESS_USERNAME: 'Root User' }),
+    /lowercase Linux user name/,
+  )
+  assert.throws(() => parseOssConfig({ NODE_ENV: 'test', SSH_ACCESS_USERNAME: '../root' }))
+  const hardened = parseOssConfig({
+    NODE_ENV: 'test',
+    SSH_ACCESS_ENABLED: 'true',
+    E2B_DOMAIN: DOMAIN,
+    SSH_ACCESS_USERNAME: 'corevelos',
+    SSH_ACCESS_AUTH_FAILURE_ALERT_THRESHOLD: '3',
+  })
+  assert.equal(hardened.SSH_ACCESS_USERNAME, 'corevelos')
+  assert.equal(hardened.SSH_ACCESS_AUTH_FAILURE_ALERT_THRESHOLD, 3)
+  assert.throws(
+    () => parseOssConfig({ NODE_ENV: 'test', SSH_ACCESS_AUTH_FAILURE_ALERT_THRESHOLD: '0' }),
+  )
 
   // Empty compose-style values fall back to the documented defaults.
   const defaults = parseOssConfig({
@@ -1062,5 +1120,210 @@ test(
         assert.notEqual((await loadSshRow(schema, id))?.revoked_at, null)
       }
     })
+  },
+)
+
+test(
+  'Non-root SSH account is provisioned with sudo and hardened sshd; keys, audit, and session termination target that account',
+  { timeout: 60_000 },
+  async () => {
+    await withWssApp(
+      async ({ app, schema, headers, sshCommands, sshOtherCommands }) => {
+        const sandboxId = await createSandbox(app, headers, { autoPause: true, autoResume: false })
+        const tokenRes = await app.inject({
+          method: 'POST',
+          url: `/api/v1/sandboxes/${sandboxId}/ssh-tokens`,
+          headers,
+          payload: { label: 'nonroot', ttlSeconds: 120 },
+        })
+        assert.equal(tokenRes.statusCode, 201, tokenRes.body)
+        const tokenBody = tokenRes.json() as {
+          record: { id: string }
+          privateKey: string
+          host: string
+          username: string
+          hostKey?: string
+        }
+        assert.equal(tokenBody.username, 'corevelos')
+        assert.equal(tokenBody.host, `${WS_PORT}-${sandboxId}.${DOMAIN}`)
+        assert.equal(tokenBody.hostKey?.startsWith('ssh-ed25519 '), true)
+
+        // The first grant provisions the account, installs sudo if missing,
+        // migrates old root keys, disables root login, and hardens auth limits.
+        const userCommand = sshOtherCommands.find((command) =>
+          command.includes('corevelos-ssh-user-ensure'),
+        )
+        assert.ok(userCommand, 'non-root user provisioning command ran')
+        for (const fragment of [
+          'useradd -m -U',
+          'apt-get install -y -qq --no-install-recommends sudo',
+          '/etc/sudoers.d/90-corevelos',
+          'NOPASSWD:ALL',
+          'PermitRootLogin no',
+          'MaxAuthTries 3',
+          'LoginGraceTime 20',
+          'MaxStartups 10:30:60',
+          '/usr/sbin/sshd -t',
+          '/root/.ssh/authorized_keys',
+          '/home/corevelos/.ssh/authorized_keys',
+          'COREVELOS_SSH_USER=1',
+        ]) {
+          assert.equal(userCommand!.includes(fragment), true, `user command missing: ${fragment}`)
+        }
+
+        const addCommand = sshCommands.find((command) => command.includes(`sshtok_`))
+        assert.ok(addCommand, 'token key add command recorded')
+        assert.equal(addCommand!.includes('/home/corevelos/.ssh/authorized_keys'), true)
+        assert.equal(addCommand!.includes('/root/.ssh/'), false)
+        assert.equal(
+          addCommand!.includes(
+            'chown corevelos:corevelos /home/corevelos/.ssh /home/corevelos/.ssh/authorized_keys',
+          ),
+          true,
+        )
+        assert.equal(addCommand!.includes(`corevelos-ssh:${tokenBody.record.id}`), true)
+        assert.equal(addCommand!.includes('expiry-time="'), true)
+        assert.equal(addCommand!.includes('PRIVATE KEY'), false)
+
+        const listTokens = await app.inject({
+          method: 'GET',
+          url: `/api/v1/sandboxes/${sandboxId}/ssh-tokens`,
+          headers,
+        })
+        assert.equal(listTokens.statusCode, 200, listTokens.body)
+        assert.equal(
+          (listTokens.json() as { sshAccess?: { username?: string } }).sshAccess?.username,
+          'corevelos',
+        )
+
+        // Audit snapshot: active sessions, accepted/failed auth events and the
+        // threshold alert for failed logins.
+        const auditRes = await app.inject({
+          method: 'GET',
+          url: `/api/v1/sandboxes/${sandboxId}/ssh-audit`,
+          headers,
+        })
+        assert.equal(auditRes.statusCode, 200, auditRes.body)
+        const audit = auditRes.json() as {
+          username: string
+          activeSessions: number
+          accepted: number
+          failed: number
+          logAvailable: boolean
+          recent: Array<{ event: string; reason: string | null }>
+          alert: { threshold: number; triggered: boolean }
+        }
+        assert.equal(audit.username, 'corevelos')
+        assert.equal(audit.activeSessions, 2)
+        assert.equal(audit.accepted, 1)
+        assert.equal(audit.failed, 3)
+        assert.equal(audit.logAvailable, true)
+        assert.equal(audit.alert.threshold, 2)
+        assert.equal(audit.alert.triggered, true)
+        assert.equal(audit.recent.length, 4)
+        assert.equal(audit.recent[0]?.event, 'accepted')
+        assert.equal(audit.recent[1]?.reason, 'invalid-user-publickey')
+        assert.equal(audit.recent[3]?.reason, 'invalid-user')
+        assert.equal(
+          sshOtherCommands.some((command) => command.includes('corevelos-ssh-audit')),
+          true,
+        )
+
+        // Customer key grants target the same non-root account.
+        const addKeyRes = await app.inject({
+          method: 'POST',
+          url: `/api/v1/sandboxes/${sandboxId}/ssh-keys`,
+          headers,
+          payload: {
+            publicKey: generateSshEd25519KeyPair('extra-key').publicKey,
+            label: 'extra',
+          },
+        })
+        assert.equal(addKeyRes.statusCode, 201, addKeyRes.body)
+        const keyBody = addKeyRes.json() as {
+          record: { id: string }
+          username: string
+        }
+        assert.equal(keyBody.username, 'corevelos')
+        const keyAdd = sshCommands.find((command) =>
+          command.includes(`corevelos-ssh:${keyBody.record.id}`),
+        )
+        assert.ok(keyAdd, 'public key add command recorded')
+        assert.equal(keyAdd!.includes('/home/corevelos/.ssh/authorized_keys'), true)
+        assert.equal(keyAdd!.includes('/root/.ssh/'), false)
+
+        // Revocation removes the marker from /home/corevelos and terminates sessions.
+        const revokeRes = await app.inject({
+          method: 'DELETE',
+          url: `/api/v1/sandboxes/${sandboxId}/ssh-tokens/${tokenBody.record.id}`,
+          headers,
+        })
+        assert.equal(revokeRes.statusCode, 200, revokeRes.body)
+        assert.equal((revokeRes.json() as { revoked: boolean }).revoked, true)
+        const removeCommand = sshCommands.find((command) =>
+          command.includes(`-e 'corevelos-ssh:${tokenBody.record.id}'`),
+        )
+        assert.ok(removeCommand, 'token marker removal command recorded')
+        assert.equal(removeCommand!.includes('/home/corevelos/.ssh/authorized_keys'), true)
+        assert.equal(removeCommand!.includes('/root/.ssh/'), false)
+        assert.equal(
+          sshOtherCommands.some((command) => command.includes('COREVELOS_SSH_TERMINATED')),
+          true,
+        )
+
+        // Audit rows: user provisioning, audit read, and session termination
+        // (audit writes are asynchronous/fire-and-forget).
+        let rows: Array<{ action: string; details: string }> = []
+        for (let i = 0; i < 40; i += 1) {
+          const result = await schema.db.query<{ action: string; details: string }>(
+            `SELECT action, details FROM audit_events WHERE resource_id = $1
+               AND action IN ('sandbox.ssh_audit.read','sandbox.ssh_session.terminate','sandbox.ssh_user.provision')
+             ORDER BY id`,
+            [sandboxId],
+          )
+          rows = result.rows
+          if (rows.some((row) => row.action === 'sandbox.ssh_session.terminate')) break
+          await new Promise((resolve) => setTimeout(resolve, 25))
+        }
+        assert.equal(rows.some((row) => row.action === 'sandbox.ssh_user.provision'), true)
+        assert.equal(rows.some((row) => row.action === 'sandbox.ssh_audit.read'), true)
+        const termination = rows.find((row) => row.action === 'sandbox.ssh_session.terminate')
+        assert.ok(termination, 'session termination audit row recorded')
+        const terminationDetails = JSON.parse(termination!.details) as {
+          terminated: number
+          trigger: string
+        }
+        assert.equal(terminationDetails.terminated, 2)
+        assert.equal(terminationDetails.trigger, 'token_revoke')
+
+        // Audit refuses a paused sandbox until it is resumed.
+        const pauseRes = await app.inject({
+          method: 'POST',
+          url: `/api/v1/sandboxes/${sandboxId}/pause`,
+          headers,
+        })
+        assert.equal(pauseRes.statusCode, 200, pauseRes.body)
+        const pausedAudit = await app.inject({
+          method: 'GET',
+          url: `/api/v1/sandboxes/${sandboxId}/ssh-audit`,
+          headers,
+        })
+        assert.equal(pausedAudit.statusCode, 409, pausedAudit.body)
+        const resumeRes = await app.inject({
+          method: 'POST',
+          url: `/api/v1/sandboxes/${sandboxId}/resume`,
+          headers,
+          payload: { timeoutSeconds: 600 },
+        })
+        assert.equal(resumeRes.statusCode, 200, resumeRes.body)
+        const resumedAudit = await app.inject({
+          method: 'GET',
+          url: `/api/v1/sandboxes/${sandboxId}/ssh-audit`,
+          headers,
+        })
+        assert.equal(resumedAudit.statusCode, 200, resumedAudit.body)
+      },
+      { SSH_ACCESS_USERNAME: 'corevelos', SSH_ACCESS_AUTH_FAILURE_ALERT_THRESHOLD: '2' },
+    )
   },
 )

@@ -98,16 +98,35 @@ export const CoreEnvSchema = z.object({
   /**
    * Direct SSH-over-WebSocket via CubeProxy: clients connect to
    * `wss://<SSH_ACCESS_WS_PORT>-<sandboxId>.<E2B_DOMAIN>` and the API
-   * provisions per-grant keys into `/root/.ssh/authorized_keys`. Disabled by
-   * default and needs no separate public-host configuration.
+   * provisions per-grant keys into the configured guest account's
+   * `authorized_keys` (`/root/.ssh/authorized_keys` for the default `root`,
+   * `/home/<username>/.ssh/authorized_keys` for a non-root account). Non-root
+   * accounts are provisioned in the guest on first grant (sudo, key, root
+   * login disabled). Disabled by default and needs no separate public-host
+   * configuration.
    */
   SSH_ACCESS_ENABLED: booleanish(false),
   /** Guest sshd port mapped by CubeProxy for direct SSH access. */
   SSH_ACCESS_WS_PORT: z.coerce.number().int().min(1).max(65_535).default(8081),
   /** Public port clients connect to (443 for TLS WebSocket behind the edge). */
   SSH_ACCESS_PUBLIC_PORT: z.coerce.number().int().min(1).max(65_535).default(443),
-  /** Guest account SSH clients authenticate as. */
-  SSH_ACCESS_USERNAME: z.string().trim().min(1).default('root'),
+  /**
+   * Guest account SSH clients authenticate as. `root` keeps the template's root
+   * account. Any other lowercase Linux account is created on first grant with
+   * passwordless sudo; its keys live under `/home/<username>/.ssh/authorized_keys`
+   * and `PermitRootLogin no` is enforced for new logins (existing root keys are
+   * migrated to the account).
+   */
+  SSH_ACCESS_USERNAME: z
+    .string()
+    .trim()
+    .regex(/^(root|[a-z_][a-z0-9_-]{0,31})$/, 'SSH_ACCESS_USERNAME must be root or a lowercase Linux user name')
+    .default('root'),
+  /**
+   * Failed SSH public-key authentications in the recent guest sshd log at or
+   * above this count trigger an alert log via `GET /sandboxes/:sandboxId/ssh-audit`.
+   */
+  SSH_ACCESS_AUTH_FAILURE_ALERT_THRESHOLD: z.coerce.number().int().min(1).max(1000).default(5),
 
   // ── SSH access gateway (legacy shared gateway) ───────────────────────────
   /** Customer-facing SSH gateway. Disabled by default; set PUBLIC_HOST and enable to use. */

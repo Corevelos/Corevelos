@@ -59,6 +59,8 @@ export interface SshAccessServiceConfig {
   publicPort: number
   /** Guest account SSH clients authenticate as (default `root`). */
   username: string
+  /** Recent failed SSH logins at or above this count trigger an audit alert (default 5). */
+  authFailureAlertThreshold?: number
 }
 
 /** Minimal logger contract so isolated gateway tests need not create a Fastify app. */
