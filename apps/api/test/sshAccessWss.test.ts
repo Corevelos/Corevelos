@@ -123,6 +123,7 @@ async function withWssApp(
       sshCommands.push(options.command)
     }
     if (options.command.includes('.corevelos-hostkey-v1')) {
+      sshOtherCommands.push(options.command)
       return {
         exitCode: 0,
         stdout:
@@ -141,17 +142,19 @@ async function withWssApp(
     }
     if (options.command.includes('corevelos-ssh-audit')) {
       sshOtherCommands.push(options.command)
+      const auditNonce = /COREVELOS_SSH_LOG_BEGIN=([a-f0-9]+)/.exec(options.command)?.[1]
       return {
         exitCode: 0,
         stdout: [
           'COREVELOS_SSH_ACTIVE=2',
           'COREVELOS_SSH_LOG=1',
+          ...(auditNonce === undefined ? [] : [`COREVELOS_SSH_LOG_BEGIN=${auditNonce}`]),
           'Accepted publickey for corevelos from 127.0.0.1 port 40000 ssh2: ED25519 SHA256:AAAA',
           'Failed publickey for invalid user bob from 127.0.0.1 port 40001 ssh2: ED25519 SHA256:BBBB',
           'Failed password for corevelos from 127.0.0.1 port 40002',
           'Invalid user mallory from 127.0.0.1 port 40003',
           'Connection closed by invalid user mallory 127.0.0.1 port 40003',
-          'COREVELOS_SSH_LOG_END',
+          auditNonce === undefined ? 'COREVELOS_SSH_LOG_END' : `COREVELOS_SSH_LOG_END=${auditNonce}`,
         ].join('\n'),
         stderr: '',
       }
@@ -311,7 +314,7 @@ test(
   'Direct SSH over WebSocket provisions guest authorized_keys, lists sshAccess, and revokes token/key grants',
   { timeout: 60_000 },
   async () => {
-    await withWssApp(async ({ app, schema, headers, sshCommands }) => {
+    await withWssApp(async ({ app, schema, headers, sshCommands, sshOtherCommands }) => {
       const sandboxId = await createSandbox(app, headers, {
         autoPause: true,
         autoResume: false,
@@ -408,6 +411,13 @@ test(
 
       assert.equal(sshCommands.length, 1)
       const tokenAddCommand = sshCommands[0]!
+      const hostKeyCommand = sshOtherCommands.find((command) =>
+        command.includes('corevelos-ssh-hostkey'),
+      )
+      assert.ok(hostKeyCommand, 'host-key rotation command ran')
+      assert.equal(hostKeyCommand!.includes(sandboxId), true, 'host-key marker is bound to the sandbox id')
+      assert.equal(hostKeyCommand!.includes('!= "$SANDBOX_ID"'), true)
+      assert.equal(hostKeyCommand!.includes('/etc/ssh/.corevelos-hostkey-v1'), true)
       const tokenExpiry = utcExpiry(tokenExpiresAt)
       assert.match(tokenAddCommand, /\/root\/\.ssh\/authorized_keys/)
       assert.match(tokenAddCommand, /mkdir -p \/root\/\.ssh/)
@@ -727,7 +737,7 @@ test(
       })
       assert.equal(defaultTtlRevoke.statusCode, 200, defaultTtlRevoke.body)
 
-      // 10. Hosted MCP exposes the direct SSH model with the same 8 tools.
+      // 10. Hosted MCP exposes the direct SSH model, including ssh_audit.
       const mcpHeaders = {
         ...headers,
         'content-type': 'application/json',
@@ -762,11 +772,15 @@ test(
         'list_ssh_keys',
         'revoke_ssh_key',
         'revoke_all_ssh_keys',
+        'ssh_audit',
       ]) {
         assert.equal(toolsByName.has(name), true, `hosted MCP is missing ${name}`)
       }
       assert.match(toolsByName.get('create_ssh_token')?.description ?? '', /WebSocket/)
       assert.match(toolsByName.get('create_ssh_token')?.description ?? '', /authorized_keys/)
+      assert.match(toolsByName.get('create_ssh_token')?.description ?? '', /hostKey/)
+      assert.match(toolsByName.get('ssh_audit')?.description ?? '', /active/i)
+      assert.match(toolsByName.get('ssh_audit')?.description ?? '', /alert/i)
       assert.match(toolsByName.get('add_ssh_key')?.description ?? '', /authorized_keys/)
 
       const beforeMcpCreate = sshCommands.length
@@ -777,6 +791,7 @@ test(
       assert.equal(mcpToken.host, expectedHost)
       assert.equal(mcpToken.port, PUBLIC_PORT)
       assert.equal(mcpToken.username, 'root')
+      assert.equal(mcpToken.hostKey?.startsWith('ssh-ed25519 '), true)
       assert.equal(mcpToken.proxyCommand, expectedProxy)
       assert.equal(mcpToken.command, `corevelos sandbox ssh ${sandboxId}`)
       assert.equal(sshCommands.length, beforeMcpCreate + 1)
@@ -796,6 +811,265 @@ test(
       })
       assert.notEqual((await loadSshRow(schema, mcpTokenId))?.revoked_at, null)
       assert.deepEqual(await callMcp('revoke_all_ssh_keys', { sandboxId }), { revoked: 0 })
+    })
+  },
+)
+
+test(
+  'MCP ssh_audit returns a strict projected snapshot and SSH outputs expose no legacy gateway fields',
+  { timeout: 60_000 },
+  async () => {
+    await withWssApp(async ({ app, headers, sshOtherCommands }) => {
+      const sandboxId = await createSandbox(app, headers, { autoPause: true, autoResume: false })
+      const expectedSshAccess = {
+        domain: DOMAIN,
+        wsPort: WS_PORT,
+        publicPort: PUBLIC_PORT,
+        username: 'root',
+        proxyCommand: `corevelos sandbox ssh-proxy ${sandboxId}`,
+      }
+      const mcpHeaders = {
+        ...headers,
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+      }
+      let nextMcpId = 1
+      const rpc = async (method: string, params?: Record<string, unknown>) => {
+        const res = await app.inject({
+          method: 'POST',
+          url: '/mcp',
+          headers: mcpHeaders,
+          payload: { jsonrpc: '2.0', id: nextMcpId++, method, ...(params === undefined ? {} : { params }) },
+        })
+        assert.equal(res.statusCode, 200, `${method} failed: ${res.body}`)
+        return parseMcpBody(res.body)
+      }
+      const callMcp = async (name: string, args: Record<string, unknown>): Promise<Record<string, any>> => {
+        const res = await rpc('tools/call', { name, arguments: args })
+        assert.equal(res.result?.isError, undefined, `${name} failed: ${JSON.stringify(res)}`)
+        const content = res.result.content[0] as { text: string }
+        return (JSON.parse(content.text) as { data: Record<string, any> }).data
+      }
+
+      const listed = await rpc('tools/list')
+      const tools = listed.result.tools as Array<{
+        name: string
+        description?: string
+        annotations?: { readOnlyHint?: boolean }
+        inputSchema?: { additionalProperties?: boolean; required?: string[] }
+      }>
+      const byName = new Map(tools.map((tool) => [tool.name, tool]))
+      const sshToolNames = [
+        'create_ssh_token',
+        'list_ssh_tokens',
+        'revoke_ssh_token',
+        'revoke_all_ssh_tokens',
+        'add_ssh_key',
+        'list_ssh_keys',
+        'revoke_ssh_key',
+        'revoke_all_ssh_keys',
+        'ssh_audit',
+      ] as const
+      for (const name of sshToolNames) {
+        const tool = byName.get(name)
+        assert.ok(tool, `hosted MCP is missing ${name}`)
+        const description = tool.description ?? ''
+        assert.doesNotMatch(
+          description,
+          /cvssh_|SSH gateway token|shared Corevelos SSH gateway|sessions are not cut|not cut mid-stream/i,
+        )
+        assert.match(description, /WebSocket/)
+      }
+      const auditTool = byName.get('ssh_audit')!
+      assert.equal(auditTool.annotations?.readOnlyHint, true)
+      assert.equal(auditTool.inputSchema?.additionalProperties, false)
+      assert.deepEqual(auditTool.inputSchema?.required, ['sandboxId'])
+      assert.match(byName.get('create_ssh_token')?.description ?? '', /hostKey/)
+      assert.match(byName.get('revoke_ssh_token')?.description ?? '', /terminates/i)
+      assert.match(byName.get('revoke_ssh_token')?.description ?? '', /Expiry/i)
+
+      const token = await callMcp('create_ssh_token', { sandboxId, label: 'mcp-audit', ttlSeconds: 120 })
+      assert.equal(typeof token.privateKey, 'string')
+      assert.equal(token.hostKey?.startsWith('ssh-ed25519 '), true)
+      assert.equal(token.username, 'root')
+      assert.equal('gateway' in token, false)
+      assert.deepEqual(Object.keys(token).sort(), [
+        'command',
+        'host',
+        'hostKey',
+        'port',
+        'privateKey',
+        'proxyCommand',
+        'record',
+        'username',
+      ])
+
+      const tokenList = await callMcp('list_ssh_tokens', { sandboxId })
+      assert.deepEqual(tokenList.sshAccess, expectedSshAccess)
+      assert.equal('gateway' in tokenList, false)
+      assert.deepEqual(Object.keys(tokenList).sort(), ['items', 'sshAccess'])
+      assert.deepEqual(
+        Object.keys((tokenList.items as Array<Record<string, unknown>>)[0] ?? {}).sort(),
+        ['active', 'createdAt', 'expiresAt', 'id', 'label', 'lastUsedAt', 'revokedAt', 'sandboxId'],
+      )
+      assert.equal(JSON.stringify(tokenList).includes(token.privateKey), false)
+
+      const key = await callMcp('add_ssh_key', {
+        sandboxId,
+        publicKey: generateSshEd25519KeyPair('mcp-audit').publicKey,
+        label: 'mcp-audit-key',
+      })
+      assert.equal(key.hostKey?.startsWith('ssh-ed25519 '), true)
+      assert.equal(key.username, 'root')
+      assert.equal('gateway' in key, false)
+      assert.deepEqual(Object.keys(key).sort(), [
+        'command',
+        'host',
+        'hostKey',
+        'port',
+        'proxyCommand',
+        'record',
+        'username',
+      ])
+
+      const keyList = await callMcp('list_ssh_keys', { sandboxId })
+      assert.deepEqual(keyList.sshAccess, expectedSshAccess)
+      assert.equal('gateway' in keyList, false)
+      assert.deepEqual(Object.keys(keyList).sort(), ['items', 'sshAccess'])
+      assert.equal(typeof (keyList.items as Array<Record<string, unknown>>)[0]?.fingerprint, 'string')
+
+      const audit = await callMcp('ssh_audit', { sandboxId })
+      assert.deepEqual(Object.keys(audit).sort(), [
+        'accepted',
+        'activeSessions',
+        'alert',
+        'checkedAt',
+        'failed',
+        'logAvailable',
+        'recent',
+        'sandboxId',
+        'username',
+      ])
+      assert.equal(audit.sandboxId, sandboxId)
+      assert.equal(audit.username, 'root')
+      assert.equal(audit.activeSessions, 2)
+      assert.equal(audit.accepted, 1)
+      assert.equal(audit.failed, 3)
+      assert.equal(audit.logAvailable, true)
+      assert.equal(typeof audit.checkedAt, 'string')
+      assert.deepEqual(Object.keys(audit.alert).sort(), ['threshold', 'triggered'])
+      assert.equal(audit.alert.threshold, 5)
+      assert.equal(audit.alert.triggered, false)
+      assert.equal(audit.recent.length, 4)
+      assert.deepEqual(Object.keys(audit.recent[0]).sort(), [
+        'event',
+        'fingerprint',
+        'reason',
+        'source',
+        'user',
+      ])
+      assert.equal(audit.recent[0].event, 'accepted')
+      assert.equal(audit.recent[1].reason, 'invalid-user-publickey')
+      assert.equal(audit.recent[3].reason, 'invalid-user')
+      assert.equal(
+        sshOtherCommands.some((command) => command.includes('corevelos-ssh-audit')),
+        true,
+      )
+      assert.equal(JSON.stringify({ token, tokenList, key, keyList, audit }).includes('gateway'), false)
+
+      assert.deepEqual(
+        await callMcp('revoke_ssh_token', { sandboxId, tokenId: (token.record as { id: string }).id }),
+        { revoked: true },
+      )
+      assert.deepEqual(
+        await callMcp('revoke_ssh_key', { sandboxId, keyId: (key.record as { id: string }).id }),
+        { revoked: true },
+      )
+    })
+  },
+)
+
+test(
+  'Preview proxy and preview tokens cannot expose the configured SSH WebSocket bridge port',
+  { timeout: 30_000 },
+  async () => {
+    await withWssApp(async ({ app, headers }) => {
+      const sandboxId = await createSandbox(app, headers, {
+        exposure: 'restricted',
+        autoPause: true,
+        autoResume: false,
+      })
+
+      const mintPreview = await app.inject({
+        method: 'POST',
+        url: `/api/v1/sandboxes/${sandboxId}/preview-token`,
+        headers,
+        payload: { port: WS_PORT },
+      })
+      assert.equal(mintPreview.statusCode, 403, mintPreview.body)
+      assert.equal(mintPreview.json().error.code, 'forbidden')
+
+      const directPreview = await app.inject({
+        method: 'GET',
+        url: `/api/v1/preview/${sandboxId}/${WS_PORT}/`,
+      })
+      assert.equal(directPreview.statusCode, 403, directPreview.body)
+
+      const scoped = await app.inject({
+        method: 'POST',
+        url: `/api/v1/sandboxes/${sandboxId}/tokens`,
+        headers,
+        payload: { scopes: ['exec'], allowedPorts: [WS_PORT], ttlSeconds: 300 },
+      })
+      assert.equal(scoped.statusCode, 403, scoped.body)
+      assert.equal(scoped.json().error.code, 'forbidden')
+    })
+  },
+)
+
+test(
+  'SSH grant labels reject control characters on tokens and keys',
+  { timeout: 30_000 },
+  async () => {
+    await withWssApp(async ({ app, headers }) => {
+      const sandboxId = await createSandbox(app, headers, { autoPause: true, autoResume: false })
+      const badLabels = ['line1\nline2', 'ansi\u001b[31mred', 'tab\there']
+      for (const label of badLabels) {
+        const tokenRes = await app.inject({
+          method: 'POST',
+          url: `/api/v1/sandboxes/${sandboxId}/ssh-tokens`,
+          headers,
+          payload: { label, ttlSeconds: 120 },
+        })
+        assert.equal(tokenRes.statusCode, 400, `token label ${JSON.stringify(label)}: ${tokenRes.body}`)
+        assert.equal(tokenRes.json().error.code, 'validation_failed')
+
+        const keyRes = await app.inject({
+          method: 'POST',
+          url: `/api/v1/sandboxes/${sandboxId}/ssh-keys`,
+          headers,
+          payload: {
+            label,
+            publicKey: generateSshEd25519KeyPair('label-test').publicKey,
+          },
+        })
+        assert.equal(keyRes.statusCode, 400, `key label ${JSON.stringify(label)}: ${keyRes.body}`)
+        assert.equal(keyRes.json().error.code, 'validation_failed')
+      }
+      const tokens = await app.inject({
+        method: 'GET',
+        url: `/api/v1/sandboxes/${sandboxId}/ssh-tokens`,
+        headers,
+      })
+      assert.equal(tokens.statusCode, 200, tokens.body)
+      assert.equal(tokens.json().items.length, 0)
+      const keys = await app.inject({
+        method: 'GET',
+        url: `/api/v1/sandboxes/${sandboxId}/ssh-keys`,
+        headers,
+      })
+      assert.equal(keys.statusCode, 200, keys.body)
+      assert.equal(keys.json().items.length, 0)
     })
   },
 )
@@ -1152,12 +1426,21 @@ test(
           'LoginGraceTime 20',
           'MaxStartups 10:30:60',
           '/usr/sbin/sshd -t',
+          'effective=$(/usr/sbin/sshd -T',
+          'grep -qx "permitrootlogin no"',
+          'grep -qx "maxauthtries 3"',
+          'grep -qx "logingracetime 20"',
+          'grep -qx "maxstartups 10:30:60"',
+          '/etc/ssh/.corevelos-nonroot-user-v1',
+          'MARK_VALUE="$USER:$SANDBOX_ID"',
+          'grep -vF \'corevelos-ssh:\' /root/.ssh/authorized_keys',
           '/root/.ssh/authorized_keys',
           '/home/corevelos/.ssh/authorized_keys',
           'COREVELOS_SSH_USER=1',
         ]) {
           assert.equal(userCommand!.includes(fragment), true, `user command missing: ${fragment}`)
         }
+        assert.equal(userCommand!.includes(sandboxId), true, 'non-root marker is bound to the sandbox id')
 
         const addCommand = sshCommands.find((command) => command.includes(`sshtok_`))
         assert.ok(addCommand, 'token key add command recorded')

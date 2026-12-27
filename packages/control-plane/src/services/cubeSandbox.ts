@@ -908,28 +908,32 @@ function sshAuthorizedKeysRemoveMarkersCommand(markers: readonly string[], usern
 
 /**
  * Terminates active SSH sessions inside the guest while leaving the listener
- * sshd running. Session processes carry `sshd: ...` cmdlines (for example
- * `sshd: root@notty`, `[accepted]`, `[net]`), the listener carries
- * `[listener]` on the same line, and descendants (remote shell, commands) are
- * collected transitively by PPID before all of them are signalled.
+ * sshd running. Authenticated session processes carry `sshd: user@tty` or
+ * `sshd: user@notty`; each connection also has a privilege-separated monitor
+ * (`sshd: user [priv]`) and the listener carries `[listener]` on its cmdline.
+ * All session, monitor and descendant processes are signalled, but the reported
+ * count is authenticated session processes only (one per connection), so the
+ * session-termination metric/audit count is not inflated by monitors or shells.
  */
-function sshTerminateActiveSessionsCommand(): string {
+export function sshTerminateActiveSessionsCommand(procRoot = '/proc'): string {
   return [
     '# corevelos-ssh-terminate',
     'list=""',
-    'for p in /proc/[0-9]*; do',
-    '  pid=${p#/proc/}',
+    'sessions=0',
+    `for p in ${procRoot}/[0-9]*; do`,
+    `  pid=\${p#${procRoot}/}`,
     '  cmd=$(tr "\\000" " " < "$p/cmdline" 2>/dev/null || true)',
     '  case "$cmd" in',
     '    "sshd: "*"[listener]"*) ;;',
+    '    "sshd: "*"@"*) sessions=$((sessions+1)); list="$list $pid" ;;',
     '    "sshd: "*) list="$list $pid" ;;',
     '  esac',
     'done',
     'changed=1',
     'while [ "$changed" = "1" ]; do',
     '  changed=0',
-    '  for p in /proc/[0-9]*; do',
-    '    pid=${p#/proc/}',
+    `  for p in ${procRoot}/[0-9]*; do`,
+    `    pid=\${p#${procRoot}/}`,
     '    case " $list " in *" $pid "*) continue ;; esac',
     '    stat=$(cat "$p/stat" 2>/dev/null || true)',
     '    rest=${stat##*) }',
@@ -940,11 +944,35 @@ function sshTerminateActiveSessionsCommand(): string {
     '    esac',
     '  done',
     'done',
-    'count=0',
     'for pid in $list; do',
-    '  if kill "$pid" 2>/dev/null; then count=$((count+1)); fi',
+    '  kill "$pid" 2>/dev/null || true',
     'done',
-    `printf 'COREVELOS_SSH_TERMINATED=%s\\n' "$count"`,
+    `printf 'COREVELOS_SSH_TERMINATED=%s\\n' "$sessions"`,
+  ].join('\n')
+}
+
+/**
+ * Removes SSH trust material from a build sandbox before its rootfs is
+ * committed as a template: authorized_keys for root and managed home
+ * accounts, sandbox-bound host-key/non-root markers, the non-root sudoers
+ * grant and hardening snippet, and the previously rotated host keys (fresh
+ * build-time keys are generated when OpenSSH is present). Active sessions are
+ * terminated separately. Templates captured with this scrub cannot carry a
+ * source sandbox's authorized keys, sudoers, markers, or rotated host identity
+ * into clones. Non-SSH images are left valid and still capture cleanly.
+ */
+export function sshTemplateScrubCommand(): string {
+  return [
+    '# corevelos-ssh-template-scrub',
+    'set -eu',
+    'rm -f /root/.ssh/authorized_keys /home/*/.ssh/authorized_keys',
+    'rm -f /etc/ssh/.corevelos-hostkey-v1 /etc/ssh/.corevelos-nonroot-user-v1',
+    'rm -f /etc/ssh/sshd_config.d/99-corevelos-nonroot.conf',
+    'rm -f /etc/sudoers.d/90-corevelos',
+    'rm -f /etc/ssh/ssh_host_*_key /etc/ssh/ssh_host_*_key.pub /etc/ssh/ssh_host_*_cert.pub',
+    'if [ -x /usr/bin/ssh-keygen ]; then /usr/bin/ssh-keygen -A >/dev/null; fi',
+    'if [ -x /usr/sbin/sshd ]; then /usr/sbin/sshd -t; fi',
+    'echo COREVELOS_SSH_TEMPLATE_SCRUBBED=1',
   ].join('\n')
 }
 
@@ -953,17 +981,20 @@ function sshTerminateActiveSessionsCommand(): string {
  * ed25519 public key. The marker lives in the sandbox rootfs, so sandboxes
  * cloned from the same template start without it and each get a unique host
  * key on their first SSH grant; pause/resume keeps the marker and the key.
+ * The marker records the sandbox id: a marker copied from another sandbox
+ * (for example by a template capture) does not match and forces rotation.
  * The old sshd is only replaced after new keys validate, and the command waits
  * for loopback:22 to listen again before returning the public key.
  */
-function sshHostKeyEnsureCommand(): string {
+export function sshHostKeyEnsureCommand(sandboxId: string): string {
   return [
     '# corevelos-ssh-hostkey',
     'set -e',
     'umask 077',
     'MARK=/etc/ssh/.corevelos-hostkey-v1',
+    `SANDBOX_ID=${sshShellQuote(sandboxId)}`,
     'rotated=0',
-    'if [ ! -f "$MARK" ]; then',
+    'if [ ! -f "$MARK" ] || [ "$(cat "$MARK" 2>/dev/null || true)" != "$SANDBOX_ID" ]; then',
     '  rm -f /etc/ssh/ssh_host_*_key /etc/ssh/ssh_host_*_key.pub /etc/ssh/ssh_host_*_cert.pub',
     '  /usr/bin/ssh-keygen -A >/dev/null',
     '  /usr/sbin/sshd -t',
@@ -982,7 +1013,7 @@ function sshHostKeyEnsureCommand(): string {
     '    sleep 0.1; i=$((i+1))',
     '  done',
     '  [ "$ok" = "1" ]',
-    '  touch "$MARK"',
+    `  printf '%s\\n' "$SANDBOX_ID" > "$MARK"`,
     '  rotated=1',
     'fi',
     `printf 'COREVELOS_SSH_HOSTKEY_ROTATED=%s\\n' "$rotated"`,
@@ -1009,7 +1040,7 @@ function sshHostKeyEnsureCommand(): string {
  * Prints `COREVELOS_SSH_USER=1` when provisioning ran, `=0` when the marker
  * and account were already present.
  */
-function sshNonRootUserEnsureCommand(username: string): string {
+export function sshNonRootUserEnsureCommand(username: string, sandboxId: string): string {
   const home = sshGuestHome(username)
   return [
     '# corevelos-ssh-user-ensure',
@@ -1018,6 +1049,8 @@ function sshNonRootUserEnsureCommand(username: string): string {
     `USER=${sshShellQuote(username)}`,
     `HOME_DIR=${sshShellQuote(home)}`,
     'MARK=/etc/ssh/.corevelos-nonroot-user-v1',
+    `SANDBOX_ID=${sshShellQuote(sandboxId)}`,
+    'MARK_VALUE="$USER:$SANDBOX_ID"',
     '# OpenSSH with UsePAM no rejects a `!`-locked shadow account even for',
     '# publickey auth; `*` means no valid password and lets publickey proceed.',
     'unlock_ssh_user() {',
@@ -1027,7 +1060,7 @@ function sshNonRootUserEnsureCommand(username: string): string {
     `    sed -i -E "s/^$USER:[^:]*:/$USER:*:/" /etc/shadow`,
     '  fi',
     '}',
-    'if [ -f "$MARK" ] && [ "$(cat "$MARK" 2>/dev/null || true)" = "$USER" ] && id -u "$USER" >/dev/null 2>&1; then',
+    'if [ -f "$MARK" ] && [ "$(cat "$MARK" 2>/dev/null || true)" = "$MARK_VALUE" ] && id -u "$USER" >/dev/null 2>&1; then',
     '  unlock_ssh_user',
     '  echo COREVELOS_SSH_USER=0',
     '  exit 0',
@@ -1069,6 +1102,9 @@ function sshNonRootUserEnsureCommand(username: string): string {
     `    grep -qxF "$line" "$AK" || printf '%s\\n' "$line" >> "$AK"`,
     '  done < /root/.ssh/authorized_keys',
     '  chown "$USER:$USER" "$AK"',
+    `  grep -vF 'corevelos-ssh:' /root/.ssh/authorized_keys > /root/.ssh/authorized_keys.tmp || true`,
+    '  cat /root/.ssh/authorized_keys.tmp > /root/.ssh/authorized_keys',
+    '  rm -f /root/.ssh/authorized_keys.tmp',
     'fi',
     '# Disable root login for new SSH sessions; first-value-wins means active lines are rewritten in place.',
     'found=0',
@@ -1099,6 +1135,13 @@ function sshNonRootUserEnsureCommand(username: string): string {
     'replace_setting LoginGraceTime 20',
     'replace_setting MaxStartups 10:30:60',
     '/usr/sbin/sshd -t',
+    '# Assert the effective configuration actually applied; images without an Include for',
+    '# sshd_config.d (or with conflicting earlier values) must not report hardened success.',
+    'effective=$(/usr/sbin/sshd -T 2>/dev/null || true)',
+    'printf "%s\\n" "$effective" | grep -qx "permitrootlogin no"',
+    'printf "%s\\n" "$effective" | grep -qx "maxauthtries 3"',
+    'printf "%s\\n" "$effective" | grep -qx "logingracetime 20"',
+    'printf "%s\\n" "$effective" | grep -qx "maxstartups 10:30:60"',
     '# Restart only the listener; existing authenticated sessions survive until revoked.',
     'for p in /proc/[0-9]*; do',
     '  pid=${p#/proc/}',
@@ -1117,37 +1160,41 @@ function sshNonRootUserEnsureCommand(username: string): string {
     '  sleep 0.1; i=$((i+1))',
     'done',
     '[ "$ok" = "1" ]',
-    `printf '%s\\n' "$USER" > "$MARK"`,
+    `printf '%s\\n' "$MARK_VALUE" > "$MARK"`,
     'echo COREVELOS_SSH_USER=1',
   ].join('\n')
 }
 
 /**
- * Read-only guest SSH audit snapshot: active session count from `/proc` and
- * the tail of the guest sshd auth log (`-e` output). No secrets are read; the
- * log contains usernames, key fingerprints and the sshd-observed source
- * address (loopback in the default direct-WSS topology).
+ * Read-only guest SSH audit snapshot: active authenticated-session count from
+ * `/proc` and the tail of the guest sshd auth log (`-e` output). A live
+ * connection has both a privilege-separated monitor (`sshd: user [priv]`) and
+ * an authenticated session process (`sshd: user@tty`/`user@notty`); only the
+ * latter is counted, so one connection reports one active session. No secrets
+ * are read; the log contains usernames, key fingerprints and the sshd-observed
+ * source address (loopback in the default direct-WSS topology).
  */
-function sshAuditCommand(): string {
+export function sshAuditCommand(nonce: string, procRoot = '/proc'): string {
   return [
     '# corevelos-ssh-audit',
     'set -eu',
     'active=0',
-    'for p in /proc/[0-9]*; do',
-    '  pid=${p#/proc/}',
+    `for p in ${procRoot}/[0-9]*; do`,
+    `  pid=\${p#${procRoot}/}`,
     '  [ "$pid" = "$$" ] && continue',
     '  cmd=$(tr "\\000" " " < "$p/cmdline" 2>/dev/null || true)',
     '  case "$cmd" in',
     '    "sshd: "*"[listener]"*) ;;',
-    '    "sshd: "*) active=$((active+1)) ;;',
+    '    "sshd: "*"@"*) active=$((active+1)) ;;',
     '  esac',
     'done',
     `printf 'COREVELOS_SSH_ACTIVE=%s\\n' "$active"`,
     'for f in /var/log/corevelos-sshd.log /var/log/sshd.log; do',
     '  if [ -f "$f" ]; then',
     `    printf 'COREVELOS_SSH_LOG=1\\n'`,
+    `    printf 'COREVELOS_SSH_LOG_BEGIN=${nonce}\\n'`,
     '    tail -n 300 "$f"',
-    '    echo COREVELOS_SSH_LOG_END',
+    `    printf '\\nCOREVELOS_SSH_LOG_END=${nonce}\\n'`,
     '    exit 0',
     '  fi',
     'done',
@@ -1173,15 +1220,33 @@ export interface SshAccessAuditSnapshot {
 }
 
 const SSH_AUDIT_RECENT_LIMIT = 20
+const SSH_AUDIT_FIELD_LIMITS = { user: 128, fingerprint: 128, source: 64, reason: 64 } as const
+
+/** Strip control characters and bound untrusted guest-log fields before returning them. */
+function cleanSshAuditField(value: string | undefined, max: number): string | null {
+  const cleaned = (value ?? '').replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, '').slice(0, max)
+  return cleaned.length === 0 ? null : cleaned
+}
 
 /** Parse `sshAuditCommand` output. `Invalid user` lines are folded into the matching `Failed ...` attempt. */
-export function parseSshAccessAudit(stdout: string): SshAccessAuditSnapshot {
+export function parseSshAccessAudit(stdout: string, nonce?: string): SshAccessAuditSnapshot {
   const active = /^COREVELOS_SSH_ACTIVE=(\d+)$/m.exec(stdout)
   const activeSessions = active === null ? 0 : Number(active[1])
-  const logAvailable = /^COREVELOS_SSH_LOG=1$/m.test(stdout)
+  const rawLines = stdout.split(/\r?\n/)
+  let lines: string[]
+  let logAvailable: boolean
+  if (nonce === undefined) {
+    const marker = rawLines.indexOf('COREVELOS_SSH_LOG=1')
+    logAvailable = marker >= 0
+    lines = logAvailable ? rawLines.slice(marker + 1) : []
+  } else {
+    const begin = rawLines.indexOf(`COREVELOS_SSH_LOG_BEGIN=${nonce}`)
+    const end = begin >= 0 ? rawLines.indexOf(`COREVELOS_SSH_LOG_END=${nonce}`, begin + 1) : -1
+    logAvailable = begin >= 0 && end > begin
+    lines = logAvailable ? rawLines.slice(begin + 1, end) : []
+  }
   if (!logAvailable) return { activeSessions, logAvailable, accepted: 0, failed: 0, recent: [] }
-  const marker = /^COREVELOS_SSH_LOG=1$/m.exec(stdout)
-  const lines = stdout.slice(marker === null ? 0 : marker.index).split(/\r?\n/).slice(1)
+  const endMarker = nonce === undefined ? 'COREVELOS_SSH_LOG_END' : `COREVELOS_SSH_LOG_END=${nonce}`
   let accepted = 0
   let failed = 0
   const events: SshAuthEvent[] = []
@@ -1193,12 +1258,18 @@ export function parseSshAccessAudit(stdout: string): SshAccessAuditSnapshot {
   }
   for (const raw of lines) {
     const line = raw.trim()
-    if (line === 'COREVELOS_SSH_LOG_END') break
+    if (line === endMarker) break
     if (line.length === 0) continue
     let match = /^Accepted publickey for (\S+) from (\S+) port (\d+) ssh2: (\S+) (SHA256:\S+)/.exec(line)
     if (match !== null) {
       accepted += 1
-      pushEvent({ event: 'accepted', user: match[1] ?? null, fingerprint: match[5] ?? null, source: match[2] ?? null, reason: 'publickey' })
+      pushEvent({
+        event: 'accepted',
+        user: cleanSshAuditField(match[1], SSH_AUDIT_FIELD_LIMITS.user),
+        fingerprint: cleanSshAuditField(match[5], SSH_AUDIT_FIELD_LIMITS.fingerprint),
+        source: cleanSshAuditField(match[2], SSH_AUDIT_FIELD_LIMITS.source),
+        reason: 'publickey',
+      })
       continue
     }
     match = /^Failed publickey for (invalid user )?(\S+) from (\S+) port (\d+) ssh2: (\S+) (SHA256:\S+)/.exec(line)
@@ -1206,7 +1277,13 @@ export function parseSshAccessAudit(stdout: string): SshAccessAuditSnapshot {
       failed += 1
       const invalid = match[1] !== undefined
       if (invalid) pendingInvalid.delete(keyOf(match[2] ?? '', match[3] ?? '', match[4] ?? ''))
-      pushEvent({ event: 'failed', user: match[2] ?? null, fingerprint: match[6] ?? null, source: match[3] ?? null, reason: invalid ? 'invalid-user-publickey' : 'publickey' })
+      pushEvent({
+        event: 'failed',
+        user: cleanSshAuditField(match[2], SSH_AUDIT_FIELD_LIMITS.user),
+        fingerprint: cleanSshAuditField(match[6], SSH_AUDIT_FIELD_LIMITS.fingerprint),
+        source: cleanSshAuditField(match[3], SSH_AUDIT_FIELD_LIMITS.source),
+        reason: invalid ? 'invalid-user-publickey' : 'publickey',
+      })
       continue
     }
     match = /^Failed (?:password|keyboard-interactive\/pam|none|hostbased) for (invalid user )?(\S+) from (\S+) port (\d+)/.exec(line)
@@ -1214,16 +1291,22 @@ export function parseSshAccessAudit(stdout: string): SshAccessAuditSnapshot {
       failed += 1
       const invalid = match[1] !== undefined
       if (invalid) pendingInvalid.delete(keyOf(match[2] ?? '', match[3] ?? '', match[4] ?? ''))
-      pushEvent({ event: 'failed', user: match[2] ?? null, fingerprint: null, source: match[3] ?? null, reason: invalid ? 'invalid-user' : 'password' })
+      pushEvent({
+        event: 'failed',
+        user: cleanSshAuditField(match[2], SSH_AUDIT_FIELD_LIMITS.user),
+        fingerprint: null,
+        source: cleanSshAuditField(match[3], SSH_AUDIT_FIELD_LIMITS.source),
+        reason: invalid ? 'invalid-user' : 'password',
+      })
       continue
     }
     match = /^Invalid user (\S+) from (\S+) port (\d+)/.exec(line)
     if (match !== null) {
       pendingInvalid.set(keyOf(match[1] ?? '', match[2] ?? '', match[3] ?? ''), {
         event: 'failed',
-        user: match[1] ?? null,
+        user: cleanSshAuditField(match[1], SSH_AUDIT_FIELD_LIMITS.user),
         fingerprint: null,
-        source: match[2] ?? null,
+        source: cleanSshAuditField(match[2], SSH_AUDIT_FIELD_LIMITS.source),
         reason: 'invalid-user',
       })
     }
@@ -4581,6 +4664,13 @@ export class CubeSandboxService {
     requestOrigin: string,
   ): Promise<CreatePreviewTokenResponse> {
     await this.assertSandboxVisible(user, sandboxId)
+    if (this.sshAccess !== undefined && body.port === this.sshAccess.wsPort) {
+      throw new AppError(
+        403,
+        'forbidden',
+        `Port ${body.port} is reserved for the sandbox SSH WebSocket bridge and cannot be exposed through preview URLs.`,
+      )
+    }
     if (
       user.sandboxTokenScope?.allowedPorts &&
       user.sandboxTokenScope.allowedPorts.length > 0 &&
@@ -4622,6 +4712,17 @@ export class CubeSandboxService {
     const record = await this.assertOwnedSandbox(user, sandboxId)
     const uniqueScopes = [...new Set(body.scopes)]
     const uniquePorts = body.allowedPorts ? [...new Set(body.allowedPorts)] : undefined
+    if (
+      this.sshAccess !== undefined &&
+      uniquePorts !== undefined &&
+      uniquePorts.includes(this.sshAccess.wsPort)
+    ) {
+      throw new AppError(
+        403,
+        'forbidden',
+        `Port ${this.sshAccess.wsPort} is reserved for the sandbox SSH WebSocket bridge and cannot be exposed through preview URLs.`,
+      )
+    }
     const { token, expiresAt } = mintSandboxScopedToken(this.apiKeyPepper, {
       sandboxId,
       sub: user.sub,
@@ -4726,14 +4827,15 @@ export class CubeSandboxService {
       throw new AppError(409, 'sandbox_paused', 'Resume the sandbox before reading its SSH audit.')
     }
     if (state === 'gone') throw sandboxNotFound(sandboxId)
+    const nonce = randomBytes(16).toString('hex')
     const stdout = await this.runSshAccessGuestCommand(
       sandboxId,
-      sshAuditCommand(),
+      sshAuditCommand(nonce),
       SSH_PROVISIONING_FAILURE,
       'SSH audit collection failed',
       30_000,
     )
-    const snapshot = parseSshAccessAudit(stdout)
+    const snapshot = parseSshAccessAudit(stdout, nonce)
     const threshold = config.authFailureAlertThreshold ?? 5
     const triggered = snapshot.failed >= threshold
     if (triggered) {
@@ -4856,9 +4958,9 @@ export class CubeSandboxService {
     username: string,
   ): Promise<void> {
     if (username === 'root') return
-    const stdout = await this.runSshAccessGuestCommand(
-      sandboxId,
-      sshNonRootUserEnsureCommand(username),
+      const stdout = await this.runSshAccessGuestCommand(
+        sandboxId,
+        sshNonRootUserEnsureCommand(username, sandboxId),
       SSH_PROVISIONING_FAILURE,
       'SSH non-root user provisioning failed',
       90_000,
@@ -4884,7 +4986,7 @@ export class CubeSandboxService {
     try {
       const stdout = await this.runSshAccessGuestCommand(
         sandboxId,
-        sshHostKeyEnsureCommand(),
+        sshHostKeyEnsureCommand(sandboxId),
         SSH_PROVISIONING_FAILURE,
         'SSH host-key rotation failed',
       )
@@ -4947,6 +5049,50 @@ export class CubeSandboxService {
       )
       return undefined
     }
+  }
+
+  /**
+   * Scrubs SSH trust state from a build sandbox immediately before template
+   * capture and revokes its SSH grants, so cloned sandboxes cannot inherit a
+   * source authorized key, sudoers grant, provisioning/rotation marker, or the
+   * source sandbox's rotated host key. Fail-closed: capture is refused if the
+   * scrub command cannot run.
+   */
+  private async scrubSshTrustForTemplateCapture(
+    user: AuthenticatedUser,
+    sandboxId: string,
+  ): Promise<void> {
+    await this.terminateSshAccessSessionsBestEffort(sandboxId, user, 'template_capture')
+    let exitCode: number
+    try {
+      const result = await this.driver.runCommand(sandboxId, {
+        command: sshTemplateScrubCommand(),
+        timeoutMs: 30_000,
+      })
+      exitCode = result.exitCode
+    } catch (error) {
+      this.log.warn(
+        { sandboxId, errorName: error instanceof Error ? error.name : typeof error },
+        'SSH template scrub failed before capture',
+      )
+      throw new AppError(409, 'template_source_invalid', 'Could not remove SSH trust state from the build sandbox before capture. Inspect the sandbox and retry.')
+    }
+    if (exitCode !== 0) {
+      this.log.warn({ sandboxId, exitCode }, 'SSH template scrub failed before capture')
+      throw new AppError(409, 'template_source_invalid', 'Could not remove SSH trust state from the build sandbox before capture. Inspect the sandbox and retry.')
+    }
+    const now = Date.now()
+    const tokensRevoked = await this.sshAccessStore.revokeAll(sandboxId, 'token', now)
+    const keysRevoked = await this.sshAccessStore.revokeAll(sandboxId, 'key', now)
+    if (tokensRevoked + keysRevoked > 0) {
+      this.recordSshMetric('corevelos.ssh.grants.revoked', tokensRevoked + keysRevoked, { trigger: 'template_capture' })
+    }
+    this.audit.record(user, {
+      action: 'sandbox.ssh_template.scrub',
+      resourceType: 'sandbox',
+      resourceId: sandboxId,
+      details: { tokensRevoked, keysRevoked },
+    })
   }
 
   /** Best-effort removal of guest markers after a DB insert failure. */
@@ -7375,6 +7521,7 @@ export class CubeSandboxService {
           throw new AppError(409, 'template_source_invalid', 'Could not confirm a ready Docker preparation and clean daemon stop. Inspect this build sandbox and retry capture with the same key after resolving it.')
         }
       }
+      await this.scrubSshTrustForTemplateCapture(user, body.sandboxId)
       const job = await this.captureTemplate(body.sandboxId)
       try {
         await this.templateStore.insert({

@@ -9,8 +9,10 @@
  *    or per-port `HttpOnly` cookie set on first token-bearing request.
  * 2. **Auth BEFORE Wake:** invalid/expired/wrong-port/wrong-sandbox tokens are
  *    rejected with 401/403 BEFORE waking a paused sandbox or stamping activity.
- * 3. **Internal control ports refused:** ports `49983` (envd) & `49999` (Jupyter)
- *    are unconditionally rejected with 403.
+ * 3. **Internal control ports refused:** ports `49983` (envd), `49999` (Jupyter),
+ *    and the configured SSH WebSocket bridge port (`SSH_ACCESS_WS_PORT`, default
+ *    `8081`) are rejected with 403. The SSH bridge is never reachable through a
+ *    browser preview token; restricted SSH WSS requires the sandbox traffic token.
  * 4. **Transparent Wake-on-HTTP & Wake-on-WebSocket:** if the sandbox is paused
  *    with `autoResume: true`, wakes it single-flight, measures wake latency
  *    (`X-Corevelos-Wake-Ms`), injects the server-side `e2b-traffic-access-token`
@@ -295,6 +297,8 @@ export function registerPreviewHostGuard(
 
 export interface PreviewProxyPluginOptions {
   upstreamResolver?: PreviewUpstreamResolver
+  /** SSH WebSocket bridge port to refuse as a preview target when SSH access is enabled. */
+  sshWsPort?: number
   /** Signing secret for `cvp_...` tokens. */
   apiKeyPepper?: string
   /** Optional public API URL used to detect HTTPS behind reverse proxies. */
@@ -318,6 +322,7 @@ const previewProxyRoutes: FastifyPluginAsyncZod<PreviewProxyPluginOptions> = asy
   const publicApiUrl = opts.publicApiUrl ?? ''
   const previewPublicUrl = opts.previewPublicUrl ?? ''
   const authCookieSecure = opts.authCookieSecure ?? false
+  const sshWsPort = opts.sshWsPort
   const previewTarget = parseOriginTarget(previewPublicUrl)
   const apiTarget = parseOriginTarget(publicApiUrl)
   const enforceDedicatedPreviewHost = Boolean(
@@ -356,8 +361,12 @@ const previewProxyRoutes: FastifyPluginAsyncZod<PreviewProxyPluginOptions> = asy
       throw new AppError(400, 'validation_failed', parsedParams.error.issues[0]?.message ?? 'Invalid preview parameters.')
     }
     const { sandboxId, port } = parsedParams.data
-    if (INTERNAL_CONTROL_PORTS.has(port)) {
-      throw forbidden('Internal sandbox agent ports (49983, 49999) are not accessible through preview URLs.')
+    if (INTERNAL_CONTROL_PORTS.has(port) || (sshWsPort !== undefined && port === sshWsPort)) {
+      throw forbidden(
+        sshWsPort === undefined
+          ? 'Internal sandbox agent ports (49983, 49999) are not accessible through preview URLs.'
+          : `Internal sandbox agent/SSH ports (49983, 49999, ${sshWsPort}) are not accessible through preview URLs.`,
+      )
     }
     const guestPathAndQuery = stripPreviewQueryParams(request.url)
 

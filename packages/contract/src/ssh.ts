@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { SandboxIdParamsSchema } from './primitives.js'
 
 /**
  * Per-sandbox SSH access grants.
@@ -16,16 +17,22 @@ import { z } from 'zod'
  */
 
 const SshGrantIdSchema = z.string().trim().min(1).max(128)
-const SshLabelSchema = z.string().trim().min(1).max(80)
+const SshLabelSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(80)
+  .regex(/^[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$/, 'label must not contain control characters')
 const SshTtlSchema = z.number().int().min(60).max(86_400)
+const SshParamSandboxIdSchema = SandboxIdParamsSchema.shape.sandboxId
 
 export const SshTokenParamsSchema = z.object({
-  sandboxId: z.string().trim().min(1).max(256),
+  sandboxId: SshParamSandboxIdSchema,
   tokenId: SshGrantIdSchema,
 })
 
 export const SshKeyParamsSchema = z.object({
-  sandboxId: z.string().trim().min(1).max(256),
+  sandboxId: SshParamSandboxIdSchema,
   keyId: SshGrantIdSchema,
 })
 
@@ -119,10 +126,10 @@ export const SshAccessEndpointSchema = z.object({
 /** One accepted or failed SSH login observed in the guest sshd auth log. */
 export const SshAuthEventSchema = z.object({
   event: z.enum(['accepted', 'failed']),
-  user: z.string().nullable(),
-  fingerprint: z.string().nullable(),
-  source: z.string().nullable(),
-  reason: z.string().nullable(),
+  user: z.string().max(128).nullable(),
+  fingerprint: z.string().max(128).nullable(),
+  source: z.string().max(64).nullable(),
+  reason: z.string().max(64).nullable(),
 })
 
 /** SSH session/auth audit snapshot for one sandbox. */

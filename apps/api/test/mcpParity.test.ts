@@ -155,7 +155,7 @@ test('OSS /mcp covers full VM networking, webhooks, snapshots, hosting, binding,
     // 1. Catalog count & strict tool registration
     const listed = await rpc('tools/list')
     const toolNames = new Set((listed.result.tools as Array<{ name: string }>).map((t) => t.name))
-    assert.equal(toolNames.size, 164)
+    assert.equal(toolNames.size, 165)
     for (const required of [
       'get_sandbox_summary',
       'list_sandbox_groups',
@@ -184,6 +184,7 @@ test('OSS /mcp covers full VM networking, webhooks, snapshots, hosting, binding,
       'list_ssh_keys',
       'revoke_ssh_key',
       'revoke_all_ssh_keys',
+      'ssh_audit',
     ]) {
       assert.ok(toolNames.has(required), `missing OSS MCP tool: ${required}`)
     }

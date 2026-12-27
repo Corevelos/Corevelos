@@ -417,7 +417,7 @@ const sandboxRoutes: FastifyPluginAsyncZod<SandboxRoutesOptions> = async (fastif
         security: SECURITY,
         summary: 'Mint a short-lived SSH access token for a sandbox',
         description:
-          'Provisions a fresh per-sandbox OpenSSH keypair into the guest sshd `authorized_keys`. The private key is returned exactly once and only its SHA-256 hash is stored. Connect through the returned WebSocket SSH host, public port, and ProxyCommand, or use the ready-to-use command. Requires a running SSH-ready template with OpenSSH (or a paused sandbox whose policy allows auto-resume). Default TTL is 1 hour (max 24 hours). Legacy shared-gateway deployments return the legacy token flow.',
+          'Provisions a fresh per-sandbox OpenSSH keypair into the guest sshd `authorized_keys`. The private key is returned exactly once and only its SHA-256 hash is stored. Connect through the returned WebSocket SSH host, public port, and ProxyCommand, or use the ready-to-use command. Requires a running SSH-ready template with OpenSSH (or a paused sandbox whose policy allows auto-resume). Default TTL is 1 hour (max 24 hours). Revoking a token removes its marker and terminates all active guest sshd sessions on the sandbox.',
         params: SandboxIdParamsSchema,
         body: CreateSshTokenBodySchema,
         response: {
@@ -447,7 +447,7 @@ const sandboxRoutes: FastifyPluginAsyncZod<SandboxRoutesOptions> = async (fastif
         security: SECURITY,
         summary: 'List SSH access tokens for a sandbox',
         description:
-          'Returns token metadata only; private key material is never readable again after creation. Includes the direct WebSocket `sshAccess` endpoint when direct SSH access is enabled, or the legacy `gateway` endpoint when the shared gateway is enabled.',
+          'Returns token metadata only; private key material is never readable again after creation. Includes the direct WebSocket `sshAccess` endpoint when direct SSH access is enabled.',
         params: SandboxIdParamsSchema,
         response: { 200: ListSshTokensResponseSchema, 403: ErrorResponseSchema, ...ERRORS },
       },
@@ -463,7 +463,7 @@ const sandboxRoutes: FastifyPluginAsyncZod<SandboxRoutesOptions> = async (fastif
         security: SECURITY,
         summary: 'Revoke all SSH access tokens for a sandbox',
         description:
-          'Revokes every unrevoked token grant for the sandbox, removing their key markers from a running guest before marking them revoked. A paused sandbox must be resumed first; a definitively gone sandbox is marked revoked without guest cleanup.',
+          'Revokes every unrevoked token grant for the sandbox, removing their key markers from a running guest before marking them revoked, and terminates all active guest sshd sessions on the sandbox. A paused sandbox must be resumed first; a definitively gone sandbox is marked revoked without guest cleanup.',
         params: SandboxIdParamsSchema,
         response: { 200: RevokeAllSshGrantsResponseSchema, 403: ErrorResponseSchema, 409: ErrorResponseSchema, ...ERRORS },
       },
@@ -479,7 +479,7 @@ const sandboxRoutes: FastifyPluginAsyncZod<SandboxRoutesOptions> = async (fastif
         security: SECURITY,
         summary: 'Revoke one SSH access token',
         description:
-          'Removes the token key marker from a running guest before marking the grant revoked. A paused sandbox must be resumed first; a definitively gone sandbox is marked revoked without guest cleanup.',
+          'Removes the token key marker from a running guest before marking the grant revoked, and terminates all active guest sshd sessions on the sandbox. A paused sandbox must be resumed first; a definitively gone sandbox is marked revoked without guest cleanup.',
         params: SshTokenParamsSchema,
         response: { 200: RevokeSshGrantResponseSchema, 403: ErrorResponseSchema, 409: ErrorResponseSchema, ...ERRORS },
       },
@@ -500,7 +500,7 @@ const sandboxRoutes: FastifyPluginAsyncZod<SandboxRoutesOptions> = async (fastif
         security: SECURITY,
         summary: 'Authorize an OpenSSH public key for SSH access',
         description:
-          'Authorizes a customer-owned OpenSSH public key in the sandbox guest `authorized_keys` for direct SSH over WebSocket. Private keys never reach Corevelos. Requires a running SSH-ready template with OpenSSH (or a paused sandbox whose policy allows auto-resume). Legacy shared-gateway deployments retain gateway key auth.',
+          'Authorizes a customer-owned OpenSSH public key in the sandbox guest `authorized_keys` for direct SSH over WebSocket. Private keys never reach Corevelos. Requires a running SSH-ready template with OpenSSH (or a paused sandbox whose policy allows auto-resume). Revoking a key removes its marker and terminates all active guest sshd sessions on the sandbox.',
         params: SandboxIdParamsSchema,
         body: CreateSshKeyBodySchema,
         response: {
@@ -530,7 +530,7 @@ const sandboxRoutes: FastifyPluginAsyncZod<SandboxRoutesOptions> = async (fastif
         security: SECURITY,
         summary: 'List authorized SSH public keys for a sandbox',
         description:
-          'Returns public key metadata (fingerprints) and the direct WebSocket `sshAccess` endpoint when direct SSH access is enabled, or the legacy `gateway` endpoint when the shared gateway is enabled.',
+          'Returns public key metadata (fingerprints) and the direct WebSocket `sshAccess` endpoint when direct SSH access is enabled.',
         params: SandboxIdParamsSchema,
         response: { 200: ListSshKeysResponseSchema, 403: ErrorResponseSchema, ...ERRORS },
       },
@@ -546,7 +546,7 @@ const sandboxRoutes: FastifyPluginAsyncZod<SandboxRoutesOptions> = async (fastif
         security: SECURITY,
         summary: 'Revoke all SSH public key grants for a sandbox',
         description:
-          'Revokes every unrevoked public-key grant for the sandbox, removing their markers from a running guest before marking them revoked. A paused sandbox must be resumed first; a definitively gone sandbox is marked revoked without guest cleanup.',
+          'Revokes every unrevoked public-key grant for the sandbox, removing their markers from a running guest before marking them revoked, and terminates all active guest sshd sessions on the sandbox. A paused sandbox must be resumed first; a definitively gone sandbox is marked revoked without guest cleanup.',
         params: SandboxIdParamsSchema,
         response: { 200: RevokeAllSshGrantsResponseSchema, 403: ErrorResponseSchema, 409: ErrorResponseSchema, ...ERRORS },
       },
@@ -562,7 +562,7 @@ const sandboxRoutes: FastifyPluginAsyncZod<SandboxRoutesOptions> = async (fastif
         security: SECURITY,
         summary: 'Revoke one authorized SSH public key',
         description:
-          'Removes the key marker from a running guest before marking the grant revoked. A paused sandbox must be resumed first; a definitively gone sandbox is marked revoked without guest cleanup.',
+          'Removes the key marker from a running guest before marking the grant revoked, and terminates all active guest sshd sessions on the sandbox. A paused sandbox must be resumed first; a definitively gone sandbox is marked revoked without guest cleanup.',
         params: SshKeyParamsSchema,
         response: { 200: RevokeSshGrantResponseSchema, 403: ErrorResponseSchema, 409: ErrorResponseSchema, ...ERRORS },
       },

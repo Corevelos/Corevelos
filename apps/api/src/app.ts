@@ -827,6 +827,7 @@ export async function createOssApp(opts: CreateOssAppOptions = {}) {
     previewPublicUrl: config.PREVIEW_PUBLIC_URL,
     authCookieSecure: config.AUTH_COOKIE_SECURE,
     isInternalRequest: mcpDispatch.isInternalRequest,
+    ...(sshAccessConfig === undefined ? {} : { sshWsPort: sshAccessConfig.wsPort }),
     ...(opts.previewUpstreamResolver ? { upstreamResolver: opts.previewUpstreamResolver } : {}),
   })
 

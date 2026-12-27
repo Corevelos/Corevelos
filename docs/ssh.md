@@ -63,8 +63,8 @@ ssh client ──ProxyCommand──▶ corevelos sandbox ssh-proxy <sandboxId>
 4. OpenSSH in the guest authenticates the SSH client with that key. The API
    never proxies SSH payloads; traffic is encrypted end-to-end between the SSH
    client and the guest `sshd`. Grant revocation removes marked keys and sends
-   a guest-side control command that terminates the sandbox's active session
-   `sshd` processes, leaving the listener running.
+   a guest-side control command that terminates all active authenticated SSH
+   sessions on the sandbox, leaving the listener running.
 
 There is no guest Linux password login; `PasswordAuthentication`,
 `KbdInteractiveAuthentication`, `UsePAM`, PAM, agent forwarding, X11, remote
@@ -275,20 +275,24 @@ and parsed recent accepted/failed login events from the guest sshd auth log.
   24 hours); customer key grants can set an optional TTL. Expiry is enforced in
   the guest by an `expiry-time` authorized_keys option in addition to API
   metadata checks; token records store only a hash of the private key.
-- **Pause/resume:** active SSH connections are TCP sessions through CubeProxy;
-  pausing the sandbox drops them. Guest keys persist across pause/resume, and
-  the same WSS hostname works after resume or a node move (CubeProxy resolves
-  the sandbox's current route). A paused sandbox wakes on an authorized
-  CubeProxy connection only when `autoResume` is enabled; otherwise resume it
-  before reconnecting.
+- **Pause/resume:** pausing freezes the guest, so open SSH connections stall;
+  clients may keep the TCP socket open while the sandbox is paused. After
+  resume the stalled connection is dropped rather than resumed (clients exit
+  or time out), so reconnect for a fresh session. Guest keys persist across
+  pause/resume, and the same WSS hostname works after resume or a node move
+  (CubeProxy resolves the sandbox's current route). A paused sandbox wakes on
+  an authorized CubeProxy connection only when `autoResume` is enabled;
+  otherwise resume it before reconnecting.
 - **Activity:** SSH traffic reaches the sandbox through its mapped guest port
   on the node, so normal node/CubeProxy pause/resume and idle policy apply. The
   API does not proxy SSH traffic and does not touch activity per connection;
   creating or revoking a grant is an API operation, not a keep-alive.
-- **Revocation semantics:** revoking a key (or revoking all grants for a
-  sandbox) removes the `authorized_keys` marker(s) and then terminates the
-  sandbox's active SSH session `sshd` processes (the listener `sshd` stays
-  up), so revoked access ends for both new logins and open sessions. Expiry
+- **Revocation semantics:** revoking a key or token (or revoking all grants for
+  a sandbox) removes the `authorized_keys` marker(s) and then terminates **all**
+  active authenticated SSH sessions on the sandbox (one session per
+  connection; the listener `sshd` stays up), so revoked access ends for both
+  new logins and open sessions — a single-grant revocation is sandbox-wide for
+  open sessions. Expiry
   removes keys for new logins at the guest; an already-open session is not
   killed by expiry alone. Use short TTLs for temporary access.
 
@@ -298,8 +302,10 @@ and parsed recent accepted/failed login events from the guest sshd auth log.
   payloads or session contents. Cloudflare/CubeProxy TLS protects the WSS hop
   to CubeProxy, which forwards WebSocket frames to the guest bridge; after the
   WS upgrade the payload is the SSH protocol. Revocation sends a guest control
-  command that kills session `sshd` processes (`sshd: <user> ...`), leaving
-  the `[listener]` running.
+  command that terminates all active session processes (`sshd: <user>@...` plus
+  their privilege-separated monitors and descendants), leaving the
+  `[listener]` running; the reported termination count is authenticated
+  sessions, not helper/monitor processes.
 - **No platform-derived guest keys:** the API never writes a deployment-derived
   guest account key into guests. It writes only a granted customer public key or an
   ephemeral token public key, marked `corevelos-ssh:<grantId>`, and removes it
@@ -313,13 +319,22 @@ and parsed recent accepted/failed login events from the guest sshd auth log.
   "account is locked"), `/etc/sudoers.d/90-corevelos` (`NOPASSWD:ALL`), an empty
   `/home/corevelos/.ssh/authorized_keys`, and migration of any existing
   `/root/.ssh/authorized_keys` lines so pre-rollout grants keep working under
-  the new account. Active `PermitRootLogin` settings are rewritten to `no`
-  (new root logins are refused), the listener is restarted with the validated
-  config, and a `/etc/ssh/.corevelos-nonroot-user-v1` marker makes later
-  grants no-ops. Existing authenticated root sessions survive until revoked
-  or disconnected; pause/resume keeps the account, sudoers and marker in the
-  rootfs. Templates need `useradd` and `apt`/`apt-get` (all first-party and
-  committed catalog templates do).
+  the new account; migrated platform `corevelos-ssh:` lines are removed from
+  `/root/.ssh/authorized_keys`. Active `PermitRootLogin` settings are rewritten
+  to `no` (new root logins are refused), the listener is restarted with the
+  validated config after asserting effective `sshd -T` hardening
+  (`permitrootlogin no`, `maxauthtries 3`, `logingracetime 20`,
+  `maxstartups 10:30:60`; provisioning fails with `502` instead of reporting
+  success if the image ignores the snippet), and a
+  `/etc/ssh/.corevelos-nonroot-user-v1` marker records
+  `<username>:<sandboxId>` so later grants are no-ops and a copied marker
+  forces reprovisioning. Existing authenticated root sessions survive until
+  revoked or disconnected; pause/resume keeps the account, sudoers and marker
+  in the rootfs. Templates need `useradd` and `apt`/`apt-get` (all first-party
+  and committed catalog templates do). Grant rows do not yet store the account
+  name: changing `SSH_ACCESS_USERNAME` on a live deployment is an operator
+  migration — revoke existing grants and remove the previous account's
+  `authorized_keys`/sudoers before switching.
 - **Guest sshd hardening:** key-only authentication, no Linux password/PAM,
   root key login disabled in non-root mode (`prohibit-password` in default
   root mode), no agent/X11/remote forwarding, local forwarding only,
@@ -339,12 +354,15 @@ and parsed recent accepted/failed login events from the guest sshd auth log.
   termination and audit reads are audit-logged (`sandbox.ssh_token.*`,
   `sandbox.ssh_key.*`, `sandbox.ssh_user.provision`,
   `sandbox.ssh_host_key.rotate`, `sandbox.ssh_session.terminate` with the
-  terminated count, `sandbox.ssh_audit.read`); SSH session contents are not
-  visible to the platform.
+  terminated-session count, `sandbox.ssh_audit.read`,
+  `sandbox.ssh_template.scrub`); SSH session contents are not visible to the
+  platform.
 - **Host identity:** guest host keys start from the template snapshot but the
   control plane rotates them **per sandbox** on the first SSH grant
-  (`ssh-keygen -A`, old `sshd` replaced after validation, marker stored in the
-  sandbox rootfs so pause/resume keeps the key and new clones get their own).
+  (`ssh-keygen -A`, old `sshd` replaced after validation, marker
+  `/etc/ssh/.corevelos-hostkey-v1` records the sandbox ID so pause/resume keeps
+  the key and a marker copied from another sandbox forces rotation). The
+  non-root provisioning marker similarly records `<username>:<sandboxId>`.
   The create-token/create-key response returns the sandbox's `hostKey`; the
   CLI pins it with `StrictHostKeyChecking=yes` and a temporary `known_hosts`
   entry (fixed in clients after 1.9.0; 1.9.0 and older APIs fall back to
@@ -352,8 +370,22 @@ and parsed recent accepted/failed login events from the guest sshd auth log.
   `<sandboxId> <hostKey>` from the grant response. TLS to the sandbox domain
   is terminated at the Corevelos edge (wildcard certificate); the WSS hop is
   gated by the per-sandbox traffic token for restricted sandboxes.
+- **Template capture:** `POST /api/v1/templates/from-sandbox` terminates active
+  SSH sessions and scrubs SSH trust state from the build sandbox before
+  committing its rootfs: `/root/.ssh/authorized_keys`,
+  `/home/*/.ssh/authorized_keys`, the host-key and non-root markers,
+  `/etc/ssh/sshd_config.d/99-corevelos-nonroot.conf`,
+  `/etc/sudoers.d/90-corevelos`, and the rotated host keys are removed (fresh
+  build-time host keys are generated when OpenSSH is installed), then all SSH
+  grants for the build sandbox are revoked. Capture fails closed (`409
+  template_source_invalid`) if the scrub command cannot run. Clones therefore
+  cannot inherit a source key, sudoers grant, marker, or rotated host identity;
+  the template's build-time host key is shared only until each clone's first
+  grant rotates it.
 - **Audit & metrics:** `GET /sandboxes/{sandboxId}/ssh-audit` reports active
-  sessions and the last 20 `Accepted publickey` / `Failed ...` events parsed
+  sessions (`activeSessions` counts authenticated guest `sshd` sessions, one per
+  connection; the listener and privilege-separated `[priv]` monitors are
+  excluded) and the last 20 `Accepted publickey` / `Failed ...` events parsed
   from the guest sshd log tail (usernames, key fingerprints, sshd-observed
   source; in the direct-WSS topology sshd sees the guest loopback bridge).
   When `failed` reaches `SSH_ACCESS_AUTH_FAILURE_ALERT_THRESHOLD` (default 5)
@@ -363,6 +395,12 @@ and parsed recent accepted/failed login events from the guest sshd auth log.
   `corevelos.ssh.users.provisioned`, `corevelos.ssh.provision.failures`,
   `corevelos.ssh.active_sessions` (gauge), `corevelos.ssh.auth_failed_recent`
   (gauge), `corevelos.ssh.auth.alerts`.
+  The guest log tail is framed with a fresh per-request random nonce so a
+  guest-written line cannot spoof the end marker; untrusted log fields are
+  stripped of control characters and length-bounded before being returned,
+  and token/key labels must be printable text (C0/C1 control characters are
+  rejected with `400 validation_failed`). Audit is best-effort: a guest root
+  can edit its own sshd log.
 - **Rate limiting:** guest `sshd` enforces `MaxAuthTries 3`,
   `LoginGraceTime 20`, and `MaxStartups 10:30:60` in non-root mode, failed
   logins raise the audit alert above, and the Cloudflare/CubeProxy edge gates
@@ -372,7 +410,11 @@ and parsed recent accepted/failed login events from the guest sshd auth log.
   reach destinations visible to the guest; `ssh -R`, agent forwarding, X11,
   and stream-local forwarding are rejected. Internal envd ports `49983` and
   `49999` follow the normal preview/exposure rules and are never part of the
-  SSH bridge.
+  SSH bridge. The configured SSH WebSocket bridge port (`SSH_ACCESS_WS_PORT`,
+  default `8081`) is refused by the preview proxy and preview-token minting
+  (including scoped-token `allowedPorts`) with `403`; browser preview tokens
+  can never reach the SSH bridge. Restricted SSH WSS still requires the
+  sandbox traffic token.
 
 ## Operations
 

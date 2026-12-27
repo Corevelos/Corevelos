@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { AppError } from '@corevelos/control-plane/errors.js'
+import { generateSshEd25519KeyPair } from '@corevelos/control-plane/ssh/keys.js'
 
 import { createOssApp } from '../src/app.js'
 import { runOssBootstrap } from '../src/bootstrap.js'
@@ -25,7 +26,7 @@ interface ApiHarness {
 }
 
 /** Full OSS API with Postgres-backed ownership/idempotency and an in-memory CubeAPI double. */
-async function startHarness(): Promise<ApiHarness> {
+async function startHarness(envOverrides: NodeJS.ProcessEnv = {}): Promise<ApiHarness> {
   const schema = await createOssSchemaDb({ connectionString: TEST_DB_URL })
   const driver = new InMemorySandboxDriver()
   const cube = await startInMemoryCubeDouble(driver, [
@@ -40,6 +41,7 @@ async function startHarness(): Promise<ApiHarness> {
     E2B_API_KEY: 'oss-test-cube-key',
     CUBE_TEMPLATE_ID: 'tpl-base',
     CUBE_TEMPLATE_CAPTURE_MODE: 'api',
+    ...envOverrides,
   }
   const config = parseOssConfig(env)
   const app = await createOssApp({
@@ -526,5 +528,93 @@ test('CubeApiClient 409 mapping distinguishes template-path conflicts from sandb
     )
   } finally {
     await cube.close()
+  }
+})
+
+test('template capture scrubs SSH trust state and revokes grants before committing the image', async () => {
+  const h = await startHarness({ SSH_ACCESS_ENABLED: 'true', SSH_ACCESS_USERNAME: 'corevelos' })
+  try {
+    const sandboxId = await createBuildSandbox(h)
+    const commands: string[] = []
+    const originalRunCommand = h.driver.runCommand.bind(h.driver)
+    h.driver.runCommand = async (id, options) => {
+      commands.push(options.command)
+      return originalRunCommand(id, options)
+    }
+
+    const tokenRes = await h.app.inject({
+      method: 'POST',
+      url: `/api/v1/sandboxes/${sandboxId}/ssh-tokens`,
+      headers: h.headers,
+      payload: { label: 'h1-token', ttlSeconds: 300 },
+    })
+    assert.equal(tokenRes.statusCode, 201, tokenRes.body)
+    const keyRes = await h.app.inject({
+      method: 'POST',
+      url: `/api/v1/sandboxes/${sandboxId}/ssh-keys`,
+      headers: h.headers,
+      payload: { label: 'h1-key', publicKey: generateSshEd25519KeyPair('h1-template-key').publicKey },
+    })
+    assert.equal(keyRes.statusCode, 201, keyRes.body)
+
+    const capture = await captureTemplate(h, sandboxId, 'b1-h1-capture')
+    assert.ok(capture.templateId.startsWith('tpl-'))
+
+    const terminateIndex = commands.findIndex((command) => command.includes('corevelos-ssh-terminate'))
+    const scrubIndex = commands.findIndex((command) => command.includes('corevelos-ssh-template-scrub'))
+    assert.ok(scrubIndex >= 0, 'template scrub command ran before commit')
+    assert.ok(terminateIndex >= 0 && terminateIndex < scrubIndex, 'active sessions terminated before scrub')
+    const scrub = commands[scrubIndex]!
+    for (const fragment of [
+      'rm -f /root/.ssh/authorized_keys /home/*/.ssh/authorized_keys',
+      '/etc/ssh/.corevelos-hostkey-v1',
+      '/etc/ssh/.corevelos-nonroot-user-v1',
+      '/etc/sudoers.d/90-corevelos',
+      '/etc/ssh/sshd_config.d/99-corevelos-nonroot.conf',
+      'ssh-keygen -A',
+      'COREVELOS_SSH_TEMPLATE_SCRUBBED=1',
+    ]) {
+      assert.equal(scrub.includes(fragment), true, `scrub missing: ${fragment}`)
+    }
+
+    const rows = await h.schema.db.query<{ id: string; kind: string; revoked_at: string | null }>(
+      'SELECT id, kind, revoked_at FROM sandbox_ssh_access WHERE sandbox_id = $1',
+      [sandboxId],
+    )
+    assert.equal(rows.rows.length, 2)
+    assert.equal(rows.rows.every((row) => row.revoked_at !== null), true, 'all grants revoked by capture')
+
+    const audits = await h.schema.db.query<{ details: string }>(
+      `SELECT details FROM audit_events WHERE resource_id = $1 AND action = 'sandbox.ssh_template.scrub'`,
+      [sandboxId],
+    )
+    assert.equal(audits.rows.length, 1)
+    const details = JSON.parse(audits.rows[0]!.details) as { tokensRevoked: number; keysRevoked: number }
+    assert.equal(details.tokensRevoked, 1)
+    assert.equal(details.keysRevoked, 1)
+  } finally {
+    await closeHarness(h)
+  }
+})
+
+test('template capture fails closed when the SSH scrub command fails', async () => {
+  const h = await startHarness({ SSH_ACCESS_ENABLED: 'true', SSH_ACCESS_USERNAME: 'corevelos' })
+  try {
+    const sandboxId = await createBuildSandbox(h)
+    const originalRunCommand = h.driver.runCommand.bind(h.driver)
+    h.driver.runCommand = async (id, options) =>
+      options.command.includes('corevelos-ssh-template-scrub')
+        ? { exitCode: 1, stdout: '', stderr: 'simulated scrub failure' }
+        : originalRunCommand(id, options)
+    const res = await h.app.inject({
+      method: 'POST',
+      url: '/api/v1/templates/from-sandbox',
+      headers: { ...h.headers, 'idempotency-key': 'b1-h1-scrub-failure' },
+      payload: { sandboxId, name: 'Should not capture', prepared: true },
+    })
+    assert.equal(res.statusCode, 409, res.body)
+    assert.equal(res.json().error.code, 'template_source_invalid')
+  } finally {
+    await closeHarness(h)
   }
 })
