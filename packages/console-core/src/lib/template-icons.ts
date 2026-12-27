@@ -31,6 +31,7 @@ export type TemplateIconId =
   | 'codex'
   | 'linux'
   | 'opencode'
+  | 't3code'
   // Common custom / future OCI runtimes
   | 'cursor'
   | 'k3s'
@@ -67,6 +68,7 @@ const PLATFORM_ALIAS_TO_ICON: Readonly<Record<string, TemplateIconId>> = {
   'corevelos-codex-cli': 'codex',
   'corevelos-desktop-cua': 'linux',
   'corevelos-opencode': 'opencode',
+  'corevelos-t3code': 't3code',
   'corevelos-openclaw': 'openclaw',
   'corevelos-cursor': 'cursor',
   'corevelos-k3s': 'k3s',
@@ -86,6 +88,7 @@ const KEYWORD_ICON_RULES: readonly { readonly pattern: RegExp; readonly icon: Te
   { pattern: /\bcodex\b/i, icon: 'codex' },
   { pattern: /\bopenai\b/i, icon: 'openai' },
   { pattern: /\bopencode\b/i, icon: 'opencode' },
+  { pattern: /\bt3[-\s]?code\b/i, icon: 't3code' },
   { pattern: /\bopenhands\b/i, icon: 'openhands' },
   { pattern: /\bhermes\b/i, icon: 'hermes' },
   { pattern: /\bpi[-_\s]?agent\b|\bpi-coding-agent\b/i, icon: 'pi-agent' },
@@ -177,6 +180,7 @@ const ICON_CATEGORY_HINT: Readonly<Partial<Record<TemplateIconId, string>>> = {
   codex: 'Coding agent',
   linux: 'Desktop',
   opencode: 'Coding agent',
+  t3code: 'Agent control plane',
   openclaw: 'AI runtime',
   cursor: 'Coding agent',
   k3s: 'Kubernetes',

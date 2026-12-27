@@ -1,4 +1,4 @@
-import { Boxes, Camera, Layers, Sparkles } from 'lucide-react'
+import { Boxes, Camera, Layers, Sparkles, SquareTerminal } from 'lucide-react'
 import { useId } from 'react'
 
 import { BrandMark } from '../../components/brand-mark'
@@ -620,6 +620,8 @@ export function TemplateIcon({
       return <LinuxTuxIcon className={iconClass} />
     case 'opencode':
       return <OpenCodeIcon className={iconClass} />
+    case 't3code':
+      return <SquareTerminal className={cn(iconClass, 'text-tone-agent')} aria-hidden="true" />
     case 'cursor':
       return <CursorIcon className={iconClass} />
     case 'k3s':

@@ -42,6 +42,13 @@ export const templateGuides: Readonly<Record<string, TemplateGuide>> = {
     description: 'Headless Chromium for browser automation, screenshots, and Chrome DevTools Protocol.',
     start: 'Create a machine, then use the terminal or Commands to launch Chromium:\n\nchromium --headless=new --no-sandbox --remote-debugging-address=0.0.0.0 --remote-debugging-port=9222 about:blank\n\nConnect your browser tools to port 9222 through an authenticated machine preview. Keep exposure restricted. Save screenshots to the workspace and download them from Files.',
   },
+  'corevelos-t3code': {
+    title: 'T3 Code',
+    description: 'Self-hosted T3 Code v0.1.18 server (bundled web client on port 3773) with OpenCode, Codex CLI, Node.js 24 + pnpm and the corevelos-t3code helper. Create one machine per workspace — or fleets of independent machines and add each as an environment in the T3 Code desktop/app client.',
+    start: 'T3 Code clients need a root-origin URL, so create the machine with public exposure (or keep it restricted and use T3 Connect). Your origin is https://3773-<sandbox-id>.<sandbox-domain>.\n\nStart the server from the terminal or Commands (idempotent; the API key stays in the process environment and is never written to disk):\nCOREVELOS_AI_API_KEY=cv_... COREVELOS_AI_BASE_URL=https://api.corevelos.com/api/v1/ai/v1 corevelos-t3code start\n\nWithout a key, T3 Code still starts and you can sign in to your own providers inside the app or with `opencode auth login`.\n\nMint a single-use pairing link:\ncorevelos-t3code pair --base-url https://3773-<sandbox-id>.<sandbox-domain>\n\nOpen the pairing URL in a browser for the T3 Code web UI, or paste it into the T3 Code desktop/mobile app (Settings → Environments → Add environment); the helper also prints a t3code:// app link. Pair each machine separately.\n\nPaths: workspace /workspace; T3 state /root/.t3 (SQLite state survives pause/resume and snapshots). Helper: corevelos-t3code start|pair|status|stop|logs. Restricted machines can use `t3 connect --for <email>` (T3 Connect outbound tunnel) instead of a public port. Path-prefixed preview URLs (/api/v1/preview/...) are not valid T3 base URLs. The embedded Chromium browser is unsupported in this root sandbox; use app preview ports for web apps instead.',
+    source: 'https://github.com/pingdotgg/t3code',
+    sourceLabel: 'Official T3 Code repository',
+  },
   'corevelos-pi-agent': {
     title: 'Pi Agent',
     description: 'An interactive and headless coding workspace with Pi Agent preinstalled.',

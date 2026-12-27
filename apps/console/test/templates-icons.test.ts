@@ -136,6 +136,10 @@ const ALL_PLATFORM_TEMPLATES: readonly { template: TemplateSummary; expectedIcon
     template: { templateId: 'tpl-opencode', name: 'OpenCode Runtime', aliases: ['corevelos-opencode'], status: 'READY', public: true, source: 'platform', kind: 'template' },
     expectedIcon: 'opencode',
   },
+  {
+    template: { templateId: 'tpl-t3code', name: 'T3 Code', aliases: ['corevelos-t3code'], status: 'READY', public: true, source: 'platform', kind: 'template' },
+    expectedIcon: 't3code',
+  },
 ]
 
 test('every hosted app and published platform template resolves to a dedicated brand/runtime icon', () => {

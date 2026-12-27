@@ -274,6 +274,16 @@ test('templateGuide resolves OpenAI Codex CLI and Linux Desktop (Computer-Use) p
   assert.ok(rlvr.start.includes('verl#4074'))
 })
 
+test('templateGuide resolves the T3 Code platform guide', () => {
+  const t3code = templateGuide({ source: 'platform', aliases: ['corevelos-t3code'], name: 'T3 Code' })
+  assert.ok(t3code)
+  assert.equal(t3code.title, 'T3 Code')
+  assert.ok(t3code.start.includes('corevelos-t3code start'))
+  assert.ok(t3code.start.includes('corevelos-t3code pair --base-url'))
+  assert.ok(t3code.start.includes('3773'))
+  assert.ok(t3code.description.includes('v0.1.18'))
+})
+
 test('useUsageGuard allows by default and delegates to host guardUsageAction when configured', () => {
   const seen: ConsoleUsageAction[] = []
   function Probe() {

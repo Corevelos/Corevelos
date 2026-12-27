@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "architecture": "linux-x86_64",
+  "baseImage": "ghcr.io/tencentcloud/cubesandbox-base:2026.16@sha256:a1dd972a4eef85448f967daed3bda42c6be2b7f42bf64c1f4d38e63b3e935472",
+  "envdRef": "2026.16",
+  "t3codeVersion": "0.1.18",
+  "t3codeUrl": "https://github.com/pingdotgg/t3code/releases/download/v0.1.18/t3-0.1.18-linux-x64.tar.gz",
+  "t3codeSha256": "f0e117ca1fd9319a6161db432f99db7f51ef26d59e1efdb5dd3001eab97f75b2",
+  "opencodeVersion": "1.19.6",
+  "opencodeUrl": "https://github.com/anomalyco/opencode/releases/download/v1.19.6/opencode-linux-x64.tar.gz",
+  "opencodeSha256": "47734e08968b30cc22a0bffb6d9feeed76ad4aa743213a12122040392d09a057",
+  "opencodePluginVersion": "1.19.6",
+  "codexRelease": "rust-v0.175.0",
+  "codexUrl": "https://github.com/openai/codex/releases/download/rust-v0.175.0/codex-x86_64-unknown-linux-musl.tar.gz",
+  "codexSha256": "9ed2110b4f0a2792faa7ee5a6bec2c56c14204470affbdef0f03c4c184299c42",
+  "nodeVersion": "24.20.0",
+  "nodeUrl": "https://nodejs.org/dist/v24.20.0/node-v24.20.0-linux-x64.tar.xz",
+  "nodeSha256": "2f2c0da162318f0de47665410c7c8c2ed3d36c8f3105de4bbc61176c70a7cbf2",
+  "pnpmVersion": "10.28.0",
+  "websocatVersion": "1.14.2",
+  "websocatUrl": "https://github.com/vi/websocat/releases/download/v1.14.2/websocat.x86_64-unknown-linux-musl",
+  "websocatSha256": "cd26f92cb507f620e2d54fe6e126f4dc191f3eee90f2b53bccf07eac0645ec84",
+  "resources": {
+    "cpu": 2000,
+    "memory": 4096,
+    "maxCpu": 16000,
+    "maxMemory": 32768,
+    "writableLayerSize": "8G"
+  }
+}

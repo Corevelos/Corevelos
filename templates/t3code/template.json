@@ -1,0 +1,35 @@
+{
+  "slug": "t3code",
+  "alias": "corevelos-t3code",
+  "title": "T3 Code",
+  "description": "T3 Code v0.1.18 self-hosted agent control plane (bundled web client on 3773) with OpenCode 1.19.6, Codex CLI 0.175.0, Node.js 24 + pnpm, coding toolchain, and corevelos-t3code start/pair/status/stop helper wired to Corevelos Managed AI at start; 2 vCPU / 4 GiB with 8 GiB disk",
+  "tag": "v1",
+  "platforms": "linux/amd64",
+  "buildContext": ".",
+  "disk": "8G",
+  "ports": [
+    3000,
+    4096,
+    4173,
+    5000,
+    5173,
+    8000,
+    8080,
+    8888,
+    3773,
+    49983,
+    8081
+  ],
+  "probePort": 49983,
+  "probePath": "/health",
+  "prePullImages": [],
+  "readyHttpChecks": [
+    {
+      "port": 49983,
+      "path": "/health",
+      "status": 204
+    }
+  ],
+  "verifyCmd": "bash /opt/corevelos/t3code/verify.sh",
+  "airgapVerifyCmd": "bash /opt/corevelos/t3code/verify.sh"
+}
