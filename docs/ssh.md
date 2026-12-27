@@ -107,12 +107,6 @@ forwarding (`ssh -L`), shell, exec, and SFTP subsystem are supported.
    CubeProxy/TLS setup already configure the public host suffix.
    `CUBE_API_ALLOW_GET_HOST_PORT` is **not** required for SSH.
 
-   The legacy shared gateway (`SSH_GATEWAY_ENABLED`, `SSH_GATEWAY_PUBLIC_HOST`,
-   `SSH_GATEWAY_SECRET`, host-port lookup, port publish) is deprecated and
-   should remain off. It required API-to-node private-network access and a
-   public raw TCP port, which does not fit split control-plane/compute
-   deployments.
-
 ## Quick start
 
 1. Use a template that includes the SSH overlay: the first-party `base`
@@ -299,7 +293,7 @@ and parsed recent accepted/failed login events from the guest sshd auth log.
 - **No platform-derived guest keys:** the API never writes a deployment-derived
   guest account key into guests. It writes only a granted customer public key or an
   ephemeral token public key, marked `corevelos-ssh:<grantId>`, and removes it
-  on revoke. There is no `SSH_GATEWAY_SECRET` or key derived from
+  on revoke. No guest key is derived from a deployment-wide secret such as
   `API_KEY_PEPPER` in this path.
 - **Non-root SSH account (managed cloud):** with
   `SSH_ACCESS_USERNAME=corevelos`, the first direct SSH grant provisions the
@@ -372,11 +366,9 @@ and parsed recent accepted/failed login events from the guest sshd auth log.
 
 ## Operations
 
-- **No gateway deployment:** SSH uses the existing CubeProxy/wildcard edge
+- **No separate SSH listener:** SSH uses the existing CubeProxy/wildcard edge
   topology; API replicas remain stateless HTTP servers and need no extra TCP
   listener, port publish, security-group ingress, host-port lookup, or SSH keys.
-  Remove legacy `KAMAL_SSH_PUBLISH`, `SSH_GATEWAY_*`, and any DNS-only `ssh.*`
-  record.
 - **Response headers/statuses:** grant and list routes keep the standard API
   auth and error envelope (`403`, `409`, `502` for guest injection/removal
   failure, `503` when SSH access is disabled).
@@ -387,10 +379,6 @@ and parsed recent accepted/failed login events from the guest sshd auth log.
   guest VM capacity, not the API process. WebSocket upgrades are forwarded by
   CubeProxy's existing HTTP/WS path.
 - **Template changes:** see [Adding SSH to a template](#adding-ssh-to-a-template).
-- **Legacy gateway:** `SSH_GATEWAY_ENABLED` and `packages/control-plane/src/ssh/gateway.ts`
-  remain in the tree only for explicit legacy single-host experiments; they are
-  deprecated, require API-to-node host-port reachability (which fails in split
-  multi-cloud topologies), and are not used when `SSH_ACCESS_ENABLED=true`.
 
 ## Adding SSH to a template
 
@@ -513,6 +501,10 @@ described above on the target node.
   grant (requires `useradd`, and `apt`/`apt-get` when `sudo` is not already in
   the image) and rewrites `PermitRootLogin` in the guest. Custom images that
   lack those tools fail provisioning with `ssh_provisioning_failed`.
+- The template verifier `/opt/corevelos/ssh/verify.sh` checks the baked
+  build-time config (`PermitRootLogin prohibit-password`). After the first
+  non-root grant the control plane rewrites `PermitRootLogin` to `no` by design,
+  so run `verify.sh` against the untouched image/build before SSH grants.
 - Per-sandbox host keys are rotated on the first SSH grant; sandboxes that
   have never been granted SSH still serve the template snapshot's bootstrap
   key. On older APIs/templates without `hostKey`, use

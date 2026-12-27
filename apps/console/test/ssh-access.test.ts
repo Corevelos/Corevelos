@@ -126,7 +126,6 @@ test('sandbox SSH tab is addressable and renders direct WebSocket SSH when a lis
   assert.match(html, /Mint token/)
   assert.match(html, /Authorize key/)
   assert.doesNotMatch(html, /SSH access is not enabled/)
-  assert.doesNotMatch(html, /SSH_GATEWAY_ENABLED|SSH_GATEWAY_PUBLIC_HOST/)
   assert.doesNotMatch(html, /SSH through the Corevelos gateway|use it as the SSH username/)
   assert.doesNotMatch(html, /SSH username is the sandbox ID/)
 })
@@ -147,7 +146,6 @@ test('sandbox SSH tab reports direct SSH access disabled when neither list adver
 
   assert.match(html, /SSH access is not enabled/)
   assert.doesNotMatch(html, /wss:\/\//)
-  assert.doesNotMatch(html, /SSH_GATEWAY_ENABLED|SSH_GATEWAY_PUBLIC_HOST/)
   assert.doesNotMatch(html, /SSH through the Corevelos gateway/)
   assert.match(html, /Mint token/)
   assert.match(html, /Authorize key/)

@@ -67,12 +67,10 @@ import {
   PgWebhookStore,
   ProjectService,
   RedisRateLimits,
-  SSH_GATEWAY_HOST_KEY_LABEL,
   SERVICE_NAME,
   SandboxStartAdmission,
   SandboxWarmPool,
   SchedulesService,
-  SshGateway,
   VelosCipher,
   VelosIdleReaper,
   VelosMcpCredentials,
@@ -82,7 +80,6 @@ import {
   configureGuestHttpResponseBudget,
   createApiKeyMcpAuthenticator,
   createMcpDispatch,
-  deriveSshEd25519Key,
   databaseRoutes,
   enterRequestContext,
   getAppDb,
@@ -469,18 +466,6 @@ export async function createOssApp(opts: CreateOssAppOptions = {}) {
 
   const tokenStore = new PgSandboxTokenStore({ db })
   const sshAccessStore = new PgSshAccessStore({ db })
-  // Legacy shared SSH gateway (raw TCP listener in this process). Only
-  // configured when SSH_GATEWAY_ENABLED; WSS direct SSH access needs no
-  // listener and must never instantiate SshGateway.
-  const sshGatewayConfig = config.SSH_GATEWAY_ENABLED
-    ? {
-        publicHost: config.SSH_GATEWAY_PUBLIC_HOST,
-        publicPort: config.SSH_GATEWAY_PUBLIC_PORT ?? config.SSH_GATEWAY_PORT,
-        upstreamUser: config.SSH_GATEWAY_UPSTREAM_USER,
-        upstreamPort: config.SSH_GATEWAY_UPSTREAM_PORT,
-        secret: config.SSH_GATEWAY_SECRET ?? config.API_KEY_PEPPER,
-      }
-    : undefined
   // Direct SSH over WebSocket through CubeProxy: the API provisions customer
   // credentials into each guest's authorized_keys and clients connect to
   // `wss://<wsPort>-<sandboxId>.<E2B_DOMAIN>`.
@@ -599,7 +584,6 @@ export async function createOssApp(opts: CreateOssAppOptions = {}) {
       onboarding,
       tokenStore,
       sshAccessStore,
-      ...(sshGatewayConfig === undefined ? {} : { sshGateway: sshGatewayConfig }),
       ...(sshAccessConfig === undefined ? {} : { sshAccess: sshAccessConfig }),
       storageStore: new PgStorageResourceStore(db),
       catalogVolumeService: async (volumeId) =>
@@ -760,34 +744,6 @@ export async function createOssApp(opts: CreateOssAppOptions = {}) {
   app.decorate('databases', databases)
   app.decorate('databaseReaper', databaseReaper)
   if (pgProxy) app.decorate('pgProxy', pgProxy)
-
-  const sshGateway =
-    sshGatewayConfig === undefined
-      ? undefined
-      : new SshGateway({
-          host: config.SSH_GATEWAY_HOST,
-          port: config.SSH_GATEWAY_PORT,
-          hostKey: deriveSshEd25519Key(
-            sshGatewayConfig.secret,
-            SSH_GATEWAY_HOST_KEY_LABEL,
-            'corevelos-ssh-gateway',
-          ).privateKey,
-          resolveToken: (token) => sandboxes.resolveSshToken(token),
-          resolvePublicKey: (sandboxId, fingerprint) =>
-            sandboxes.resolveSshPublicKey(sandboxId, fingerprint),
-          prepareTarget: (grant) => sandboxes.prepareSshTarget(grant),
-          touchActivity: (sandboxId) => sandboxes.touchActivity(sandboxId),
-          onSession: (grant, event) => sandboxes.recordSshSession(grant, event),
-          log: app.log,
-          authFailureLimit: config.SSH_GATEWAY_AUTH_FAILURE_LIMIT,
-          authFailureWindowMs: config.SSH_GATEWAY_AUTH_FAILURE_WINDOW_MS,
-          activityIntervalMs: config.SSH_GATEWAY_ACTIVITY_INTERVAL_MS,
-        })
-  if (sshGateway !== undefined) {
-    app.addHook('onClose', async () => {
-      await sshGateway.close()
-    })
-  }
 
   app.addHook('onClose', async () => {
     idleReaper.stop()
@@ -965,7 +921,6 @@ export async function createOssApp(opts: CreateOssAppOptions = {}) {
   }
 
   try {
-    if (sshGateway !== undefined) await sshGateway.start()
     await app.ready()
   } catch (error) {
     await app.close().catch(() => {})

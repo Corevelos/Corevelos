@@ -176,8 +176,6 @@ async function withWssApp(
     SSH_ACCESS_WS_PORT: String(WS_PORT),
     SSH_ACCESS_PUBLIC_PORT: String(PUBLIC_PORT),
     SSH_ACCESS_USERNAME: 'root',
-    // Legacy shared gateway stays off; direct SSH access must not require it.
-    SSH_GATEWAY_ENABLED: 'false',
     ...envOverrides,
   }
   const config = parseOssConfig(env)
@@ -238,7 +236,7 @@ async function resumeSandbox(app: OssApp, headers: Headers, sandboxId: string): 
   assert.equal(res.statusCode, 200, res.body)
 }
 
-test('SSH direct access configuration is opt-in with defaults and keeps the legacy gateway gate', () => {
+test('SSH direct access configuration is opt-in with defaults', () => {
   const disabled = parseOssConfig({ NODE_ENV: 'test' })
   assert.equal(disabled.SSH_ACCESS_ENABLED, false)
   assert.equal(disabled.SSH_ACCESS_WS_PORT, 8081)
@@ -294,18 +292,6 @@ test('SSH direct access configuration is opt-in with defaults and keeps the lega
   assert.equal(defaults.SSH_ACCESS_PUBLIC_PORT, 443)
   assert.equal(defaults.SSH_ACCESS_USERNAME, 'root')
 
-  // Legacy shared gateway validation stays intact.
-  assert.throws(
-    () => parseOssConfig({ NODE_ENV: 'test', SSH_GATEWAY_ENABLED: 'true' }),
-    /SSH_GATEWAY_PUBLIC_HOST/,
-  )
-  const legacy = parseOssConfig({
-    NODE_ENV: 'test',
-    SSH_GATEWAY_ENABLED: 'true',
-    SSH_GATEWAY_PUBLIC_HOST: 'ssh.example.test',
-  })
-  assert.equal(legacy.SSH_GATEWAY_ENABLED, true)
-  assert.equal(legacy.SSH_GATEWAY_PUBLIC_HOST, 'ssh.example.test')
 })
 
 test('Generated SSH Ed25519 keypairs are random, parseable OpenSSH material', () => {

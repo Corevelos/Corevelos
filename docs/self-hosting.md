@@ -192,8 +192,8 @@ use `ssh`, `scp`, `sftp`, and local port forwarding:
    security, and lifecycle details.
 
 No extra container port, firewall rule, or dedicated `ssh.*` DNS record is
-needed. The legacy `SSH_GATEWAY_*` shared gateway and port `2222` are
-deprecated and not part of a direct-WSS deployment.
+needed. Direct WebSocket SSH is the only SSH access path; port `2222` and
+API-process SSH listeners are not used.
 
 ### Multi-Replica Scaling, Observability & Backups
 

@@ -10,10 +10,7 @@ import { z } from 'zod'
  * hash of it is stored); a key grant authorizes a customer-owned OpenSSH
  * public key. Neither shape is the Linux password used inside the guest.
  *
- * Legacy shared-gateway mode (`SSH_GATEWAY_ENABLED`) remains available for
- * self-hosted deployments, where a token is a one-line bearer credential used
- * as the SSH username at the deployment gateway. List responses describe
- * whichever mode the deployment enables.
+ * Direct WebSocket SSH is the only SSH access path.
  */
 
 const SshGrantIdSchema = z.string().trim().min(1).max(128)
@@ -108,11 +105,6 @@ export const CreateSshKeyResponseSchema = z.object({
   command: z.string(),
 })
 
-export const SshGatewayEndpointSchema = z.object({
-  host: z.string().min(1),
-  port: z.number().int().min(1).max(65_535),
-})
-
 /** Direct SSH-over-WebSocket endpoint and client command prefix for one sandbox. */
 export const SshAccessEndpointSchema = z.object({
   domain: z.string(),
@@ -151,16 +143,12 @@ export const ListSshTokensResponseSchema = z.object({
   items: z.array(SshTokenSummarySchema),
   /** Direct WebSocket SSH endpoint, when direct SSH access is enabled on this deployment. */
   sshAccess: SshAccessEndpointSchema.optional(),
-  /** Legacy public gateway endpoint, when the shared SSH gateway is enabled. */
-  gateway: SshGatewayEndpointSchema.optional(),
 })
 
 export const ListSshKeysResponseSchema = z.object({
   items: z.array(SshKeySummarySchema),
   /** Direct WebSocket SSH endpoint, when direct SSH access is enabled on this deployment. */
   sshAccess: SshAccessEndpointSchema.optional(),
-  /** Legacy public gateway endpoint, when the shared SSH gateway is enabled. */
-  gateway: SshGatewayEndpointSchema.optional(),
 })
 
 export const RevokeSshGrantResponseSchema = z.object({
@@ -175,7 +163,6 @@ export type CreateSshTokenBody = z.infer<typeof CreateSshTokenBodySchema>
 export type CreateSshTokenBodyInput = z.input<typeof CreateSshTokenBodySchema>
 export type CreateSshKeyBody = z.infer<typeof CreateSshKeyBodySchema>
 export type CreateSshKeyBodyInput = z.input<typeof CreateSshKeyBodySchema>
-export type SshGatewayEndpoint = z.infer<typeof SshGatewayEndpointSchema>
 export type SshAccessEndpoint = z.infer<typeof SshAccessEndpointSchema>
 export type SshAuthEvent = z.infer<typeof SshAuthEventSchema>
 export type SshAccessAudit = z.infer<typeof SshAccessAuditSchema>

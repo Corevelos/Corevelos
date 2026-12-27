@@ -30,23 +30,9 @@ import { prepareDockerTemplate, getDockerTemplatePreparation } from './dockerTem
 import type { TenantPolicyHooks, TenantLiveCounts } from '../ports/policy.js'
 import type { IdleSweepResult } from './idleLifecycleReaper.js'
 import { mintPreviewToken, mintSandboxScopedToken } from './sandboxScopedTokens.js'
-import {
-  deriveSshEd25519Key,
-  generateSshEd25519KeyPair,
-  parseSshPublicKey,
-  sshSandboxKeyLabel,
-  type SshEd25519KeyPair,
-} from '../ssh/keys.js'
+import { generateSshEd25519KeyPair, parseSshPublicKey, type SshEd25519KeyPair } from '../ssh/keys.js'
 import { MemorySshAccessStore, type SshAccessRecord, type SshAccessStore } from '../ssh/store.js'
-import {
-  SSH_ACCESS_TOKEN_PREFIX,
-  type SshAccessServiceConfig,
-  type SshGatewayServiceConfig,
-  type SshGrant,
-  type SshGrantKind,
-  type SshSessionEvent,
-  type SshTarget,
-} from '../ssh/types.js'
+import type { SshAccessServiceConfig, SshGrantKind } from '../ssh/types.js'
 import type {
   BulkKillSandboxesBody,
   BulkKillSandboxesResponse,
@@ -827,16 +813,7 @@ export interface CubeSandboxServiceOptions {
    * constructions stay self-contained; production passes a Postgres store.
    */
   sshAccessStore?: SshAccessStore
-  /**
-   * Legacy public SSH endpoint + gateway key derivation material. Omitted
-   * disables the legacy gateway branch in this service instance.
-   */
-  sshGateway?: SshGatewayServiceConfig
-  /**
-   * Direct SSH-over-WebSocket endpoint configuration. When set, SSH grant
-   * creation and revocation provision guest `authorized_keys` directly and
-   * the legacy gateway branch is bypassed.
-   */
+  /** Direct SSH-over-WebSocket endpoint configuration (the only SSH access path). */
   sshAccess?: SshAccessServiceConfig
   /** Optional metrics recorder for SSH grant/session/auth lifecycle counts and gauges. */
   sshMetrics?: SshAccessMetricsRecorder
@@ -844,26 +821,6 @@ export interface CubeSandboxServiceOptions {
 
 function sshShellQuote(value: string): string {
   return `'${value.replace(/'/g, "'\\''")}'`
-}
-
-function sshAccessCommand(username: string, config: SshGatewayServiceConfig): string {
-  const host = isIP(config.publicHost) === 6 ? `[${config.publicHost}]` : config.publicHost
-  const port = config.publicPort === 22 ? '' : `-p ${config.publicPort} `
-  return `ssh ${port}${username}@${host}`
-}
-
-/** Idempotently add the gateway's per-sandbox public key to root's authorized_keys. */
-function sshAuthorizedKeyCommand(publicKey: string): string {
-  const quoted = sshShellQuote(publicKey)
-  return [
-    'set -e',
-    'umask 077',
-    'mkdir -p /root/.ssh',
-    'chmod 700 /root/.ssh',
-    'touch /root/.ssh/authorized_keys',
-    'chmod 600 /root/.ssh/authorized_keys',
-    `grep -qxF ${quoted} /root/.ssh/authorized_keys || printf '%s\\n' ${quoted} >> /root/.ssh/authorized_keys`,
-  ].join('; ')
 }
 
 /** Authorized_keys comment marker tying one direct SSH grant to its key line. */
@@ -1353,19 +1310,6 @@ function toSshKeySummary(record: SshAccessRecord, now: number): SshKeySummary {
   }
 }
 
-function toSshGrant(record: SshAccessRecord): SshGrant {
-  return {
-    id: record.id,
-    sandboxId: record.sandboxId,
-    kind: record.kind,
-    ownerSub: record.ownerSub,
-    organizationId: record.organizationId,
-    projectId: record.projectId,
-    label: record.label,
-    ...(record.kind === 'key' && record.publicKey !== null ? { publicKey: record.publicKey } : {}),
-  }
-}
-
 function sshEndpointAddress(
   endpoint: {
     mode: string
@@ -1455,8 +1399,6 @@ export class CubeSandboxService {
   private readonly tokenStore: SandboxTokenStore
   /** Per-sandbox SSH token/key grants (Postgres in production, memory in tests). */
   private readonly sshAccessStore: SshAccessStore
-  /** Legacy public endpoint and key material for the shared gateway, when enabled. */
-  private readonly sshGateway: SshGatewayServiceConfig | undefined
   /** Direct SSH-over-WebSocket endpoint configuration, when enabled. */
   private readonly sshAccess: SshAccessServiceConfig | undefined
   /** Optional SSH lifecycle metrics sink; undefined keeps telemetry a no-op. */
@@ -1621,7 +1563,6 @@ export class CubeSandboxService {
     this.projectResolver = options.projectResolver ?? noopProjectResolver
     this.tokenStore = options.tokenStore ?? new MemorySandboxTokenStore()
     this.sshAccessStore = options.sshAccessStore ?? new MemorySshAccessStore()
-    this.sshGateway = options.sshGateway
     this.sshAccess = options.sshAccess
     this.sshMetrics = options.sshMetrics
     this.events = options.events ?? noopLifecycleEvents
@@ -4705,24 +4646,14 @@ export class CubeSandboxService {
     }
   }
 
-  private requireSshGateway(): SshGatewayServiceConfig {
-    if (this.sshGateway === undefined) {
-      throw new AppError(503, 'ssh_gateway_unavailable', 'SSH access is not enabled for this deployment.')
-    }
-    return this.sshGateway
-  }
-
   private requireSshAccessConfig(): SshAccessServiceConfig {
     if (this.sshAccess === undefined) {
-      throw new AppError(503, 'ssh_gateway_unavailable', 'SSH access is not enabled for this deployment.')
+      throw new AppError(503, 'ssh_access_unavailable', 'SSH access is not enabled for this deployment.')
     }
     return this.sshAccess
   }
 
-  /**
-   * Mints a short-lived per-sandbox SSH token. The plaintext token is returned
-   * exactly once and used as the SSH username; only its SHA-256 hash is stored.
-   */
+  /** Mints a short-lived per-sandbox SSH token (direct WebSocket SSH). */
   async createSshToken(
     user: AuthenticatedUser,
     sandboxId: string,
@@ -4731,64 +4662,11 @@ export class CubeSandboxService {
     if (user.sandboxTokenScope !== undefined) {
       throw new AppError(403, 'scope_denied', 'Scoped sandbox browser tokens cannot mint SSH tokens.')
     }
-    if (this.sshAccess !== undefined) return this.createSshTokenDirect(user, sandboxId, body)
-    const record = await this.assertOwnedSandbox(user, sandboxId)
-    const config = this.requireSshGateway()
-    const now = Date.now()
-    const ttlSeconds = body.ttlSeconds ?? 3600
-    const expiresAt = now + ttlSeconds * 1000
-    const id = `sshtok_${randomUUID()}`
-    const token = `${SSH_ACCESS_TOKEN_PREFIX}${randomBytes(32).toString('base64url')}`
-    const grant: SshAccessRecord = {
-      id,
-      sandboxId,
-      ownerSub: user.sub,
-      organizationId: record.organizationId,
-      projectId: record.projectId,
-      kind: 'token',
-      tokenHash: createHash('sha256').update(token).digest('hex'),
-      publicKey: null,
-      fingerprint: null,
-      label: body.label ?? null,
-      createdAt: now,
-      expiresAt,
-      revokedAt: null,
-      lastUsedAt: null,
-    }
-    await this.sshAccessStore.insert(grant)
-    this.audit.record(user, {
-      action: 'sandbox.ssh_token.create',
-      resourceType: 'sandbox',
-      resourceId: sandboxId,
-      details: { tokenId: id, label: grant.label, ttlSeconds, expiresAt: new Date(expiresAt).toISOString() },
-    })
-    // Legacy gateway mode has no WebSocket ProxyCommand or one-time key
-    // material; keep the legacy fields for direct service callers while
-    // satisfying the response schema the route serializes.
-    const response = {
-      record: toSshTokenSummary(grant, now),
-      token,
-      host: config.publicHost,
-      port: config.publicPort,
-      username: token,
-      privateKey: '',
-      proxyCommand: '',
-      command: sshAccessCommand(token, config),
-    }
-    return response as unknown as CreateSshTokenResponse
+    return this.createSshTokenDirect(user, sandboxId, body)
   }
 
   async listSshTokens(user: AuthenticatedUser, sandboxId: string): Promise<ListSshTokensResponse> {
-    if (this.sshAccess !== undefined) return this.listSshTokensDirect(user, sandboxId)
-    await this.assertOwnedSandbox(user, sandboxId)
-    const now = Date.now()
-    const rows = await this.sshAccessStore.listForSandbox(sandboxId)
-    return {
-      items: rows.filter((row) => row.kind === 'token').map((row) => toSshTokenSummary(row, now)),
-      ...(this.sshGateway === undefined
-        ? {}
-        : { gateway: { host: this.sshGateway.publicHost, port: this.sshGateway.publicPort } }),
-    }
+    return this.listSshTokensDirect(user, sandboxId)
   }
 
   async revokeSshToken(
@@ -4796,43 +4674,14 @@ export class CubeSandboxService {
     sandboxId: string,
     tokenId: string,
   ): Promise<RevokeSshGrantResponse> {
-    if (this.sshAccess !== undefined) return this.revokeSshGrantDirect(user, sandboxId, tokenId, 'token')
-    await this.assertOwnedSandbox(user, sandboxId)
-    const row = await this.sshAccessStore.getById(tokenId)
-    if (row === null || row.sandboxId !== sandboxId || row.kind !== 'token') {
-      throw notFound('SSH token not found.')
-    }
-    if (row.revokedAt === null) {
-      await this.sshAccessStore.revoke(row.id, sandboxId, Date.now())
-      this.audit.record(user, {
-        action: 'sandbox.ssh_token.revoke',
-        resourceType: 'sandbox',
-        resourceId: sandboxId,
-        details: { tokenId: row.id },
-      })
-    }
-    return { revoked: true }
+    return this.revokeSshGrantDirect(user, sandboxId, tokenId, 'token')
   }
 
   async revokeAllSshTokens(user: AuthenticatedUser, sandboxId: string): Promise<RevokeAllSshGrantsResponse> {
-    if (this.sshAccess !== undefined) return this.revokeAllSshGrantsDirect(user, sandboxId, 'token')
-    await this.assertOwnedSandbox(user, sandboxId)
-    const revoked = await this.sshAccessStore.revokeAll(sandboxId, 'token', Date.now())
-    if (revoked > 0) {
-      this.audit.record(user, {
-        action: 'sandbox.ssh_token.revoke_all',
-        resourceType: 'sandbox',
-        resourceId: sandboxId,
-        details: { revoked },
-      })
-    }
-    return { revoked }
+    return this.revokeAllSshGrantsDirect(user, sandboxId, 'token')
   }
 
-  /**
-   * Authorizes a customer's OpenSSH public key for gateway login to this
-   * sandbox. The SSH username for this grant is the sandbox id.
-   */
+  /** Authorizes a customer's OpenSSH public key for direct WebSocket SSH. */
   async createSshKey(
     user: AuthenticatedUser,
     sandboxId: string,
@@ -4841,68 +4690,11 @@ export class CubeSandboxService {
     if (user.sandboxTokenScope !== undefined) {
       throw new AppError(403, 'scope_denied', 'Scoped sandbox browser tokens cannot authorize SSH keys.')
     }
-    if (this.sshAccess !== undefined) return this.createSshKeyDirect(user, sandboxId, body)
-    const record = await this.assertOwnedSandbox(user, sandboxId)
-    const config = this.requireSshGateway()
-    const parsed = parseSshPublicKey(body.publicKey)
-    if (parsed === null) throw badRequest('publicKey must be a valid OpenSSH public key, not a private key.')
-    const now = Date.now()
-    if ((await this.sshAccessStore.findActiveKey(sandboxId, parsed.fingerprint, now)) !== null) {
-      throw conflict('This SSH public key is already authorized for the sandbox.')
-    }
-    const expiresAt = body.ttlSeconds === undefined ? null : now + body.ttlSeconds * 1000
-    const id = `sshkey_${randomUUID()}`
-    const grant: SshAccessRecord = {
-      id,
-      sandboxId,
-      ownerSub: user.sub,
-      organizationId: record.organizationId,
-      projectId: record.projectId,
-      kind: 'key',
-      tokenHash: null,
-      publicKey: parsed.publicKey,
-      fingerprint: parsed.fingerprint,
-      label: body.label ?? null,
-      createdAt: now,
-      expiresAt,
-      revokedAt: null,
-      lastUsedAt: null,
-    }
-    await this.sshAccessStore.insert(grant)
-    this.audit.record(user, {
-      action: 'sandbox.ssh_key.create',
-      resourceType: 'sandbox',
-      resourceId: sandboxId,
-      details: {
-        keyId: id,
-        label: grant.label,
-        fingerprint: parsed.fingerprint,
-        expiresAt: sshIsoOrNull(expiresAt),
-      },
-    })
-    return {
-      record: toSshKeySummary(grant, now),
-      host: config.publicHost,
-      port: config.publicPort,
-      username: sandboxId,
-      // Legacy gateway login: the customer key authenticates directly, with
-      // no WebSocket ProxyCommand.
-      proxyCommand: '',
-      command: sshAccessCommand(sandboxId, config),
-    }
+    return this.createSshKeyDirect(user, sandboxId, body)
   }
 
   async listSshKeys(user: AuthenticatedUser, sandboxId: string): Promise<ListSshKeysResponse> {
-    if (this.sshAccess !== undefined) return this.listSshKeysDirect(user, sandboxId)
-    await this.assertOwnedSandbox(user, sandboxId)
-    const now = Date.now()
-    const rows = await this.sshAccessStore.listForSandbox(sandboxId)
-    return {
-      items: rows.filter((row) => row.kind === 'key').map((row) => toSshKeySummary(row, now)),
-      ...(this.sshGateway === undefined
-        ? {}
-        : { gateway: { host: this.sshGateway.publicHost, port: this.sshGateway.publicPort } }),
-    }
+    return this.listSshKeysDirect(user, sandboxId)
   }
 
   async revokeSshKey(
@@ -4910,37 +4702,11 @@ export class CubeSandboxService {
     sandboxId: string,
     keyId: string,
   ): Promise<RevokeSshGrantResponse> {
-    if (this.sshAccess !== undefined) return this.revokeSshGrantDirect(user, sandboxId, keyId, 'key')
-    await this.assertOwnedSandbox(user, sandboxId)
-    const row = await this.sshAccessStore.getById(keyId)
-    if (row === null || row.sandboxId !== sandboxId || row.kind !== 'key') {
-      throw notFound('SSH public key not found.')
-    }
-    if (row.revokedAt === null) {
-      await this.sshAccessStore.revoke(row.id, sandboxId, Date.now())
-      this.audit.record(user, {
-        action: 'sandbox.ssh_key.revoke',
-        resourceType: 'sandbox',
-        resourceId: sandboxId,
-        details: { keyId: row.id },
-      })
-    }
-    return { revoked: true }
+    return this.revokeSshGrantDirect(user, sandboxId, keyId, 'key')
   }
 
   async revokeAllSshKeys(user: AuthenticatedUser, sandboxId: string): Promise<RevokeAllSshGrantsResponse> {
-    if (this.sshAccess !== undefined) return this.revokeAllSshGrantsDirect(user, sandboxId, 'key')
-    await this.assertOwnedSandbox(user, sandboxId)
-    const revoked = await this.sshAccessStore.revokeAll(sandboxId, 'key', Date.now())
-    if (revoked > 0) {
-      this.audit.record(user, {
-        action: 'sandbox.ssh_key.revoke_all',
-        resourceType: 'sandbox',
-        resourceId: sandboxId,
-        details: { revoked },
-      })
-    }
-    return { revoked }
+    return this.revokeAllSshGrantsDirect(user, sandboxId, 'key')
   }
 
   // ── Direct SSH over WebSocket (guest authorized_keys provisioning) ──────
@@ -5595,137 +5361,6 @@ export class CubeSandboxService {
       items: rows.filter((row) => row.kind === 'key').map((row) => toSshKeySummary(row, now)),
       sshAccess: sshAccessEndpoint(sandboxId, config),
     }
-  }
-
-  /** Gateway-side token lookup. A token is a bearer credential; ownership is the token. */
-  async resolveSshToken(token: string): Promise<SshGrant | null> {
-    if (!token.startsWith(SSH_ACCESS_TOKEN_PREFIX) || token.length > 256) return null
-    const row = await this.sshAccessStore.findActiveToken(
-      createHash('sha256').update(token).digest('hex'),
-      Date.now(),
-    )
-    return row === null ? null : toSshGrant(row)
-  }
-
-  /** Gateway-side public-key lookup for the sandbox-id username. */
-  async resolveSshPublicKey(sandboxId: string, fingerprint: string): Promise<SshGrant | null> {
-    const row = await this.sshAccessStore.findActiveKey(sandboxId, fingerprint, Date.now())
-    return row === null ? null : toSshGrant(row)
-  }
-
-  /**
-   * Resolves the current internal SSH destination, waking the sandbox when its
-   * policy allows it, and idempotently authorizes the gateway's derived key.
-   * Called per SSH connection, so resume/restart/node moves never stale a
-   * customer's endpoint.
-   */
-  async prepareSshTarget(grant: SshGrant): Promise<SshTarget> {
-    const config = this.requireSshGateway()
-    const record = this.sandboxes.get(grant.sandboxId) ?? (await this.recoverOne(grant.sandboxId))
-    if (record === undefined) throw sandboxNotFound(grant.sandboxId)
-
-    try {
-      const live = await this.driver.getInfo(grant.sandboxId)
-      this.syncObservedState(record, live.state)
-    } catch {
-      // Fall back to the tracked state when a live read is unavailable.
-    }
-    if (record.state === 'paused') {
-      if (record.autoResume === true) await this.ensureRunningForTraffic(record)
-      else throw conflict('Sandbox is paused. Resume it or enable auto-resume before opening SSH.')
-    }
-    if (record.state !== 'running') {
-      throw conflict('Sandbox is not running. Resume it before opening SSH.')
-    }
-    this.touchActivity(grant.sandboxId)
-
-    let endpoint: Awaited<ReturnType<CubeApiClient['getExposedPort']>>
-    try {
-      endpoint = await this.cubeApi.getExposedPort(grant.sandboxId, config.upstreamPort)
-    } catch (error) {
-      this.log.warn(
-        { sandboxId: grant.sandboxId, port: config.upstreamPort, err: error },
-        'SSH target port is not exposed',
-      )
-      throw new AppError(
-        409,
-        'ssh_not_available',
-        `This sandbox does not expose port ${config.upstreamPort} for SSH. Use an SSH-ready template.`,
-      )
-    }
-    const address = sshEndpointAddress(endpoint)
-    if (address === null) {
-      throw new AppError(409, 'ssh_not_available', 'The sandbox SSH destination could not be resolved.')
-    }
-
-    const gatewayKey = deriveSshEd25519Key(
-      config.secret,
-      sshSandboxKeyLabel(grant.sandboxId),
-      `corevelos-ssh-${grant.sandboxId}`,
-    )
-    const provision = await this.driver.runCommand(grant.sandboxId, {
-      command: sshAuthorizedKeyCommand(gatewayKey.publicKey),
-      timeoutMs: 15_000,
-    })
-    if (provision.exitCode !== 0) {
-      this.log.warn(
-        {
-          sandboxId: grant.sandboxId,
-          exitCode: provision.exitCode,
-          stderr: provision.stderr.slice(0, 500),
-        },
-        'SSH gateway key provisioning failed',
-      )
-      throw new AppError(
-        502,
-        'ssh_provisioning_failed',
-        'The sandbox could not authorize the SSH gateway. Use an SSH-ready template with OpenSSH.',
-      )
-    }
-    this.touchActivity(grant.sandboxId)
-    return {
-      sandboxId: grant.sandboxId,
-      host: address.host,
-      port: address.port,
-      username: config.upstreamUser,
-      privateKey: gatewayKey.privateKey,
-    }
-  }
-
-  /** Records an SSH session connect/disconnect in the audit trail. */
-  recordSshSession(grant: SshGrant, event: SshSessionEvent): void {
-    const actor: AuthActor = {
-      sub: grant.ownerSub,
-      claims: {},
-      ...(grant.organizationId === null ? {} : { organizationId: grant.organizationId }),
-    }
-    if (event.phase === 'open') {
-      this.sshAccessStore.markUsed(grant.id, Date.now()).catch((error: unknown) => {
-        this.log.warn({ err: error, grantId: grant.id }, 'SSH grant last-used update failed')
-      })
-      this.audit.record(actor, {
-        action: 'sandbox.ssh_session.open',
-        resourceType: 'sandbox',
-        resourceId: grant.sandboxId,
-        details: {
-          grantId: grant.id,
-          kind: grant.kind,
-          ...(event.remoteAddress === undefined ? {} : { remoteAddress: event.remoteAddress }),
-        },
-      })
-      return
-    }
-    this.audit.record(actor, {
-      action: 'sandbox.ssh_session.close',
-      resourceType: 'sandbox',
-      resourceId: grant.sandboxId,
-      details: {
-        grantId: grant.id,
-        kind: grant.kind,
-        ...(event.remoteAddress === undefined ? {} : { remoteAddress: event.remoteAddress }),
-        ...(event.durationMs === undefined ? {} : { durationMs: event.durationMs }),
-      },
-    })
   }
 
   /** Live per-`tenant_id` running/paused sandbox counts inside one project. */
