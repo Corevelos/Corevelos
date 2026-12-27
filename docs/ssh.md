@@ -325,7 +325,10 @@ and parsed recent accepted/failed login events from the guest sshd auth log.
   validated config after asserting effective `sshd -T` hardening
   (`permitrootlogin no`, `maxauthtries 3`, `logingracetime 20`,
   `maxstartups 10:30:60`; provisioning fails with `502` instead of reporting
-  success if the image ignores the snippet), and a
+  success if the image ignores the snippet). Images whose standalone
+  `sshd_config` has no `Include` for `sshd_config.d` get an explicit
+  `Include /etc/ssh/sshd_config.d/99-corevelos-nonroot.conf` prepended
+  (first-value-wins) so the appended hardening is effective, and a
   `/etc/ssh/.corevelos-nonroot-user-v1` marker records
   `<username>:<sandboxId>` so later grants are no-ops and a copied marker
   forces reprovisioning. Existing authenticated root sessions survive until
@@ -375,6 +378,7 @@ and parsed recent accepted/failed login events from the guest sshd auth log.
   committing its rootfs: `/root/.ssh/authorized_keys`,
   `/home/*/.ssh/authorized_keys`, the host-key and non-root markers,
   `/etc/ssh/sshd_config.d/99-corevelos-nonroot.conf`,
+  any explicit `Include` line added for that snippet,
   `/etc/sudoers.d/90-corevelos`, and the rotated host keys are removed (fresh
   build-time host keys are generated when OpenSSH is installed), then all SSH
   grants for the build sandbox are revoked. Capture fails closed (`409

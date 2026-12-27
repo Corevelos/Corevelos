@@ -571,6 +571,7 @@ test('template capture scrubs SSH trust state and revokes grants before committi
       '/etc/ssh/.corevelos-nonroot-user-v1',
       '/etc/sudoers.d/90-corevelos',
       '/etc/ssh/sshd_config.d/99-corevelos-nonroot.conf',
+      'sshd_config\\.d/99-corevelos-nonroot',
       'ssh-keygen -A',
       'COREVELOS_SSH_TEMPLATE_SCRUBBED=1',
     ]) {

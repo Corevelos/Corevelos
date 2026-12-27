@@ -1434,6 +1434,8 @@ test(
           '/etc/ssh/.corevelos-nonroot-user-v1',
           'MARK_VALUE="$USER:$SANDBOX_ID"',
           'grep -vF \'corevelos-ssh:\' /root/.ssh/authorized_keys',
+          'touch /etc/ssh/sshd_config.d/99-corevelos-nonroot.conf',
+          'Include /etc/ssh/sshd_config.d/99-corevelos-nonroot.conf',
           '/root/.ssh/authorized_keys',
           '/home/corevelos/.ssh/authorized_keys',
           'COREVELOS_SSH_USER=1',
