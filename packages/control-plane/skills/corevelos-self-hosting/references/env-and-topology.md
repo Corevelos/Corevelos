@@ -27,6 +27,8 @@
 | `HOSTING_ENABLED` / `HOSTING_DNS_MODE` / `HOSTING_DOMAIN` / `HOSTING_EDGE_TOKEN` | Built-in App Hosting with wildcard DNS (`wildcard`) and optional GitHub source builds (`HOSTING_BUILD_TEMPLATE`, `HOSTING_BUILD_RAILPACK_FRONTEND`) |
 | `VELOS_ENCRYPTION_KEY` / `VELOS_TEMPLATE_ID` | AES-256-GCM key for BYOC LLM credentials and `opencode`-enabled Velos template ID |
 | `MCP_PUBLIC_URL` / `MCP_ALLOWED_ORIGINS` | Canonical `/mcp` URL and optional trusted browser origins |
+| `SSH_ACCESS_ENABLED` / `SSH_ACCESS_WS_PORT` / `SSH_ACCESS_PUBLIC_PORT` | Opt-in direct WebSocket SSH (`false` default); in-guest `websocat` bridge port (`8081`) and public WSS port (`443`) behind CubeProxy |
+| `SSH_ACCESS_USERNAME` / `SSH_ACCESS_AUTH_FAILURE_ALERT_THRESHOLD` | Guest SSH login account (`root` OSS default; managed cloud `corevelos`, provisioned on first grant) and failed-login alert threshold (`1..1000`, default `5`) |
 
 ## 3. Troubleshooting Checklist
 
@@ -38,3 +40,6 @@
 | No templates listed | Confirm at least one `READY` template exists on the runtime host and trigger `POST /api/v1/templates/sync` |
 | Velos fails to start | Confirm `VELOS_TEMPLATE_ID` points to a template with `opencode` installed and at least one BYOC provider credential is saved |
 | Preview cookies fail over HTTP LAN | Ensure `PUBLIC_API_URL` matches the actual `http://` vs `https://` scheme used by clients |
+| SSH returns `503 ssh_access_unavailable` | Set `SSH_ACCESS_ENABLED=true` in the control-plane env and redeploy; no raw TCP `22`/`2222` listener or `ssh.*` DNS record is needed |
+| SSH grant fails `502 ssh_provisioning_failed` | Confirm the template is SSH-ready (`sshd` + `websocat :8081`); non-root mode also needs `useradd` and `apt`/`apt-get` when `sudo` is missing |
+| SSH revoke/audit returns `409 sandbox_paused` | Resume the sandbox first; pausing drops active SSH sessions, and revocation must complete against a running guest |

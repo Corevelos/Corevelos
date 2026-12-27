@@ -49,6 +49,7 @@ export const coreQueryKeys = {
     previewUrls: (sandboxId: string) => ['sandboxes', 'previewUrls', sandboxId] as const,
     sshTokens: (sandboxId: string) => ['sandboxes', 'sshTokens', sandboxId] as const,
     sshKeys: (sandboxId: string) => ['sandboxes', 'sshKeys', sandboxId] as const,
+    sshAudit: (sandboxId: string) => ['sandboxes', 'sshAudit', sandboxId] as const,
   },
 
   snapshots: {

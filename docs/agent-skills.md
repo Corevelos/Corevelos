@@ -8,6 +8,7 @@ Corevelos ships production [Agent Skills](https://agentskills.io) from a single 
 | --- | --- |
 | [`corevelos`](../skills/corevelos/SKILL.md) | Entry router across MCP, CLI, SDKs, and REST; auth checks, authority boundaries, idempotency, untrusted-output isolation, and error recovery |
 | [`corevelos-runtime`](../skills/corevelos-runtime/SKILL.md) | Provision/size MicroVMs, foreground commands, stateful code kernels, background processes/stdin, guest files/images |
+| [`corevelos-ssh`](../skills/corevelos-ssh/SKILL.md) | Direct SSH over CubeProxy WebSocket: ephemeral sessions, key/token grants and revocation, per-sandbox host-key pinning, non-root `corevelos` vs OSS `root`, audit/alerting, SSH-ready templates |
 | [`corevelos-state`](../skills/corevelos-state/SKILL.md) | Pause/resume, idle auto-pause/wake & TTLs, `full`/`fs-only` snapshots, in-place rollback, forks, persistent volumes |
 | [`corevelos-networking`](../skills/corevelos-networking/SKILL.md) | Restricted/public previews, signed preview URLs, scoped browser tokens (`cvs_...`), exposed TCP ports, outbound L7 egress policies & header injection |
 | [`corevelos-templates`](../skills/corevelos-templates/SKILL.md) | Engineering, capturing, importing OCI, verifying, and aliasing reusable sandbox templates (plus detached `scripts/run-step.sh`) |

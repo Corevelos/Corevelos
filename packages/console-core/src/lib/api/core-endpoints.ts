@@ -65,6 +65,7 @@ import {
   ScheduleSchema,
   SendMessageResponseSchema,
   SendStdinResponseSchema,
+  SshAccessAuditSchema,
   StartCommandResponseSchema,
   TemplateBuildCapabilitiesSchema,
   TemplateBuildJobSchema,
@@ -516,7 +517,7 @@ export const coreApi = {
       signal,
     }),
 
-  // ── SSH gateway access ─────────────────────────────────────────────────
+  // ── Direct SSH over WebSocket access ───────────────────────────────────
   createSshToken: (sandboxId: string, body: CreateSshTokenBodyInput, signal?: AbortSignal) =>
     apiRequest(CreateSshTokenResponseSchema, {
       method: 'POST',
@@ -570,6 +571,12 @@ export const coreApi = {
     apiRequest(RevokeAllSshGrantsResponseSchema, {
       method: 'DELETE',
       path: sandboxPath(sandboxId, '/ssh-keys'),
+      signal,
+    }),
+
+  getSshAudit: (sandboxId: string, signal?: AbortSignal) =>
+    apiRequest(SshAccessAuditSchema, {
+      path: sandboxPath(sandboxId, '/ssh-audit'),
       signal,
     }),
 

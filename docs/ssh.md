@@ -217,11 +217,11 @@ All routes require normal ownership/auth and are under
 
 | Method and path | Body | Response |
 | --- | --- | --- |
-| `POST /ssh-tokens` | optional `{ "label"?: string, "ttlSeconds"?: 60–86400 }` | `201` `{ record, privateKey, host, port, username, proxyCommand, command }` |
+| `POST /ssh-tokens` | optional `{ "label"?: string, "ttlSeconds"?: 60–86400 }` | `201` `{ record, privateKey, host, port, username, hostKey?, proxyCommand, command }` |
 | `GET /ssh-tokens` | — | `200` `{ items, sshAccess?: { domain, wsPort, publicPort, username, proxyCommand } }` |
 | `DELETE /ssh-tokens/{tokenId}` | — | `200` `{ "revoked": true }` |
 | `DELETE /ssh-tokens` | — | `200` `{ "revoked": <count> }` |
-| `POST /ssh-keys` | `{ "publicKey": string, "label"?: string, "ttlSeconds"?: 60–86400 }` | `201` `{ record, host, port, username, proxyCommand, command }` |
+| `POST /ssh-keys` | `{ "publicKey": string, "label"?: string, "ttlSeconds"?: 60–86400 }` | `201` `{ record, host, port, username, hostKey?, proxyCommand, command }` |
 | `GET /ssh-keys` | — | `200` `{ items, sshAccess?: {...} }` |
 | `DELETE /ssh-keys/{keyId}` | — | `200` `{ "revoked": true }` |
 | `DELETE /ssh-keys` | — | `200` `{ "revoked": <count> }` |
@@ -240,15 +240,25 @@ and parsed recent accepted/failed login events from the guest sshd auth log.
 
 - **TypeScript SDK:** `Sandbox.createSshToken`, `listSshTokens`,
   `revokeSshToken`, `revokeAllSshTokens`, `createSshKey`, `listSshKeys`,
-  `revokeSshKey`, `revokeAllSshKeys`, and `getPreviewUrls`.
+  `revokeSshKey`, `revokeAllSshKeys`, `getSshAudit`, and `getPreviewUrls`.
 - **Python SDK:** matching snake_case methods on sync and async sandbox
-  classes.
+  classes (`get_ssh_audit` for the audit snapshot).
 - **CLI:** `corevelos sandbox ssh`, `sandbox ssh-proxy`,
   `sandbox ssh-token-create|list|revoke|revoke-all`,
-  `sandbox ssh-key-add|list|revoke|revoke-all`.
+  `sandbox ssh-key-add|list|revoke|revoke-all`, and `sandbox ssh-audit <id>
+  [--json]`.
 - **MCP tools:** `create_ssh_token`, `list_ssh_tokens`, `revoke_ssh_token`,
   `revoke_all_ssh_tokens`, `add_ssh_key`, `list_ssh_keys`, `revoke_ssh_key`,
-  `revoke_all_ssh_keys`.
+  `revoke_all_ssh_keys`, and `ssh_audit`.
+- **Console UI:** the sandbox **SSH** tab shows the direct WebSocket endpoint
+  and account, non-root/root hardening notes, token/key grant management with
+  optional `hostKey` pinning guidance, and the live `ssh-audit` snapshot
+  (active sessions, accepted/failed login counts, recent auth events, and
+  alert threshold/triggered state).
+- **Agent Skill:** `corevelos-ssh` (bundled in CLI/SDK/MCP packages and
+  installable with `corevelos skills install`) covers direct-WSS operations,
+  non-root accounts, host-key pinning, audit/alert response, and
+  revocation/expiry semantics.
 
 ## Lifecycle, pause/resume, activity
 

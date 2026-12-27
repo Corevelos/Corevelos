@@ -1,6 +1,6 @@
 ---
 name: corevelos-self-hosting
-description: Deploy, configure, verify, and troubleshoot self-hosted open-source Corevelos (`Corevelos/Corevelos` + `Corevelos/Corevelos-runtime`) using Docker Compose, `./scripts/setup.sh`, `./scripts/doctor.sh --live`, Caddy automatic HTTPS, optional Redis scaling, auth modes (`local`, `api-key`, `none`), built-in `/mcp`, and BYOC Velos LLM credentials. Use when installing, upgrading, or debugging a self-hosted Corevelos server. Do not use for creating sandboxes or apps on an already-running instance (`corevelos-runtime`, `corevelos-hosting`).
+description: Deploy, configure, verify, and troubleshoot self-hosted open-source Corevelos (`Corevelos/Corevelos` + `Corevelos/Corevelos-runtime`) using Docker Compose, `./scripts/setup.sh`, `./scripts/doctor.sh --live`, Caddy automatic HTTPS, optional Redis scaling, auth modes (`local`, `api-key`, `none`), built-in `/mcp`, direct WebSocket SSH (`SSH_ACCESS_*`), and BYOC Velos LLM credentials. Use when installing, upgrading, or debugging a self-hosted Corevelos server. Do not use for creating sandboxes or apps on an already-running instance (`corevelos-runtime`, `corevelos-hosting`).
 license: Apache-2.0
 compatibility: Requires Docker Engine with Compose v2, Linux KVM/PVM or WSL2 for Corevelos Runtime, and network access to pull container images.
 metadata:
@@ -52,3 +52,22 @@ Use this skill for deploying and operating open-source Corevelos (`Corevelos/Cor
 - **Multi-replica rate limiting:** Enable Redis via `REDIS_URL=redis://redis:6379 docker compose --profile redis up -d`.
 - **Wildcard App Hosting:** Set `HOSTING_ENABLED=true`, `HOSTING_DNS_MODE=wildcard`, `HOSTING_DOMAIN`, `HOSTING_CONNECT_HOST`, and a 43+ char `HOSTING_EDGE_TOKEN` (no cloud DNS lock-in; `127.0.0.1.nip.io` works locally).
 - **Local source development:** `docker compose -f compose.dev.yaml up -d && ./scripts/setup.sh --dev && pnpm install && pnpm run dev:api`. Never commit `.env` or secret files.
+
+## 5. Direct WebSocket SSH (Opt-In)
+
+SSH uses standard OpenSSH inside the guest through CubeProxy's existing WebSocket route (`wss://8081-<sandboxId>.<E2B_DOMAIN>`, public port `443`). There is no API-process SSH listener or raw TCP gateway: do not publish port `22`/`2222`, add an `ssh.*` DNS record, or set `CUBE_API_ALLOW_GET_HOST_PORT`; legacy `SSH_GATEWAY_*` settings are removed.
+
+Enable in the control-plane environment (`SSH_ACCESS_ENABLED` defaults to `false`):
+
+```bash
+SSH_ACCESS_ENABLED=true
+SSH_ACCESS_WS_PORT=8081            # in-guest websocat bridge port
+SSH_ACCESS_PUBLIC_PORT=443         # public WSS port behind CubeProxy
+SSH_ACCESS_USERNAME=root           # OSS default; managed cloud uses corevelos
+SSH_ACCESS_AUTH_FAILURE_ALERT_THRESHOLD=5   # 1..1000
+```
+
+- **Requirements:** existing wildcard `*.<E2B_DOMAIN>` DNS/TLS to CubeProxy (already required for envd/previews) and an SSH-ready template (all first-party templates ship the overlay; see `corevelos-templates`). No new container port, firewall rule, or DNS record is needed.
+- **Accounts:** `root` stays key-only (`PermitRootLogin prohibit-password`). A non-root `SSH_ACCESS_USERNAME` (e.g., `corevelos`) is provisioned on the first SSH grant with passwordless sudo and `PermitRootLogin no`; templates must provide `useradd` and `apt`/`apt-get` when `sudo` is absent.
+- **Host keys & audit:** the first grant rotates a unique per-sandbox host key and returns an optional `hostKey` for `known_hosts` pinning. `GET /api/v1/sandboxes/{sandboxId}/ssh-audit` reports active sessions, recent accepted/failed logins, and `alert.triggered` when failures reach the threshold; SSH audit events and `corevelos.ssh.*` OTel metrics are emitted.
+- **Operations:** API replicas stay stateless; SSH session capacity scales CubeProxy/Cloudflare and guest VMs. Load `corevelos-ssh` for client commands, revocation/expiry semantics, and error recovery; see `docs/ssh.md` for the full runbook and template matrix.

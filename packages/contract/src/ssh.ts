@@ -4,8 +4,10 @@ import { z } from 'zod'
  * Per-sandbox SSH access grants.
  *
  * Direct SSH-over-WebSocket mode (`SSH_ACCESS_ENABLED`) provisions credentials
- * into the guest's `/root/.ssh/authorized_keys` and clients connect through
- * CubeProxy's WebSocket SSH endpoint. A token grant is a freshly generated
+ * into the guest account's `.ssh/authorized_keys` (`/root/.ssh/authorized_keys`
+ * in root mode; `/home/<username>/.ssh/authorized_keys` for a dynamically
+ * provisioned non-root account such as managed-cloud `corevelos`) and clients
+ * connect through CubeProxy's WebSocket SSH endpoint. A token grant is a freshly generated
  * OpenSSH keypair whose private key is returned exactly once (only a SHA-256
  * hash of it is stored); a key grant authorizes a customer-owned OpenSSH
  * public key. Neither shape is the Linux password used inside the guest.

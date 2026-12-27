@@ -1,6 +1,6 @@
 ---
 name: corevelos-templates
-description: Engineer, build, capture (`create_template_from_sandbox`), import (`create_template` / `corevelos template build` OCI), rebuild, verify, and alias (`set_template_alias`) reusable Corevelos sandbox templates. Use whenever the user wants a saved, launchable environment — even if they do not say "template". Do not use for running apps in an existing sandbox (`corevelos-runtime`) or taking live session checkpoints/forks (`corevelos-state`).
+description: Engineer, build, capture (`create_template_from_sandbox`), import (`create_template` / `corevelos template build` OCI), rebuild, verify, make SSH-ready, and alias (`set_template_alias`) reusable Corevelos sandbox templates. Use whenever the user wants a saved, launchable environment — even if they do not say "template". Do not use for running apps in an existing sandbox (`corevelos-runtime`) or taking live session checkpoints/forks (`corevelos-state`).
 license: Apache-2.0
 metadata:
   author: corevelos
@@ -15,6 +15,14 @@ Load this skill **before** allocating any build VM. Treat every template request
 - **Planning, research, sizing & acceptance contracts:** Read [references/design.md](references/design.md).
 - **Native/ABI deps, background daemons, lifecycle & provenance:** Read [references/advanced.md](references/advanced.md).
 - **Installs exceeding the 5-minute tool timeout (`300000 ms`):** Read [references/execution.md](references/execution.md) and stage [scripts/run-step.sh](scripts/run-step.sh) inside the build VM.
+
+## SSH-Ready Templates (Direct SSH Overlay)
+
+Direct SSH requires guest OpenSSH on loopback `:22`, a pinned `websocat 1.14.2` WebSocket→TCP bridge on `:8081`, `/etc/ssh/sshd_config.d/00-corevelos-ssh.conf`, the `corevelos-ssh-entrypoint.sh` wrapper as `ENTRYPOINT`, and `/opt/corevelos/ssh/verify.sh`. All first-party repository templates and committed public catalog templates already include this overlay and expose `49983` + `8081` (never `22`).
+
+For custom OCI images, generate the overlay build context with `scripts/ssh-overlay-image.sh --base-image <ref> --out <dir> [--build --tag <repo:tag> [--push]]`, then register the image with the app's ports plus `8081` (self-hosted: `cubemastercli tpl create-from-image ... --expose-port 49983 --expose-port 8081`; managed/OCI import: `corevelos template build` where enabled). For upstream images without a Dockerfile, bake the overlay into a snapshot on the target node and commit with `annotations["com.exposed_ports"]` extended by `:8081`. See repo `docs/ssh.md` and `corevelos-ssh`.
+
+Include `/opt/corevelos/ssh/verify.sh` in acceptance checks. It validates the build-time `PermitRootLogin prohibit-password` state; after the first non-root SSH grant the control plane rewrites that setting to `no` by design, so run it against the untouched image/build before grants and do not treat the post-grant `no` state as a failure.
 
 ## End-to-End Build Workflow
 
