@@ -472,6 +472,35 @@ a snapshot instead of a Dockerfile:
    entry at the new ID. The production catalog carries the nine committed
    external templates.
 
+### One-command overlay build for an OCI base image
+
+`scripts/ssh-overlay-image.sh` generates a self-contained Docker build context
+that adds the SSH overlay to any CubeSandbox-compatible OCI base image without
+editing the upstream Dockerfile:
+
+```bash
+scripts/ssh-overlay-image.sh \
+  --base-image ghcr.io/example/app:1.0 \
+  --out /tmp/app-ssh-overlay
+# optional: --build --tag registry.example.com/app-ssh:1.0 [--push]
+
+docker build -t registry.example.com/app-ssh:1.0 /tmp/app-ssh-overlay
+docker push registry.example.com/app-ssh:1.0
+```
+
+The generated Dockerfile installs `openssh-server`/`openssh-client`, the
+pinned `websocat 1.14.2` (SHA-256 verified), copies `00-corevelos-ssh.conf`,
+`corevelos-ssh-entrypoint.sh`, and `verify-ssh.sh`, removes build-time host
+keys, validates `sshd -t`, exposes `8081`, and runs the wrapper as
+`ENTRYPOINT`. The base image must follow the CubeSandbox guest contract
+(`/usr/local/bin/cube-entrypoint.sh`, envd on `:49983`; override the entrypoint
+path with `--cube-entrypoint`). Register the pushed image as a template with
+the ports the app needs plus `8081` (for example `cubemastercli tpl
+create-from-image ... --expose-port 49983 --expose-port 8081`, or
+`corevelos template build` where OCI image builds are enabled). For images
+with no public Dockerfile, bake the overlay into a committed snapshot as
+described above on the target node.
+
 ## Limitations
 
 - Requires an SSH-ready template with a guest `sshd` and a WebSocket bridge on
