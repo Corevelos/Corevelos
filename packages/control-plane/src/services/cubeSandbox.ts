@@ -906,6 +906,15 @@ function sshAuthorizedKeysRemoveMarkersCommand(markers: readonly string[], usern
   ].join('\n')
 }
 
+function isUniqueViolation(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    (error as { code?: unknown }).code === '23505'
+  )
+}
+
 /**
  * Terminates active SSH sessions inside the guest while leaving the listener
  * sshd running. Authenticated session processes carry `sshd: user@tty` or
@@ -946,6 +955,12 @@ export function sshTerminateActiveSessionsCommand(procRoot = '/proc'): string {
     'done',
     'for pid in $list; do',
     '  kill "$pid" 2>/dev/null || true',
+    'done',
+    '# Give managed processes a short grace period, then force-kill any session',
+    '# that ignored SIGTERM so revocation cannot be defeated by trapping TERM.',
+    'sleep 0.2',
+    'for pid in $list; do',
+    '  kill -9 "$pid" 2>/dev/null || true',
     'done',
     `printf 'COREVELOS_SSH_TERMINATED=%s\\n' "$sessions"`,
   ].join('\n')
@@ -1058,6 +1073,7 @@ export function sshNonRootUserEnsureCommand(username: string, sandboxId: string)
     'MARK=/etc/ssh/.corevelos-nonroot-user-v1',
     `SANDBOX_ID=${sshShellQuote(sandboxId)}`,
     'MARK_VALUE="$USER:$SANDBOX_ID"',
+    'OLD_MARK="$(cat "$MARK" 2>/dev/null || true)"',
     '# OpenSSH with UsePAM no rejects a `!`-locked shadow account even for',
     '# publickey auth; `*` means no valid password and lets publickey proceed.',
     'unlock_ssh_user() {',
@@ -1179,6 +1195,26 @@ export function sshNonRootUserEnsureCommand(username: string, sandboxId: string)
     '  sleep 0.1; i=$((i+1))',
     'done',
     '[ "$ok" = "1" ]',
+    '# Retire a previously managed /home account when SSH_ACCESS_USERNAME changed:',
+    '# remove its platform key lines, lock it, and report the retired account.',
+    'OLD_USER="${OLD_MARK%%:*}"',
+    'if [ -n "$OLD_USER" ] && [ "$OLD_USER" != "$USER" ] && [ "$OLD_USER" != "root" ] && printf "%s" "$OLD_USER" | grep -qE "^[a-z_][a-z0-9_-]{0,31}$" && id -u "$OLD_USER" >/dev/null 2>&1; then',
+    '  OLD_HOME=$(getent passwd "$OLD_USER" 2>/dev/null | cut -d: -f6 || true)',
+    '  [ -n "$OLD_HOME" ] || OLD_HOME="/home/$OLD_USER"',
+    '  case "$OLD_HOME" in',
+    '    /home/*)',
+    '      if [ -f "$OLD_HOME/.ssh/authorized_keys" ]; then',
+    `        grep -vF 'corevelos-ssh:' "$OLD_HOME/.ssh/authorized_keys" > "$OLD_HOME/.ssh/authorized_keys.tmp" || true`,
+    '        cat "$OLD_HOME/.ssh/authorized_keys.tmp" > "$OLD_HOME/.ssh/authorized_keys"',
+    '        rm -f "$OLD_HOME/.ssh/authorized_keys.tmp"',
+    '        chown "$OLD_USER:$OLD_USER" "$OLD_HOME/.ssh/authorized_keys" 2>/dev/null || true',
+    '        chmod 600 "$OLD_HOME/.ssh/authorized_keys" 2>/dev/null || true',
+    '      fi',
+    '      usermod -L "$OLD_USER" >/dev/null 2>&1 || true',
+    '      echo "COREVELOS_SSH_RETIRED_USER=$OLD_USER"',
+    '      ;;',
+    '  esac',
+    'fi',
     `printf '%s\\n' "$MARK_VALUE" > "$MARK"`,
     'echo COREVELOS_SSH_USER=1',
   ].join('\n')
@@ -4977,9 +5013,9 @@ export class CubeSandboxService {
     username: string,
   ): Promise<void> {
     if (username === 'root') return
-      const stdout = await this.runSshAccessGuestCommand(
-        sandboxId,
-        sshNonRootUserEnsureCommand(username, sandboxId),
+    const stdout = await this.runSshAccessGuestCommand(
+      sandboxId,
+      sshNonRootUserEnsureCommand(username, sandboxId),
       SSH_PROVISIONING_FAILURE,
       'SSH non-root user provisioning failed',
       90_000,
@@ -4992,6 +5028,19 @@ export class CubeSandboxService {
         resourceId: sandboxId,
         details: { username },
       })
+    }
+    const retired = /^COREVELOS_SSH_RETIRED_USER=([a-z_][a-z0-9_-]{0,31})$/m.exec(stdout)
+    if (retired !== null) {
+      const retiredUsername = retired[1]!
+      this.log.warn({ sandboxId, retiredUsername, username }, 'Retired previous managed SSH account after username change')
+      this.recordSshMetric('corevelos.ssh.users.retired', 1)
+      this.audit.record(user, {
+        action: 'sandbox.ssh_user.retire',
+        resourceType: 'sandbox',
+        resourceId: sandboxId,
+        details: { retiredUsername, username },
+      })
+      await this.terminateSshAccessSessionsBestEffort(sandboxId, user, 'username_switch')
     }
   }
 
@@ -5081,6 +5130,15 @@ export class CubeSandboxService {
     user: AuthenticatedUser,
     sandboxId: string,
   ): Promise<void> {
+    await this.sshAccessStore.withSandboxLock(sandboxId, () =>
+      this.scrubSshTrustForTemplateCaptureLocked(user, sandboxId),
+    )
+  }
+
+  private async scrubSshTrustForTemplateCaptureLocked(
+    user: AuthenticatedUser,
+    sandboxId: string,
+  ): Promise<void> {
     await this.terminateSshAccessSessionsBestEffort(sandboxId, user, 'template_capture')
     let exitCode: number
     try {
@@ -5166,11 +5224,6 @@ export class CubeSandboxService {
     return liveKnown ? 'gone' : 'running'
   }
 
-  /** Serializes guest/DB mutations for one sandbox's direct SSH grants. */
-  private sshMutationKey(sandboxId: string): string {
-    return `ssh-access-op:${sandboxId}`
-  }
-
   /**
    * Resolves the grant row and, when the sandbox registry still knows the
    * sandbox, verifies ownership through the normal sandbox gate. When the
@@ -5251,7 +5304,7 @@ export class CubeSandboxService {
     body: CreateSshTokenBody,
   ): Promise<CreateSshTokenResponse> {
     const config = this.requireSshAccessConfig()
-    return this.withResourceLocks([this.sshMutationKey(sandboxId)], async () => {
+    return this.sshAccessStore.withSandboxLock(sandboxId, async () => {
       const record = await this.assertOwnedSandbox(user, sandboxId)
       await this.ensureSshAccessGuestReady(record)
       await this.ensureSshNonRootUser(user, sandboxId, config.username)
@@ -5279,6 +5332,7 @@ export class CubeSandboxService {
         publicKey,
         fingerprint: keyPair.fingerprint,
         label: body.label ?? null,
+        username: config.username,
         createdAt: now,
         expiresAt,
         revokedAt: null,
@@ -5346,7 +5400,7 @@ export class CubeSandboxService {
   ): Promise<RevokeSshGrantResponse> {
     const config = this.requireSshAccessConfig()
     const notFoundMessage = kind === 'token' ? 'SSH token not found.' : 'SSH public key not found.'
-    return this.withResourceLocks([this.sshMutationKey(sandboxId)], async () => {
+    return this.sshAccessStore.withSandboxLock(sandboxId, async () => {
       const { row, record } = await this.resolveSshRevocationTarget(
         user,
         sandboxId,
@@ -5363,7 +5417,7 @@ export class CubeSandboxService {
         if (state === 'running') {
           await this.runSshAccessGuestCommand(
             sandboxId,
-            sshAuthorizedKeysRemoveMarkersCommand([sshAccessMarker(row.id)], config.username),
+            sshAuthorizedKeysRemoveMarkersCommand([sshAccessMarker(row.id)], row.username ?? config.username),
             SSH_REVOCATION_FAILURE,
             'SSH grant removal from guest failed',
           )
@@ -5394,7 +5448,7 @@ export class CubeSandboxService {
     kind: SshGrantKind,
   ): Promise<RevokeAllSshGrantsResponse> {
     const config = this.requireSshAccessConfig()
-    return this.withResourceLocks([this.sshMutationKey(sandboxId)], async () => {
+    return this.sshAccessStore.withSandboxLock(sandboxId, async () => {
       const existing = this.sandboxes.get(sandboxId) ?? await this.recoverOne(sandboxId)
       if (existing === undefined) {
         const rows = await this.sshAccessStore.listForSandbox(sandboxId)
@@ -5412,21 +5466,26 @@ export class CubeSandboxService {
       }
       await this.assertOwnedSandbox(user, sandboxId)
       const rows = await this.sshAccessStore.listForSandbox(sandboxId)
-      const activeIds = rows
-        .filter((row) => row.kind === kind && row.revokedAt === null)
-        .map((row) => row.id)
-      if (activeIds.length === 0) return { revoked: 0 }
+      const activeRows = rows.filter((row) => row.kind === kind && row.revokedAt === null)
+      if (activeRows.length === 0) return { revoked: 0 }
       const state = await this.resolveSshAccessSandboxState(existing)
       if (state === 'paused') {
         throw new AppError(409, 'sandbox_paused', 'Resume the sandbox before revoking SSH access.')
       }
       if (state === 'running') {
-        await this.runSshAccessGuestCommand(
-          sandboxId,
-          sshAuthorizedKeysRemoveMarkersCommand(activeIds.map(sshAccessMarker), config.username),
-          SSH_REVOCATION_FAILURE,
-          'SSH grants removal from guest failed',
-        )
+        const byUsername = new Map<string, string[]>()
+        for (const row of activeRows) {
+          const grantUsername = row.username ?? config.username
+          byUsername.set(grantUsername, [...(byUsername.get(grantUsername) ?? []), row.id])
+        }
+        for (const [grantUsername, ids] of byUsername) {
+          await this.runSshAccessGuestCommand(
+            sandboxId,
+            sshAuthorizedKeysRemoveMarkersCommand(ids.map(sshAccessMarker), grantUsername),
+            SSH_REVOCATION_FAILURE,
+            'SSH grants removal from guest failed',
+          )
+        }
         await this.terminateSshAccessSessionsBestEffort(
           sandboxId,
           user,
@@ -5447,7 +5506,7 @@ export class CubeSandboxService {
     body: CreateSshKeyBody,
   ): Promise<CreateSshKeyResponse> {
     const config = this.requireSshAccessConfig()
-    return this.withResourceLocks([this.sshMutationKey(sandboxId)], async () => {
+    return this.sshAccessStore.withSandboxLock(sandboxId, async () => {
       const record = await this.assertOwnedSandbox(user, sandboxId)
       const parsed = parseSshPublicKey(body.publicKey)
       if (parsed === null) throw badRequest('publicKey must be a valid OpenSSH public key, not a private key.')
@@ -5458,6 +5517,40 @@ export class CubeSandboxService {
       await this.ensureSshAccessGuestReady(record)
       await this.ensureSshNonRootUser(user, sandboxId, config.username)
       const hostKey = await this.ensureSshHostKey(sandboxId, user)
+      // Expired-but-unrevoked rows would occupy the active-key unique index
+      // slot for this fingerprint; revoke them and clean their markers best
+      // effort before authorizing the same key again.
+      const expired = await this.sshAccessStore.revokeExpiredKeyGrants(
+        sandboxId,
+        parsed.fingerprint,
+        duplicateNow,
+      )
+      if (expired.length > 0) {
+        const expiredByUser = new Map<string, string[]>()
+        for (const row of expired) {
+          const grantUsername = row.username ?? config.username
+          expiredByUser.set(grantUsername, [...(expiredByUser.get(grantUsername) ?? []), row.id])
+        }
+        for (const [grantUsername, ids] of expiredByUser) {
+          try {
+            await this.runSshAccessGuestCommand(
+              sandboxId,
+              sshAuthorizedKeysRemoveMarkersCommand(ids.map(sshAccessMarker), grantUsername),
+              SSH_REVOCATION_FAILURE,
+              'SSH expired key grant cleanup failed',
+            )
+          } catch (error) {
+            this.log.warn(
+              {
+                sandboxId,
+                username: grantUsername,
+                errorName: error instanceof Error ? error.name : typeof error,
+              },
+              'Could not remove expired SSH key marker from guest; continuing with replacement',
+            )
+          }
+        }
+      }
       const createdAt = Date.now()
       const expiresAt = body.ttlSeconds === undefined ? null : createdAt + body.ttlSeconds * 1000
       const id = `sshkey_${randomUUID()}`
@@ -5478,6 +5571,7 @@ export class CubeSandboxService {
         publicKey: parsed.publicKey,
         fingerprint: parsed.fingerprint,
         label: body.label ?? null,
+        username: config.username,
         createdAt,
         expiresAt,
         revokedAt: null,
@@ -5487,6 +5581,9 @@ export class CubeSandboxService {
         await this.sshAccessStore.insert(grant)
       } catch (error) {
         await this.cleanupSshAccessGuestMarkersBestEffort(sandboxId, [id], config.username)
+        if (isUniqueViolation(error)) {
+          throw conflict('This SSH public key is already authorized for the sandbox.')
+        }
         throw error
       }
       this.touchActivity(sandboxId)

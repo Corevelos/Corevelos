@@ -36,6 +36,7 @@ interface SshRow {
   public_key: string | null
   fingerprint: string | null
   label: string | null
+  username: string | null
   created_at: string
   expires_at: string | null
   revoked_at: string | null
@@ -1434,6 +1435,11 @@ test(
           '/etc/ssh/.corevelos-nonroot-user-v1',
           'MARK_VALUE="$USER:$SANDBOX_ID"',
           'grep -vF \'corevelos-ssh:\' /root/.ssh/authorized_keys',
+          'OLD_MARK="$(cat "$MARK" 2>/dev/null || true)"',
+          'OLD_USER="${OLD_MARK%%:*}"',
+          '[ "$OLD_USER" != "root" ]',
+          'usermod -L "$OLD_USER"',
+          'COREVELOS_SSH_RETIRED_USER=',
           'touch /etc/ssh/sshd_config.d/99-corevelos-nonroot.conf',
           'Include /etc/ssh/sshd_config.d/99-corevelos-nonroot.conf',
           '/root/.ssh/authorized_keys',
@@ -1598,5 +1604,187 @@ test(
       },
       { SSH_ACCESS_USERNAME: 'corevelos', SSH_ACCESS_AUTH_FAILURE_ALERT_THRESHOLD: '2' },
     )
+  },
+)
+
+test(
+  'SSH grant revocation targets the account stored on the grant',
+  { timeout: 60_000 },
+  async () => {
+    await withWssApp(async ({ app, schema, headers, sshCommands }) => {
+      const sandboxId = await createSandbox(app, headers, { autoPause: true, autoResume: false })
+      const tokenRes = await app.inject({
+        method: 'POST',
+        url: `/api/v1/sandboxes/${sandboxId}/ssh-tokens`,
+        headers,
+        payload: { label: 'legacy-account', ttlSeconds: 120 },
+      })
+      assert.equal(tokenRes.statusCode, 201, tokenRes.body)
+      const tokenId = tokenRes.json().record.id as string
+      const row = await loadSshRow(schema, tokenId)
+      assert.equal(row?.username, 'corevelos')
+
+      // Simulate an operator rename after the grant was issued: the marker
+      // exists in the old account's home, so revocation must clean that home.
+      await schema.db.query(`UPDATE sandbox_ssh_access SET username = 'legacyuser' WHERE id = $1`, [tokenId])
+      const before = sshCommands.length
+      const revoke = await app.inject({
+        method: 'DELETE',
+        url: `/api/v1/sandboxes/${sandboxId}/ssh-tokens/${tokenId}`,
+        headers,
+      })
+      assert.equal(revoke.statusCode, 200, revoke.body)
+      const removeCommands = sshCommands.slice(before)
+      assert.equal(
+        removeCommands.some((command) => command.includes('/home/legacyuser/.ssh/authorized_keys')),
+        true,
+        'removal command must target the grant row account',
+      )
+      assert.equal(
+        removeCommands.some((command) => command.includes('/home/corevelos/.ssh/authorized_keys')),
+        false,
+        'must not target the current config account when the row says otherwise',
+      )
+    }, { SSH_ACCESS_USERNAME: 'corevelos' })
+  },
+)
+
+test(
+  'Expired SSH key grants are released and replaced cleanly with the same public key',
+  { timeout: 60_000 },
+  async () => {
+    await withWssApp(async ({ app, schema, headers, sshCommands }) => {
+      const sandboxId = await createSandbox(app, headers, { autoPause: true, autoResume: false })
+      const publicKey = generateSshEd25519KeyPair('expire-replace').publicKey
+      const first = await app.inject({
+        method: 'POST',
+        url: `/api/v1/sandboxes/${sandboxId}/ssh-keys`,
+        headers,
+        payload: { publicKey, label: 'first', ttlSeconds: 120 },
+      })
+      assert.equal(first.statusCode, 201, first.body)
+      const firstId = first.json().record.id as string
+      // Move the grant's expiry into the past; the row is still unrevoked and
+      // occupies the active-key unique index until the replacement path clears it.
+      await schema.db.query(`UPDATE sandbox_ssh_access SET expires_at = $2 WHERE id = $1`, [firstId, Date.now() - 1000])
+
+      const before = sshCommands.length
+      const second = await app.inject({
+        method: 'POST',
+        url: `/api/v1/sandboxes/${sandboxId}/ssh-keys`,
+        headers,
+        payload: { publicKey, label: 'second' },
+      })
+      assert.equal(second.statusCode, 201, second.body)
+      const secondId = second.json().record.id as string
+      assert.notEqual(secondId, firstId)
+      assert.notEqual((await loadSshRow(schema, firstId))?.revoked_at, null)
+      assert.equal((await loadSshRow(schema, secondId))?.revoked_at, null)
+      const active = await schema.db.query<{ n: number }>(
+        `SELECT count(*)::int AS n FROM sandbox_ssh_access
+          WHERE sandbox_id = $1 AND kind = 'key' AND fingerprint = $2 AND revoked_at IS NULL`,
+        [sandboxId, (await loadSshRow(schema, firstId))?.fingerprint],
+      )
+      assert.equal(active.rows[0]?.n, 1)
+      const newCommands = sshCommands.slice(before)
+      assert.equal(
+        newCommands.some(
+          (command) =>
+            command.includes(`corevelos-ssh:${firstId}`) &&
+            command.includes('/home/corevelos/.ssh/authorized_keys'),
+        ),
+        true,
+        'expired marker is removed before the replacement marker is added',
+      )
+    }, { SSH_ACCESS_USERNAME: 'corevelos' })
+  },
+)
+
+test(
+  'Concurrent SSH token requests serialize guest provisioning per sandbox',
+  { timeout: 60_000 },
+  async () => {
+    await withWssApp(async ({ app, schema, headers, driver }) => {
+      const originalRunCommand = driver.runCommand.bind(driver)
+      let active = 0
+      let max = 0
+      let userEnsures = 0
+      driver.runCommand = async (id, options) => {
+        if (options.command.includes('corevelos-ssh-user-ensure')) {
+          active += 1
+          max = Math.max(max, active)
+          userEnsures += 1
+          await new Promise((resolve) => setTimeout(resolve, 120))
+          active -= 1
+          return { exitCode: 0, stdout: 'COREVELOS_SSH_USER=1\n', stderr: '' }
+        }
+        return originalRunCommand(id, options)
+      }
+      const sandboxId = await createSandbox(app, headers, { autoPause: true, autoResume: false })
+      const responses = await Promise.all(
+        [1, 2, 3, 4].map((i) =>
+          app.inject({
+            method: 'POST',
+            url: `/api/v1/sandboxes/${sandboxId}/ssh-tokens`,
+            headers,
+            payload: { label: `concurrent-${i}`, ttlSeconds: 120 },
+          }),
+        ),
+      )
+      for (const response of responses) assert.equal(response.statusCode, 201, response.body)
+      assert.equal(userEnsures, 4, 'each grant attempts provisioning')
+      assert.equal(max, 1, 'provisioning must be serialized by the cross-replica SSH lease')
+      const hostKeys = new Set(responses.map((response) => response.json().hostKey))
+      assert.equal(hostKeys.size, 1, 'concurrent grants observe one host key')
+      const rows = await schema.db.query<{ n: number }>(
+        `SELECT count(*)::int AS n FROM sandbox_ssh_access WHERE sandbox_id = $1 AND revoked_at IS NULL`,
+        [sandboxId],
+      )
+      assert.equal(rows.rows[0]?.n, 4)
+      const locks = await schema.db.query<{ n: number }>(`SELECT count(*)::int AS n FROM sandbox_ssh_locks`)
+      assert.equal(locks.rows[0]?.n, 0, 'lease rows are cleaned up after mutations')
+    }, { SSH_ACCESS_USERNAME: 'corevelos' })
+  },
+)
+
+test(
+  'A username switch retires the previous managed account and terminates its sessions',
+  { timeout: 60_000 },
+  async () => {
+    await withWssApp(async ({ app, schema, headers, driver, sshOtherCommands }) => {
+      const originalRunCommand = driver.runCommand.bind(driver)
+      driver.runCommand = async (id, options) => {
+        if (options.command.includes('corevelos-ssh-user-ensure')) {
+          return {
+            exitCode: 0,
+            stdout: 'COREVELOS_SSH_USER=1\nCOREVELOS_SSH_RETIRED_USER=olduser\n',
+            stderr: '',
+          }
+        }
+        return originalRunCommand(id, options)
+      }
+      const sandboxId = await createSandbox(app, headers, { autoPause: true, autoResume: false })
+      const token = await app.inject({
+        method: 'POST',
+        url: `/api/v1/sandboxes/${sandboxId}/ssh-tokens`,
+        headers,
+        payload: { label: 'switch', ttlSeconds: 120 },
+      })
+      assert.equal(token.statusCode, 201, token.body)
+      assert.equal(
+        sshOtherCommands.some((command) => command.includes('corevelos-ssh-terminate')),
+        true,
+        'old-account sessions are terminated when a username switch retires an account',
+      )
+      const audits = await schema.db.query<{ details: string }>(
+        `SELECT details FROM audit_events WHERE resource_id = $1 AND action = 'sandbox.ssh_user.retire'`,
+        [sandboxId],
+      )
+      assert.equal(audits.rows.length, 1)
+      assert.deepEqual(JSON.parse(audits.rows[0]!.details), {
+        retiredUsername: 'olduser',
+        username: 'corevelos',
+      })
+    }, { SSH_ACCESS_USERNAME: 'corevelos' })
   },
 )

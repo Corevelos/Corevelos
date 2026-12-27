@@ -293,13 +293,22 @@ and parsed recent accepted/failed login events from the guest sshd auth log.
   API does not proxy SSH traffic and does not touch activity per connection;
   creating or revoking a grant is an API operation, not a keep-alive.
 - **Revocation semantics:** revoking a key or token (or revoking all grants for
-  a sandbox) removes the `authorized_keys` marker(s) and then terminates **all**
-  active authenticated SSH sessions on the sandbox (one session per
-  connection; the listener `sshd` stays up), so revoked access ends for both
-  new logins and open sessions — a single-grant revocation is sandbox-wide for
-  open sessions. Expiry
-  removes keys for new logins at the guest; an already-open session is not
-  killed by expiry alone. Use short TTLs for temporary access.
+  a sandbox) removes each `authorized_keys` marker from the account recorded on
+  that grant (`username`; legacy null rows fall back to the current
+  `SSH_ACCESS_USERNAME`), grouping markers by account for revoke-all, and then
+  terminates **all** active authenticated SSH sessions on the sandbox
+  (SIGTERM, then SIGKILL after 0.2 s for sessions that ignore TERM; the listener
+  `sshd` stays up), so revoked access ends for both new logins and open
+  sessions — a single-grant revocation is sandbox-wide for open sessions.
+  Expiry removes keys for new logins at the guest; an already-open session is
+  not killed by expiry alone. Use short TTLs for temporary access.
+- **Concurrent SSH mutations:** grant creation/revocation and capture scrub are
+  serialized per sandbox by a short-lived Postgres lease (`sandbox_ssh_locks`)
+  shared across API replicas, so concurrent first grants cannot double-rotate
+  the host key or double-provision the account (in-memory stores use an
+  in-process queue). A partial unique index allows at most one active key grant
+  per `(sandbox_id, fingerprint)`; expired-but-unrevoked keys are revoked and
+  their markers cleaned before the same key is re-added.
 
 ## Security model
 
@@ -339,10 +348,14 @@ and parsed recent accepted/failed login events from the guest sshd auth log.
   forces reprovisioning. Existing authenticated root sessions survive until
   revoked or disconnected; pause/resume keeps the account, sudoers and marker
   in the rootfs. Templates need `useradd` and `apt`/`apt-get` (all first-party
-  and committed catalog templates do). Grant rows do not yet store the account
-  name: changing `SSH_ACCESS_USERNAME` on a live deployment is an operator
-  migration — revoke existing grants and remove the previous account's
-  `authorized_keys`/sudoers before switching.
+  and committed catalog templates do). Grant rows store the guest account
+  (`username`). When `SSH_ACCESS_USERNAME` changes, the first new grant retires
+  the previously managed `/home/*` account: removes its platform
+  `corevelos-ssh:` key lines, locks it (`usermod -L`), overwrites
+  `/etc/sudoers.d/90-corevelos` for the new account, records
+  `sandbox.ssh_user.retire` (`retiredUsername`, `username`) and terminates
+  active sessions. Legacy rows without a stored username fall back to the
+  current configured account.
 - **Guest sshd hardening:** key-only authentication, no Linux password/PAM,
   root key login disabled in non-root mode (`prohibit-password` in default
   root mode), no agent/X11/remote forwarding, local forwarding only,
@@ -361,7 +374,8 @@ and parsed recent accepted/failed login events from the guest sshd auth log.
   revocation, non-root user provisioning, host-key rotation, session
   termination and audit reads are audit-logged (`sandbox.ssh_token.*`,
   `sandbox.ssh_key.*`, `sandbox.ssh_user.provision`,
-  `sandbox.ssh_host_key.rotate`, `sandbox.ssh_session.terminate` with the
+  `sandbox.ssh_user.retire`, `sandbox.ssh_host_key.rotate`,
+  `sandbox.ssh_session.terminate` with the
   terminated-session count, `sandbox.ssh_audit.read`,
   `sandbox.ssh_template.scrub`); SSH session contents are not visible to the
   platform.
@@ -401,7 +415,8 @@ and parsed recent accepted/failed login events from the guest sshd auth log.
   the API logs a warning and sets `alert.triggered`. Low-cardinality OTel
   metrics: `corevelos.ssh.grants.created`, `corevelos.ssh.grants.revoked`,
   `corevelos.ssh.sessions.terminated`, `corevelos.ssh.host_keys.rotated`,
-  `corevelos.ssh.users.provisioned`, `corevelos.ssh.provision.failures`,
+  `corevelos.ssh.users.provisioned`, `corevelos.ssh.users.retired`,
+  `corevelos.ssh.provision.failures`,
   `corevelos.ssh.active_sessions` (gauge), `corevelos.ssh.auth_failed_recent`
   (gauge), `corevelos.ssh.auth.alerts`.
   The guest log tail is framed with a fresh per-request random nonce so a

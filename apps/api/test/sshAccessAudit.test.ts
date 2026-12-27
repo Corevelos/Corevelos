@@ -8,6 +8,7 @@ import { test } from 'node:test'
 import {
   parseSshAccessAudit,
   sshAuditCommand,
+  sshNonRootUserEnsureCommand,
   sshTerminateActiveSessionsCommand,
 } from '@corevelos/control-plane/services/cubeSandbox.js'
 
@@ -196,6 +197,28 @@ test('SSH audit parser strips control characters and bounds untrusted log fields
     }
   }
   assert.equal(parsed.recent[1]?.user?.length, 128)
+})
+
+test('SSH termination escalates TERM to KILL and provisioning retires old managed accounts safely', () => {
+  const terminate = sshTerminateActiveSessionsCommand('/proc')
+  assert.match(terminate, /sleep 0\.2/)
+  assert.match(terminate, /kill -9 "\$pid"/)
+  // Session count still reports authenticated sessions only.
+  assert.match(terminate, /COREVELOS_SSH_TERMINATED=%s/)
+
+  const ensure = sshNonRootUserEnsureCommand('newuser', 'sbx')
+  for (const fragment of [
+    'OLD_MARK="$(cat "$MARK" 2>/dev/null || true)"',
+    'OLD_USER="${OLD_MARK%%:*}"',
+    '[ "$OLD_USER" != "root" ]',
+    '/home/*)',
+    'usermod -L "$OLD_USER"',
+    'COREVELOS_SSH_RETIRED_USER=',
+    'touch /etc/ssh/sshd_config.d/99-corevelos-nonroot.conf',
+    'Include /etc/ssh/sshd_config.d/99-corevelos-nonroot.conf',
+  ]) {
+    assert.equal(ensure.includes(fragment), true, `ensure command missing: ${fragment}`)
+  }
 })
 
 test('SSH termination command reports authenticated sessions, not monitors or descendants', () => {
