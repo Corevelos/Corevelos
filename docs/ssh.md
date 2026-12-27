@@ -138,6 +138,11 @@ forwarding (`ssh -L`), shell, exec, and SFTP subsystem are supported.
    without `hostKey`, the CLI falls back to `StrictHostKeyChecking=accept-new`
    in a persistent `known_hosts` under `COREVELOS_CONFIG_DIR` (default
    `~/.config/corevelos/known_hosts`), so later key changes are still rejected.
+   Because revoking any single grant terminates **all** active SSH sessions on
+   the sandbox, concurrent `corevelos sandbox ssh` invocations on the same
+   sandbox are not independent: the first one to exit revokes its ephemeral
+   token and disconnects the others. For parallel sessions, add one customer
+   key/token and connect directly with `ssh`/an SDK, or use one CLI session.
 
 4. To use your own key for repeated/IDE access:
 
