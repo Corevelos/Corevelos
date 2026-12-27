@@ -3,7 +3,7 @@
 <h1>Corevelos</h1>
 
 <p>
-  <strong>Open-Source KVM MicroVM Sandbox &amp; Self-Hosted Cloud PaaS</strong>
+  <strong>Sandboxes For Running AI Agents And Apps &amp; Full-stack Cloud PaaS</strong>
 </p>
 
 <p>
