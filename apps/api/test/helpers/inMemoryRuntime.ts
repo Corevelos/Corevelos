@@ -28,6 +28,8 @@ interface MemSandbox {
 
 export class InMemorySandboxDriver implements SandboxDriver {
   readonly sandboxes = new Map<string, MemSandbox>()
+  /** Driver-level create options in call order, including network policy. */
+  readonly createOptions: DriverCreateOptions[] = []
   private seq = 0
 
   async getCodeLanguages(sandboxId: string) {
@@ -36,6 +38,10 @@ export class InMemorySandboxDriver implements SandboxDriver {
   }
 
   async create(options: DriverCreateOptions): Promise<DriverSandboxInfo> {
+    this.createOptions.push({
+      ...options,
+      ...(options.network === undefined ? {} : { network: structuredClone(options.network) }),
+    })
     this.seq += 1
     const sandboxId = `sbx_oss_${this.seq}`
     const now = Date.now()

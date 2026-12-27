@@ -104,6 +104,80 @@ test('tenant metadata cannot request Cube host-mount or other Cube control keys 
   }
 })
 
+test('fork keeps a default-created parent on the deployment network default and inherits explicit policies', async (t) => {
+  const h = await createHarness()
+  t.after(h.close)
+
+  // A parent created without a policy uses the deployment default (open internet in the SDK path).
+  // Forking it must not synthesize an explicit deny-all policy that takes the child offline.
+  const defaultParent = await h.app.inject({ method: 'POST', url: '/api/v1/sandboxes', headers: h.auth, payload: {} })
+  assert.equal(defaultParent.statusCode, 201, defaultParent.body)
+  const defaultFork = await h.app.inject({
+    method: 'POST',
+    url: `/api/v1/sandboxes/${defaultParent.json().sandboxId}/fork`,
+    headers: h.auth,
+    payload: {},
+  })
+  assert.equal(defaultFork.statusCode, 201, defaultFork.body)
+  const defaultForkOptions = h.driver.createOptions.at(-1)
+  assert.ok(defaultForkOptions)
+  assert.equal('network' in defaultForkOptions ? defaultForkOptions.network : undefined, undefined,
+    'a fork of a default-created parent must not invent an explicit network policy')
+  const defaultChildNetwork = await h.app.inject({
+    method: 'GET',
+    url: `/api/v1/sandboxes/${defaultFork.json().sandboxId}/network`,
+    headers: h.auth,
+  })
+  assert.equal(defaultChildNetwork.statusCode, 200, defaultChildNetwork.body)
+  assert.equal(defaultChildNetwork.json().known, false)
+
+  // A recorded parent policy is inherited by the child and reflected in its network state.
+  const parentPolicy = {
+    allowInternetAccess: false,
+    rules: [{ name: 'deny-all', match: {}, action: { allow: false } }],
+  }
+  const policyParent = await h.app.inject({
+    method: 'POST',
+    url: '/api/v1/sandboxes',
+    headers: h.auth,
+    payload: { network: parentPolicy },
+  })
+  assert.equal(policyParent.statusCode, 201, policyParent.body)
+  const inheritedFork = await h.app.inject({
+    method: 'POST',
+    url: `/api/v1/sandboxes/${policyParent.json().sandboxId}/fork`,
+    headers: h.auth,
+    payload: {},
+  })
+  assert.equal(inheritedFork.statusCode, 201, inheritedFork.body)
+  assert.deepEqual(h.driver.createOptions.at(-1)?.network, parentPolicy)
+  const inheritedNetwork = await h.app.inject({
+    method: 'GET',
+    url: `/api/v1/sandboxes/${inheritedFork.json().sandboxId}/network`,
+    headers: h.auth,
+  })
+  assert.equal(inheritedNetwork.statusCode, 200, inheritedNetwork.body)
+  assert.equal(inheritedNetwork.json().known, true)
+  assert.deepEqual(inheritedNetwork.json().policy, parentPolicy)
+
+  // An explicit fork policy replaces the inherited one without altering the parent.
+  const overrideFork = await h.app.inject({
+    method: 'POST',
+    url: `/api/v1/sandboxes/${policyParent.json().sandboxId}/fork`,
+    headers: h.auth,
+    payload: { network: { allowInternetAccess: true } },
+  })
+  assert.equal(overrideFork.statusCode, 201, overrideFork.body)
+  assert.deepEqual(h.driver.createOptions.at(-1)?.network, { allowInternetAccess: true })
+  const parentAfter = await h.app.inject({
+    method: 'GET',
+    url: `/api/v1/sandboxes/${policyParent.json().sandboxId}/network`,
+    headers: h.auth,
+  })
+  assert.equal(parentAfter.statusCode, 200, parentAfter.body)
+  assert.deepEqual(parentAfter.json().policy, parentPolicy)
+})
+
 test('internal hosted builder VMs are hidden from tenant sandbox surfaces but usable by the release actor', async (t) => {
   const h = await createHarness()
   t.after(h.close)

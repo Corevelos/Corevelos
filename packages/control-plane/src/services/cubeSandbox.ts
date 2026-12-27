@@ -3462,8 +3462,14 @@ export class CubeSandboxService {
     if (body.network === undefined && inheritedPolicy?.rules?.some(rule => rule.action.inject?.length)) {
       throw conflict('Forking a sandbox with injected credentials requires an explicit network policy containing fresh credentials.')
     }
-    const inheritedNetwork: SandboxNetworkPolicy = body.network ?? inheritedPolicy as SandboxNetworkPolicy | undefined ?? { allowInternetAccess: false, allowOut: [], denyOut: ['0.0.0.0/0'], rules: [] }
-    const forkNetwork = this.miningPoolBlockEnabled && ANTI_MINING_DENY_TARGETS.length > 0 ? mergeAntiMiningDenyOut(inheritedNetwork) : inheritedNetwork
+    const requestedNetwork = body.network ?? (inheritedPolicy as SandboxNetworkPolicy | undefined)
+    // A parent with no recorded policy was created on the deployment default, not
+    // deliberately air-gapped. Omitting the policy keeps that default for the
+    // child; synthesizing a deny-all fallback turned every ordinary fork offline.
+    const miningBlocks = this.miningPoolBlockEnabled && ANTI_MINING_DENY_TARGETS.length > 0
+    const forkNetwork = requestedNetwork === undefined
+      ? (miningBlocks ? mergeAntiMiningDenyOut() : undefined)
+      : (miningBlocks ? mergeAntiMiningDenyOut(requestedNetwork) : requestedNetwork)
     const timeoutSeconds = body.timeoutSeconds
     // Resolve durable exposure & start class BEFORE snapshotting or claiming pending slots so a
     // transient lookup error never leaks a billed snapshot or permanent concurrency slots, and a
@@ -3539,7 +3545,7 @@ export class CubeSandboxService {
         ...(parent.autoPause === undefined ? {} : { autoPause: parent.autoPause }),
         ...(parent.autoResume === undefined ? {} : { autoResume: parent.autoResume }),
         exposure: parentExposure,
-        network: forkNetwork,
+        ...(forkNetwork === undefined ? {} : { network: forkNetwork }),
       }, parentInfo.memoryMB)
       createdSandboxId = info.sandboxId
 
@@ -3561,7 +3567,7 @@ export class CubeSandboxService {
         ...(parent.idleTimeoutSeconds === undefined ? {} : { idleTimeoutSeconds: parent.idleTimeoutSeconds }),
         ...(parent.pausedTtlSeconds === undefined ? {} : { pausedTtlSeconds: parent.pausedTtlSeconds }),
         ...(forkUserMetadata === undefined ? {} : { metadata: forkUserMetadata }),
-        network: { policy: toPolicyView(forkNetwork), appliedAt: new Date().toISOString() },
+        ...(forkNetwork === undefined ? {} : { network: { policy: toPolicyView(forkNetwork), appliedAt: new Date().toISOString() } }),
         ...(parent.autoPause === undefined ? {} : { autoPause: parent.autoPause }),
         ...(parent.autoResume === undefined ? {} : { autoResume: parent.autoResume }),
       }

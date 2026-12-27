@@ -351,7 +351,7 @@ export function createRequestSchemas(limits: ContractLimits) {
        * Omitted inherits the parent's labels unchanged.
        */
       metadata: MetadataSchema.optional(),
-      network: SandboxNetworkPolicySchema.optional().describe('Policy installed before the restored guest runs. Omitted inherits a known policy without injected secrets; otherwise defaults to deny-all. Supply fresh credentials when forking a policy with injection.'),
+      network: SandboxNetworkPolicySchema.optional().describe('Policy installed before the restored guest runs. Omitted inherits the parent\'s recorded policy without injected secrets; when the parent has no recorded policy the child keeps the deployment default, the same as a fresh create. Supply fresh credentials when forking a policy with injection.'),
       /**
        * Name for the intermediate snapshot, which outlives this call.
        *
