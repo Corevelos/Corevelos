@@ -28,6 +28,7 @@ import urllib.request
 from urllib.parse import quote, urlparse
 
 T3_VERSION = "0.1.18"
+HELPER_USER_AGENT = f"corevelos-t3code/{T3_VERSION}"
 DEFAULT_PORT = 3773
 DEFAULT_WORKSPACE = "/workspace"
 DEFAULT_AI_BASE_URL = "https://api.corevelos.com/api/v1/ai/v1"
@@ -214,9 +215,15 @@ def validate_ai_base_url(raw: str) -> str:
 
 def fetch_models(base_url: str, api_key: str, timeout: float = 20.0) -> list[dict]:
     url = base_url.rstrip("/") + "/models"
+    # Cloudflare in front of the production gateway rejects Python's default
+    # urllib User-Agent with 403 (error 1010); identify the helper explicitly.
     request = urllib.request.Request(
         url,
-        headers={"Authorization": f"Bearer {api_key}", "Accept": "application/json"},
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Accept": "application/json",
+            "User-Agent": HELPER_USER_AGENT,
+        },
     )
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:

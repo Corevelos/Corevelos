@@ -30,6 +30,9 @@ test -x "${t3_dir}/t3" || fail "t3 runtime binary missing"
 test -d "${t3_dir}/client" || fail "t3 web client assets missing"
 [ "$(cat "${t3_dir}/.install-complete")" = "0.1.18" ] || fail "install-complete marker wrong"
 [ -x /usr/local/bin/corevelos-t3code ] || fail "corevelos-t3code helper missing"
+# Cloudflare in front of the production gateway rejects Python's default
+# urllib User-Agent with 403 (error 1010); the helper must identify itself.
+grep -q 'User-Agent' /usr/local/bin/corevelos-t3code || fail "helper lacks explicit gateway User-Agent"
 
 # Seed settings: OpenCode provider enabled, no credentials, no runtime state.
 python3 - <<'PY' || fail "settings seed invalid"
