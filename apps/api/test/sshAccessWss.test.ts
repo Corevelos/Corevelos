@@ -1156,6 +1156,8 @@ test(
         assert.ok(userCommand, 'non-root user provisioning command ran')
         for (const fragment of [
           'useradd -m -U',
+          `usermod -p '*' "$USER"`,
+          'unlock_ssh_user',
           'apt-get install -y -qq --no-install-recommends sudo',
           '/etc/sudoers.d/90-corevelos',
           'NOPASSWD:ALL',

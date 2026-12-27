@@ -1038,7 +1038,9 @@ function sshHostKeyEnsureCommand(): string {
  * SSH grant, without rebuilding templates:
  * - creates `<username>` with `useradd -m`, installs `sudo` through the
  *   template's package manager when missing (Base images ship without sudo),
- *   and grants passwordless sudo (`/etc/sudoers.d/90-corevelos`);
+ *   unlocks the account with a `*` (no valid password, not `!`-locked, so
+ *   OpenSSH with `UsePAM no` does not reject publickey logins as "account is
+ *   locked"), and grants passwordless sudo (`/etc/sudoers.d/90-corevelos`);
  * - creates `/home/<username>/.ssh/authorized_keys` and migrates any existing
  *   `/root/.ssh/authorized_keys` lines (pre-rollout root grants keep working
  *   under the new account);
@@ -1059,7 +1061,17 @@ function sshNonRootUserEnsureCommand(username: string): string {
     `USER=${sshShellQuote(username)}`,
     `HOME_DIR=${sshShellQuote(home)}`,
     'MARK=/etc/ssh/.corevelos-nonroot-user-v1',
+    '# OpenSSH with UsePAM no rejects a `!`-locked shadow account even for',
+    '# publickey auth; `*` means no valid password and lets publickey proceed.',
+    'unlock_ssh_user() {',
+    '  if command -v usermod >/dev/null 2>&1; then',
+    `    usermod -p '*' "$USER" >/dev/null 2>&1 || sed -i -E "s/^$USER:[^:]*:/$USER:*:/" /etc/shadow`,
+    '  else',
+    `    sed -i -E "s/^$USER:[^:]*:/$USER:*:/" /etc/shadow`,
+    '  fi',
+    '}',
     'if [ -f "$MARK" ] && [ "$(cat "$MARK" 2>/dev/null || true)" = "$USER" ] && id -u "$USER" >/dev/null 2>&1; then',
+    '  unlock_ssh_user',
     '  echo COREVELOS_SSH_USER=0',
     '  exit 0',
     'fi',
@@ -1071,6 +1083,7 @@ function sshNonRootUserEnsureCommand(username: string): string {
     '    exit 1',
     '  fi',
     'fi',
+    'unlock_ssh_user',
     'if ! command -v sudo >/dev/null 2>&1; then',
     '  if command -v apt-get >/dev/null 2>&1; then',
     '    DEBIAN_FRONTEND=noninteractive apt-get update -qq',

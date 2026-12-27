@@ -304,7 +304,9 @@ and parsed recent accepted/failed login events from the guest sshd auth log.
 - **Non-root SSH account (managed cloud):** with
   `SSH_ACCESS_USERNAME=corevelos`, the first direct SSH grant provisions the
   account in the guest: `useradd -m`, `sudo` installed through the template's
-  apt if missing, `/etc/sudoers.d/90-corevelos` (`NOPASSWD:ALL`), an empty
+  apt if missing, the shadow password unlocked to `*` (no valid password, not
+  `!`-locked — OpenSSH with `UsePAM no` otherwise rejects publickey logins as
+  "account is locked"), `/etc/sudoers.d/90-corevelos` (`NOPASSWD:ALL`), an empty
   `/home/corevelos/.ssh/authorized_keys`, and migration of any existing
   `/root/.ssh/authorized_keys` lines so pre-rollout grants keep working under
   the new account. Active `PermitRootLogin` settings are rewritten to `no`
