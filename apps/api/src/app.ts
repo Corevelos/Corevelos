@@ -778,7 +778,6 @@ export async function createOssApp(opts: CreateOssAppOptions = {}) {
   await app.register(healthRoutes, {
     databaseReady: async () => { await db.query('SELECT 1') },
     ...(rateLimits ? { rateLimitReady: () => rateLimits.ready() } : {}),
-    cubeApiUrl: config.E2B_API_URL,
   })
   await app.register(limitsRoutes, { prefix: `${API_PREFIX}/limits`, limits })
   await app.register(sandboxRoutes, {

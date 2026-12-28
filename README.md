@@ -41,8 +41,6 @@
 
 </div>
 
-> **Building AI agent sandboxes or self-hosted MicroVMs?** [Star `Corevelos/Corevelos`](https://github.com/Corevelos/Corevelos/stargazers) to follow releases, benchmarks, and new agent templates.
-
 ---
 
 ## Why Corevelos?
@@ -53,13 +51,13 @@ Corevelos delivers hardware-isolated Linux MicroVMs with sub-second resume, a fu
 
 - **Real VM isolation, container speed** — Every sandbox boots its own Linux kernel via KVM/PVM with live CPU/RAM hotplug and instant pause/resume.
 - **Zero lock-in, zero telemetry** — Apache 2.0, local authentication built in, no forced third-party identity providers, and no phone-home.
-- **Self-host or go managed** — Run on your own hardware in minutes, or launch managed multi-region MicroVMs immediately on [**corevelos.com**](https://corevelos.com).
+- **Self-host or go managed** — Run on your own hardware in minutes, or launch managed MicroVMs immediately on [**corevelos.com**](https://corevelos.com).
 
 ---
 
 ## Benchmarks
 
-Every number below comes from unedited logs and zero-dependency Python 3 harnesses in [`benchmarks/`](./benchmarks/README.md) — measured on **real hardware-isolated KVM Linux MicroVMs** (never shared-kernel containers).
+Every number below comes from raw logs and zero-dependency Python 3 harnesses in [`benchmarks/`](./benchmarks/README.md) — measured on **real hardware-isolated KVM Linux MicroVMs** (never shared-kernel containers).
 
 <p align="center">
   <img src="./benchmarks/charts/lifecycle-latency.svg" alt="Corevelos KVM MicroVM Lifecycle Latency Benchmarks (Zero Warm Pool)" width="760" />
@@ -75,7 +73,7 @@ Every number below comes from unedited logs and zero-dependency Python 3 harness
 | Modal Sandboxes | gVisor user-space | ~929 ms – 2.4 s | ~929 ms – 2.4 s | ~534 ms | No | Managed SaaS |
 | Vercel Sandbox | Firecracker VM | ~1,852 ms | ~1,852 ms | ~313 ms | Yes | Managed SaaS |
 
-<sub>\*External US-East client (`Azure eastus2`) against `api.corevelos.com` (`corevelos-base`, `1 vCPU / 2 GiB`, virgin single-tenant warm pool — claimed once and destroyed on teardown, never recycled). \*\*Zero warm pool on a 4 vCPU AMD EPYC 9V45 / 32 GiB RAM node (`23.96 VMs/s` peak burst, `150` simultaneous live KVM VMs, `97.3%` native SHA-256 CPU). Third-party figures are publicly published vendor specs and 2025–2026 independent evaluations. Full logs, tails (`p95`/`p99`/`max`), and reproduce commands: [benchmarks/README.md](./benchmarks/README.md).</sub>
+<sub>\*External US-East client against `api.corevelos.com` (`corevelos-base`, `1 vCPU / 2 GiB`, virgin single-tenant warm pool — claimed once and destroyed on teardown, never recycled). \*\*Zero warm pool on a self-hosted Linux KVM compute host. Third-party figures are publicly published vendor specs and 2025–2026 independent evaluations. Full logs, tails (`p95`/`p99`/`max`), and reproduce commands: [benchmarks/README.md](./benchmarks/README.md).</sub>
 
 ---
 
@@ -230,7 +228,7 @@ SDK · CLI · MCP Clients · Web Console (:8787)
 - **Multi-Replica Scaling:** Enable shared Redis rate limits via `REDIS_URL=redis://redis:6379 docker compose --profile redis up -d`.
 - **Attested Multi-Arch Images:** Pull `ghcr.io/corevelos/corevelos:latest` (`linux/amd64` + `linux/arm64`) with GitHub build provenance attestations. See [docs/self-hosting.md](./docs/self-hosting.md) for backups, custom CAs, and upgrades.
 
-> **Prefer managed infrastructure?** [**Corevelos Cloud (corevelos.com)**](https://corevelos.com) runs this open-core stack with managed multi-region MicroVMs, team workspaces, SSO/RBAC, usage metering, and managed AI models — no KVM servers to maintain.
+> **Prefer managed infrastructure?** [**Corevelos Cloud (corevelos.com)**](https://corevelos.com) runs this open-core stack with managed MicroVMs (currently US-East), team workspaces, SSO/RBAC, usage metering, and managed AI models — no KVM servers to maintain.
 
 ---
 
@@ -247,7 +245,7 @@ SDK · CLI · MCP Clients · Web Console (:8787)
 
 ### Documentation
 
-- [Benchmarks & Reproducible Suite](./benchmarks/README.md) — Live KVM MicroVM lifecycle, burst scaling, 150-VM density, bare-host parity & Cloud PaaS benchmarks
+- [Benchmarks & Reproducible Suite](./benchmarks/README.md) — Live KVM MicroVM lifecycle latency and Cloud API benchmarks
 - [Self-Hosting Guide](./docs/self-hosting.md) — Single-server setup, split production topology, Caddy HTTPS, custom CAs, backups & troubleshooting
 - [Architecture](./docs/architecture.md) — System topology, packages, and extension ports
 - [Parallel Evals](./docs/parallel-evals.md) — Concurrent MicroVMs, admission control, and `bulk-kill`
@@ -266,7 +264,7 @@ SDK · CLI · MCP Clients · Web Console (:8787)
 | | Self-Hosted (`Corevelos/Corevelos`) | Corevelos Cloud ([corevelos.com](https://corevelos.com)) |
 | :--- | :--- | :--- |
 | **Control plane, console, REST API & `/mcp`** | Free (Apache-2.0, Docker Compose) | Managed (`app.corevelos.com` / `api.corevelos.com`) |
-| **MicroVM compute** | Your own Linux KVM / PVM nodes | Managed multi-region KVM fleet or BYOC Nodes |
+| **MicroVM compute** | Your own Linux KVM / PVM nodes | Managed KVM fleet (US-East) or BYOC Nodes |
 | **Auth & telemetry** | Built-in local auth (`scrypt`), zero telemetry | Team workspaces, SSO/RBAC & usage metering |
 | **Velos AI models** | Bring-Your-Own-Credentials (encrypted) | Managed model access on one balance |
 
@@ -275,6 +273,5 @@ SDK · CLI · MCP Clients · Web Console (:8787)
 ## Contributing, Security & License
 
 - **Contributing:** PRs and issues welcome under Apache 2.0 — check [CONTRIBUTING.md](./CONTRIBUTING.md) for local setup, tests, and DCO sign-off (`git commit -s`).
-- **Star & follow:** If Corevelos helps you build isolated AI agents or self-hosted platforms, give the repo a ⭐ [star](https://github.com/Corevelos/Corevelos/stargazers) so others can discover it.
 - **Security:** Report vulnerabilities privately via GitHub Security Advisories — see [SECURITY.md](./SECURITY.md).
 - **License:** [Apache License, Version 2.0](./LICENSE).

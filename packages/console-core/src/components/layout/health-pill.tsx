@@ -3,7 +3,6 @@ import { Activity, CircleCheck, CircleSlash, TriangleAlert } from 'lucide-react'
 import { Tooltip } from '../ui/tooltip'
 import { useHealth } from '../../lib/api/core-hooks'
 import { describeError } from '../../lib/api/errors'
-import { formatDuration } from '../../lib/format'
 import { cn } from '../../lib/utils'
 
 /**
@@ -41,13 +40,10 @@ export function HealthPill() {
   const data = health.data
   if (data === undefined) return null
 
-  const degraded = data.status !== 'ok' || !data.cube.reachable
-  const detail = [
-    data.cube.reachable
-      ? `Cube reachable${data.cube.latencyMs === undefined ? '' : ` in ${formatDuration(data.cube.latencyMs)}`}`
-      : `Cube unreachable at ${data.cube.apiUrl}${data.cube.error === undefined ? '' : ` — ${data.cube.error}`}`,
-    `${data.service} ${data.version}, up ${formatDuration(data.uptimeSeconds * 1000)}`,
-  ].join('\n')
+  const degraded = data.status !== 'ok'
+  const detail = degraded
+    ? 'The control plane reported degraded status.'
+    : 'The control plane is healthy.'
 
   return (
     <Tooltip content={detail} side="right">
@@ -63,7 +59,7 @@ export function HealthPill() {
           <CircleCheck className="size-3.5 shrink-0 text-state-running" />
         )}
         <span className="truncate">
-          {degraded ? (data.cube.reachable ? 'Degraded' : 'Cube unreachable') : 'Control plane ready'}
+          {degraded ? 'Degraded' : 'Control plane ready'}
         </span>
       </span>
     </Tooltip>

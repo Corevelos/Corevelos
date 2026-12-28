@@ -19,7 +19,7 @@
 
 ## 2. TypeScript & Python SDK Surface
 
-- **TypeScript (`@corevelos/sdk`):** `const dbs = new Databases(client)`
+- **TypeScript (`corevelos`):** `const dbs = new Databases(client)`
   - Lifecycle: `list(query?)`, `create(body)`, `get(id)`, `update(id, changes)`, `delete(id)`, `pause(id)`, `resume(id)`, `archive(id)`
   - Credentials: `revealConnection(id)`, `rotatePassword(id)`
   - Branching & Backups: `branch(id, body)`, `listBackups(id)`, `createBackup(id, body?)`, `restore(id, body)`

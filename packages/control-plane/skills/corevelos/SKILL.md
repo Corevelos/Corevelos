@@ -19,7 +19,7 @@ Read [references/surfaces-and-auth.md](references/surfaces-and-auth.md) for full
 | --- | --- | --- |
 | Interactive agent sandbox work (1–9 VMs, files, stateful kernels, webhooks, schedules, template capture) | **MCP** (Hosted `/mcp` or local `corevelos mcp start`) | Native structured `{ data, truncated }` envelopes, secret redaction, `request_preview`, and `create_webhook` secret-to-sandbox isolation |
 | Shell automation, local file upload/download, interactive PTY (`sandbox connect`), App Hosting deploys, bulk kill | **CLI** (`corevelos`) | Non-interactive flags, bare IDs on stdout, `--json` / `--format json`, guest exit-code propagation, `--dry-run` bulk cleanup |
-| 10–250+ parallel sandboxes, SWE-bench/RLVR evals, multi-tenant SaaS, SSE file watching, E2B migration | **TypeScript (`@corevelos/sdk`) or Python (`corevelos` `AsyncSandbox`) SDK** | Pooled HTTP connections, automatic `429`/`503` `Retry-After` backoff, auto `Idempotency-Key`, `bulkKill`, `Tenants`, `createScopedToken` |
+| 10–250+ parallel sandboxes, SWE-bench/RLVR evals, multi-tenant SaaS, SSE file watching, E2B migration | **TypeScript (`corevelos`) or Python (`corevelos` `AsyncSandbox`) SDK** | Pooled HTTP connections, automatic `429`/`503` `Retry-After` backoff, auto `Idempotency-Key`, `bulkKill`, `Tenants`, `createScopedToken` |
 | Self-hosted server install, upgrades, or BYOC Velos setup | **Repo scripts & Compose** (`./scripts/setup.sh`, `./scripts/doctor.sh`) | Validates runtime connectivity, TLS CAs, migrations, and live MicroVM smoke checks |
 
 ## 2. Load Focused Workflow Skills on Demand

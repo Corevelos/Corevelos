@@ -4,7 +4,7 @@ Corevelos is built for high-concurrency MicroVM fleets such as SWE-bench evaluat
 
 ## Key Primitives
 
-- **Bounded Boot Admission:** Enable `SANDBOX_START_ADMISSION=true` to cap concurrent MicroVM boots (`SANDBOX_START_CONCURRENCY`, `SANDBOX_START_QUEUE_MAX`) using local host capacity checks and return `429` with `Retry-After` instead of overloading the KVM node.
+- **Bounded Boot Admission:** Enable `SANDBOX_START_ADMISSION=true` to cap concurrent MicroVM boots (`SANDBOX_START_CONCURRENCY`, `SANDBOX_START_QUEUE_MAX`) and return `429` with `Retry-After` when the admission queue is full.
 - **Neutral Metadata & Paging:** Tag sandboxes with arbitrary key-value `metadata` (e.g., `run_id`, `task_id`), filter with `GET /api/v1/sandboxes?metadata=run_id=...&limit=200`, and inspect grouped runs in the Console's **Runs** view.
 - **One-Call Bulk Cleanup:** Terminate all sandboxes matching a metadata filter with `POST /api/v1/sandboxes/bulk-kill` (supports `dryRun: true`).
 - **Docker / OCI Guest-Agent Injection:** Configure `CUBE_MASTER_URL` and `CUBE_ENVD_BINARY_PATH` to automatically inject the static `cube-envd` guest agent when booting standard Docker/OCI benchmark images.

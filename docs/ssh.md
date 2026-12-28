@@ -85,7 +85,7 @@ forwarding (`ssh -L`), shell, exec, and SFTP subsystem are supported.
    (Chromium, Pi Agent, Python Data Science, LangChain, OpenAI Agents,
    OpenHands, Hermes, Claude Code, OpenClaw) also carry the overlay: it was
    installed into a running sandbox and committed into a new template
-   snapshot (Node2 CPU-compatible; existing ports + `8081`). See the
+   snapshot on a compatible host CPU profile (existing ports + `8081`). See the
    [SSH support matrix](#ssh-support-matrix). Port `22` is **not** exposed to
    CubeProxy.
 3. **SSH access enabled in the control plane:**
@@ -503,15 +503,15 @@ Production catalog/repo coverage as of 2026-12-26:
 | Linux Desktop (Computer-Use) (`corevelos-desktop-cua`) | `templates/desktop-cua` | **Yes** | v2 includes `:8081` + SSH verify |
 | Hosted Builder (`corevelos-hosted-builder`) | `templates/hosted-builder` | **Yes** | v2 includes `:8081` + SSH verify in `HOSTED_BUILDER_OK` |
 | PostgreSQL 17 (`corevelos-postgres-17`) | `templates/postgres-17` | **Yes** (image) | v2 includes `:8081` + SSH/air-gap verify; not in the current production catalog |
-| Chromium | prebuilt external image | **Yes** (committed) | Overlay installed + `template commit`; Node2-only snapshot; `[49983,49999,8081]` |
-| Pi Agent | prebuilt external image | **Yes** (committed) | Overlay installed + `template commit`; Node2-only snapshot; `[49983,49999,8081]` |
-| Python Data Science / Code Interpreter | prebuilt external image | **Yes** (committed) | Overlay installed + `template commit`; Node2-only snapshot; `[49983,49999,8081]` |
-| LangChain | prebuilt external image | **Yes** (committed) | Overlay installed + `template commit`; Node2-only snapshot; `[49983,49999,8081]` |
-| OpenAI Agents SDK | prebuilt external image | **Yes** (committed) | Overlay installed + `template commit`; Node2-only snapshot; `[49983,49999,8081]` |
-| OpenHands | prebuilt external image | **Yes** (committed) | Overlay installed + `template commit`; Node2-only snapshot; `[49983,49999,8081]` |
-| Hermes Agent | prebuilt external image | **Yes** (committed) | Overlay installed + `template commit`; Node2-only snapshot; `[49983,49999,8081]` |
-| Claude Code | prebuilt external image | **Yes** (committed) | Overlay installed + `template commit`; Node2-only snapshot; `[49983,49999,8081]` |
-| OpenClaw Runtime | prebuilt external image | **Yes** (committed) | Overlay installed + `template commit`; Node2-only snapshot; `[49983,49999,8081]` |
+| Chromium | prebuilt external image | **Yes** (committed) | Overlay installed + `template commit`; committed snapshot on a matching host CPU profile; `[49983,49999,8081]` |
+| Pi Agent | prebuilt external image | **Yes** (committed) | Overlay installed + `template commit`; committed snapshot on a matching host CPU profile; `[49983,49999,8081]` |
+| Python Data Science / Code Interpreter | prebuilt external image | **Yes** (committed) | Overlay installed + `template commit`; committed snapshot on a matching host CPU profile; `[49983,49999,8081]` |
+| LangChain | prebuilt external image | **Yes** (committed) | Overlay installed + `template commit`; committed snapshot on a matching host CPU profile; `[49983,49999,8081]` |
+| OpenAI Agents SDK | prebuilt external image | **Yes** (committed) | Overlay installed + `template commit`; committed snapshot on a matching host CPU profile; `[49983,49999,8081]` |
+| OpenHands | prebuilt external image | **Yes** (committed) | Overlay installed + `template commit`; committed snapshot on a matching host CPU profile; `[49983,49999,8081]` |
+| Hermes Agent | prebuilt external image | **Yes** (committed) | Overlay installed + `template commit`; committed snapshot on a matching host CPU profile; `[49983,49999,8081]` |
+| Claude Code | prebuilt external image | **Yes** (committed) | Overlay installed + `template commit`; committed snapshot on a matching host CPU profile; `[49983,49999,8081]` |
+| OpenClaw Runtime | prebuilt external image | **Yes** (committed) | Overlay installed + `template commit`; committed snapshot on a matching host CPU profile; `[49983,49999,8081]` |
 
 Custom images can become SSH-ready with the overlay recipe below. Do not
 advertise SSH support for a template that does not run `sshd` and the `:8081`
@@ -520,9 +520,9 @@ bridge.
 For an upstream image with no public Dockerfile, the overlay can be baked into
 a snapshot instead of a Dockerfile:
 
-1. Create a sandbox from the image template **on the target node** (Node1 and
-   Node2 differ in `cpuid_hash`, and warm snapshot restore only accepts a
-   compatible node).
+1. Create a sandbox from the image template **on a compatible target node**
+   (hosts can differ in `cpuid_hash`, and warm snapshot restore only accepts a
+   node with a compatible CPU profile).
 2. Inside the sandbox install `openssh-server`/`openssh-client` and the pinned
    `websocat 1.14.2`, write the `00-corevelos-ssh.conf` settings and
    `verify-ssh.sh`, start `sshd` (loopback `:22`) and `websocat` (`:8081`),
@@ -569,9 +569,9 @@ described above on the target node.
 
 - Requires an SSH-ready template with a guest `sshd` and a WebSocket bridge on
   the configured `wsPort`; see the [SSH support matrix](#ssh-support-matrix).
-  The prebuilt catalog templates ship as committed snapshots with the overlay
-  on Node2; prebuilt images that have not been converted fail fast with
-  `ssh_provisioning_failed`.
+  The hosted catalog templates ship as committed snapshots with the overlay on
+  a compatible host CPU profile; prebuilt images that have not been converted
+  fail fast with `ssh_provisioning_failed`.
 - Guest login account is `SSH_ACCESS_USERNAME` (default `root`; managed cloud
   `corevelos`). Non-root mode provisions the account dynamically on first
   grant (requires `useradd`, and `apt`/`apt-get` when `sudo` is not already in

@@ -2,7 +2,7 @@
   "suite": "public_cloud_api_us_east_v2_xfs_warmpool",
   "timestamp": "2026-12-14T15:48:50Z",
   "api_url": "https://api.corevelos.com",
-  "client_region": "Azure eastus2 (Virginia, US-East)",
+  "client_region": "US-East",
   "template": "corevelos-base",
   "storage_backend": "xfs (local NVMe CoW reflink + virgin single-tenant warm pool)",
   "api_health_rtt_ms": {
