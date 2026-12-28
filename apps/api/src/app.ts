@@ -772,6 +772,7 @@ export async function createOssApp(opts: CreateOssAppOptions = {}) {
     enabled: config.ENABLE_DOCS,
     host: config.HOST,
     port: config.PORT,
+    publicServerUrl: config.PUBLIC_API_URL,
   })
 
   await app.register(healthRoutes, {

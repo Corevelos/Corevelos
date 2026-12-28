@@ -134,7 +134,14 @@ export * from './databases/edge.js'
 export * from './databases/s3Cleanup.js'
 
 // Fastify plugins & routes
-export { default as openapiPlugin, DOCS_ROUTE_PREFIX, type OpenApiPluginOptions } from './plugins/openapi.js'
+export {
+  default as openapiPlugin,
+  DOCS_ROUTE_PREFIX,
+  PUBLIC_OPENAPI_PATH,
+  PUBLIC_OPENAPI_TAGS,
+  filterPublicOpenApiDocument,
+  type OpenApiPluginOptions,
+} from './plugins/openapi.js'
 export { default as websocketPlugin } from './plugins/websocket.js'
 export { default as healthRoutes, type HealthRoutesOptions } from './routes/health.js'
 export { default as limitsRoutes, type LimitsRoutesOptions } from './routes/limits.js'
