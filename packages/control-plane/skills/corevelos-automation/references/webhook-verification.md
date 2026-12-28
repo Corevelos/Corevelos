@@ -9,14 +9,14 @@
 | `x-corevelos-event` | Event type (e.g., `sandbox.created`, `schedule.fired`, `schedule.failed`) |
 | `x-corevelos-delivery` | Unique ID for this delivery attempt (use payload `id` to deduplicate logical events across retries) |
 
-## 2. TypeScript Verification (`@corevelos/sdk`)
+## 2. TypeScript Verification (`corevelos`)
 
 ```ts
 import {
   verifyWebhookSignature,
   WEBHOOK_SIGNATURE_HEADER,
   WEBHOOK_TIMESTAMP_HEADER,
-} from '@corevelos/sdk'
+} from 'corevelos'
 
 // Pass the EXACT raw UTF-8 request body (never re-stringify parsed JSON)
 const valid = verifyWebhookSignature({

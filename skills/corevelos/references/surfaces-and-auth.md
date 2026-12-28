@@ -46,7 +46,7 @@
   ```
 
 ### TypeScript & Python SDKs
-- **TypeScript (`@corevelos/sdk`):** `new CorevelosClient({ apiBaseUrl, apiKey, maxRetries: 5 })` — auto-reads `COREVELOS_API_URL` and `COREVELOS_API_KEY`.
+- **TypeScript (`corevelos`):** `new CorevelosClient({ apiBaseUrl, apiKey, maxRetries: 5 })` — auto-reads `COREVELOS_API_URL` and `COREVELOS_API_KEY`.
 - **Python (`corevelos`):** `CorevelosClient(...)` (sync) or `AsyncCorevelosClient(max_connections=300, max_retries=5)` (async).
 - **Single-sandbox browser tokens (`cvs_...`):** Mint via `POST /api/v1/sandboxes/:id/tokens` (`scopes`: `exec`, `pty`, `files`, `ports`) when embedding sandboxes in untrusted frontends; never expose master `cv_...` keys to browsers.
 

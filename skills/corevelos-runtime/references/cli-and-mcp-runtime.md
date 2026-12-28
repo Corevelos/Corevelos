@@ -46,7 +46,7 @@
 
 ## 3. SDK Equivalents (TypeScript & Python)
 
-- **TypeScript (`@corevelos/sdk`):**
+- **TypeScript (`corevelos`):**
   - `Sandbox.create({ template, cpu, memory, rootfsSize, timeoutSeconds, metadata, envs })`
   - `sandbox.commands.run(cmd, { cwd, envs, timeoutMs })` / `runInBackground(...)` / `streamOutput(pid)` / `sendStdin(pid, data, { eof })` / `kill(pid)`
   - `sandbox.runCode(code, { language, onStdout, onStderr, onResult, onError })` / `sandbox.streamCode(...)`

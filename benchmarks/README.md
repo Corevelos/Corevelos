@@ -209,7 +209,7 @@ benchmarks/
 ├── ENVIRONMENT.md                     # Software stack and benchmark environment specification
 ├── harness/
 │   ├── bench_cloud_api.py             # Suite 5: Public Cloud & Control-Plane API (REST + envd + agent loop)
-│   ├── bench_runtime.py               # Suite 1: Self-hosted runtime lifecycle (plus burst/density tooling)
+│   ├── bench_runtime.py               # Suite 1: Self-hosted runtime lifecycle
 │   └── bench_guest_isolation.py       # Self-hosted guest vs. host workload harness
 ├── charts/
 │   ├── generate_charts.py             # Deterministic zero-dependency SVG chart compiler

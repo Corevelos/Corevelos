@@ -45,10 +45,10 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
-## 2. TypeScript Parallel Evals & Bulk Cleanup (`@corevelos/sdk`)
+## 2. TypeScript Parallel Evals & Bulk Cleanup (`corevelos`)
 
 ```ts
-import { CorevelosClient, Sandbox } from '@corevelos/sdk'
+import { CorevelosClient, Sandbox } from 'corevelos'
 
 const client = new CorevelosClient({ maxRetries: 5 })
 const runId = `swe-${Date.now()}`
@@ -96,7 +96,7 @@ try {
 ## 3. Multi-Tenant SaaS Workspace (TypeScript)
 
 ```ts
-import { CorevelosClient, Sandbox, Tenants } from '@corevelos/sdk'
+import { CorevelosClient, Sandbox, Tenants } from 'corevelos'
 
 const client = new CorevelosClient()
 const tenants = new Tenants(client)
@@ -143,7 +143,7 @@ finally:
 ```
 
 ```ts
-import { CodeInterpreter } from '@corevelos/sdk/e2b'
+import { CodeInterpreter } from 'corevelos/e2b'
 
 const sb = await CodeInterpreter.create()
 try {

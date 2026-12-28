@@ -1,6 +1,6 @@
 ---
 name: corevelos-evals-and-sdks
-description: Build high-concurrency Corevelos applications with the TypeScript (`@corevelos/sdk`) and Python (`corevelos` `AsyncSandbox`) SDKs — 10–250+ parallel agent evals and RLVR rollouts, bounded semaphores, `metadata` tagging, `bulk_kill` / `Sandbox.bulkKill`, multi-tenant sandbox-per-user SaaS (`Tenants.upsertQuota`, `files.watch`, signed previews, scoped browser tokens), E2B migration facade (`@corevelos/sdk/e2b`, `corevelos.e2b`), and headless agent templates (`claude-code`, `openhands`, `hermes-agent`). Use when writing SDK code, running parallel benchmarks, or building multi-tenant sandbox apps. Do not use for interactive 1–2 VM MCP workflows (`corevelos-runtime`).
+description: Build high-concurrency Corevelos applications with the TypeScript (`corevelos`) and Python (`corevelos` `AsyncSandbox`) SDKs — 10–250+ parallel agent evals and RLVR rollouts, bounded semaphores, `metadata` tagging, `bulk_kill` / `Sandbox.bulkKill`, multi-tenant sandbox-per-user SaaS (`Tenants.upsertQuota`, `files.watch`, signed previews, scoped browser tokens), E2B migration facade (`corevelos/e2b`, `corevelos.e2b`), and headless agent templates (`claude-code`, `openhands`, `hermes-agent`). Use when writing SDK code, running parallel benchmarks, or building multi-tenant sandbox apps. Do not use for interactive 1–2 VM MCP workflows (`corevelos-runtime`).
 license: Apache-2.0
 metadata:
   author: corevelos
@@ -13,7 +13,7 @@ Use `corevelos` for auth setup (`COREVELOS_API_KEY` + optional `COREVELOS_API_UR
 
 ## 1. Parallel Evals & RL Rollouts (10–250+ Concurrent MicroVMs)
 
-Never loop sequentially over MCP tools for batch sweeps — use `@corevelos/sdk` (TypeScript) or `corevelos` (`AsyncSandbox` in Python):
+Never loop sequentially over MCP tools for batch sweeps — use `corevelos` (TypeScript) or `corevelos` (`AsyncSandbox` in Python):
 
 1. **Share one pooled client:** Instantiate one `CorevelosClient({ maxRetries: 5 })` (TS) or `async with AsyncCorevelosClient(max_connections=300, max_retries=5) as client:` (Python). Both honor `429`/`503` `Retry-After` headers with jittered backoff and automatically attach an `Idempotency-Key` on `create`.
 2. **Bound concurrency explicitly:** Gate boot + run tasks behind an `asyncio.Semaphore(N)` or JS worker pool sized to your deployment/tier concurrency ceiling (check `Sandbox.getQuotaSummary()` or `GET /api/v1/sandboxes/summary`).
@@ -38,13 +38,13 @@ When building an AI IDE, workspace product, or user-facing coding environment on
    - Mint single-sandbox scoped browser tokens (`cvs_...`) with `sb.createScopedToken({ scopes: ['files', 'pty', 'ports'], allowedPorts: [3000], ttlSeconds: 900 })`.
 4. **Stream live filesystem changes:** Use `sb.files.watch('/workspace', { recursive: true })` (SSE) instead of polling `files.list()`.
 
-## 3. E2B Facade & Headless Agent Templates
+## 3. E2B Facade & Prebuilt Agent Templates
 
-- **Migrating from E2B:** Import from `@corevelos/sdk/e2b` (TS) or `corevelos.e2b` (Python) for `CodeInterpreter`, `betaPause`/`beta_pause`, and `close()`. Note: the third-party `e2b` package cannot point directly at Corevelos's control-plane API; use Corevelos's official facade so auth, quotas, and metering remain enforced.
-- **Headless agent templates (TypeScript SDK subpaths):** `@corevelos/sdk/claude-code` (`ClaudeBackend`), `@corevelos/sdk/openhands` (`OpenHandsBackend`), and `@corevelos/sdk/hermes-agent` (`HermesBackend`) manage restricted-ingress agent VMs with independent generated credentials (`generate*Credentials()`) and persisted task UUIDs for idempotent reconciliation. Always persist the create `idempotencyKey` and generated credentials before calling `.create()`.
+- **Migrating from E2B:** Import from `corevelos/e2b` (TS) or `corevelos.e2b` (Python) for `CodeInterpreter`, `betaPause`/`beta_pause`, and `close()`. Note: the third-party `e2b` package cannot point directly at Corevelos's control-plane API; use Corevelos's official facade so auth, quotas, and metering remain enforced.
+- **Prebuilt agent templates:** Start coding-agent VMs from hosted templates such as `corevelos-claude-code`, `corevelos-openhands`, or `corevelos-hermes-agent` (verify aliases with `corevelos template list` on your deployment) and supply provider credentials through the template's documented environment variables; never bake credentials into templates or snapshots.
 
 ## 4. SDK Surface Differences to Know
 
 - **Python `AsyncSandbox`** is optimized for high-concurrency evals/RL and omits `pty`, `fork`, `rollback`, `get_metrics`, `get_logs`, `stream_code`, and `get/set_network_policy` (all available on sync `Sandbox`).
-- **TypeScript `@corevelos/sdk`** additionally includes `Hosting`, `Projects`, `Organizations`, `Auth`, `getLimits`, and headless agent subpaths.
+- **TypeScript `corevelos`** additionally includes `Hosting`, `Projects`, `Organizations`, `Auth`, and `getLimits`.
 - Both SDKs raise `CorevelosApiError` (`status`, `code`, `details`) on HTTP errors and `CorevelosContractError` on response schema drift.
