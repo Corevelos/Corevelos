@@ -1,4 +1,4 @@
-# Corevelos Desktop CUA & Opensky environment defaults
+# Corevelos Desktop CUA environment defaults
 export DISPLAY="${DISPLAY:-:99}"
 export XAUTHORITY="${XAUTHORITY:-/home/user/.Xauthority}"
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/1000}"
@@ -14,4 +14,3 @@ export QT_ACCESSIBILITY=1
 export QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1
 export ACCESSIBILITY_ENABLED=1
 export NO_AT_BRIDGE=0
-export OPENSKY_WHISPER_PORT="${OPENSKY_WHISPER_PORT:-8178}"

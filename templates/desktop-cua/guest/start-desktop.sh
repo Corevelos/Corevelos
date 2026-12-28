@@ -4,7 +4,7 @@ set -euo pipefail
 # Corevelos Desktop CUA boot script.
 # Preserves envd (:49983) started by cube-entrypoint.sh and launches the
 # unified X11/Xvnc + XFCE4 + PulseAudio virtual mic + ephemeral keyring +
-# Desktop Studio/CUA gateway + lazy Whisper supervisor.
+# Desktop Studio/CUA gateway supervisor.
 
 mkdir -p \
   /tmp/.X11-unix \
@@ -57,57 +57,8 @@ cat > /run/user/1000/corevelos-runtime.env <<EOF
 COREVELOS_DESKTOP_MODE="${COREVELOS_DESKTOP_MODE:-standard}"
 COREVELOS_RESOLUTION="${COREVELOS_RESOLUTION:-1920x1080}"
 COREVELOS_APPROVAL_POLICY="${COREVELOS_APPROVAL_POLICY:-off}"
-COREVELOS_AUTOSTART_OPENSKY="${COREVELOS_AUTOSTART_OPENSKY:-0}"
-COREVELOS_WHISPER_IDLE_SECONDS="${COREVELOS_WHISPER_IDLE_SECONDS:-900}"
-OPENSKY_CUSTOM_BASE_URL="${OPENSKY_CUSTOM_BASE_URL:-}"
-OPENSKY_CUSTOM_MODEL="${OPENSKY_CUSTOM_MODEL:-}"
-OPENSKY_MODEL="${OPENSKY_MODEL:-}"
 EOF
 chown user:user /run/user/1000/corevelos-runtime.env
 chmod 0644 /run/user/1000/corevelos-runtime.env
-
-# Store any launch-injected LLM provider env vars strictly in RAM-only tmpfs (0600 user:user).
-# Only `opensky-launch` and `opensky-cli` source this file; Opensky's takeProviderEnvironment()
-# immediately reads keys into memory and strips every *_API_KEY from child app environments.
-PROVIDER_ENV_FILE="/run/user/1000/opensky-provider.env"
-rm -f "${PROVIDER_ENV_FILE}"
-umask 077
-has_provider_env=0
-for var_name in \
-  OPENSKY_CUSTOM_BASE_URL \
-  OPENSKY_CUSTOM_API_KEY \
-  OPENSKY_CUSTOM_MODEL \
-  OPENSKY_MODEL \
-  OPENAI_API_KEY \
-  GEMINI_API_KEY \
-  OPENROUTER_API_KEY \
-  AI_GATEWAY_API_KEY \
-  DEEPSEEK_API_KEY \
-  TRUSTEDROUTER_API_KEY; do
-  val="${!var_name:-}"
-  if [ -n "${val}" ]; then
-    printf 'export %s=%q\n' "${var_name}" "${val}" >> "${PROVIDER_ENV_FILE}"
-    has_provider_env=1
-  fi
-done
-umask 022
-if [ "${has_provider_env}" -eq 1 ]; then
-  chown user:user "${PROVIDER_ENV_FILE}"
-  chmod 0600 "${PROVIDER_ENV_FILE}"
-fi
-
-# If mode is `opensky` or COREVELOS_AUTOSTART_OPENSKY=1, start Opensky once Xfce is ready.
-if [ "${COREVELOS_DESKTOP_MODE:-standard}" = "opensky" ] || [ "${COREVELOS_AUTOSTART_OPENSKY:-0}" = "1" ]; then
-  (
-    for _ in $(seq 1 60); do
-      if [ -S /run/supervisor.sock ] && DISPLAY=:99 wmctrl -m >/dev/null 2>&1; then
-        sleep 1
-        supervisorctl -c /etc/supervisor/supervisord.conf start opensky >/dev/null 2>&1 || true
-        break
-      fi
-      sleep 0.5
-    done
-  ) &
-fi
 
 exec /usr/bin/supervisord -n -c /etc/supervisor/supervisord.conf

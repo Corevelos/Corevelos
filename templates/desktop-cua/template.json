@@ -1,9 +1,9 @@
 {
   "slug": "desktop-cua",
   "alias": "corevelos-desktop-cua",
-  "title": "Linux Desktop (Computer-Use & Opensky)",
-  "description": "Unified CPU-only X11 Linux desktop MicroVM (TigerVNC Xvnc + XFCE4 + AT-SPI2 + PulseAudio virtual mic + Opensky v0.9.0 + local Whisper + Browser Studio + /cua API + Chrome CDP + LibreOffice/VS Code) for Opensky, CUA evals/RL, MCP agents, back-office automation, and parallel GUI testing",
-  "tag": "v2",
+  "title": "Linux Desktop (Computer-Use)",
+  "description": "Unified CPU-only X11 Linux desktop MicroVM (TigerVNC Xvnc + XFCE4 + AT-SPI2 + PulseAudio virtual mic + Browser Studio + /cua API + Chrome CDP + LibreOffice/VS Code) for CUA evals/RL, MCP agents, back-office automation, and parallel GUI testing",
+  "tag": "v3",
   "platforms": "linux/amd64",
   "cpu": 1000,
   "memory": 2048,

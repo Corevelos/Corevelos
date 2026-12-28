@@ -54,10 +54,10 @@ test('Built-in MCP desktop_* tools proxy cleanly through signed preview routes a
     if (req.url === '/cua/health') {
       return send(200, {
         ok: true,
-        mode: 'opensky',
+        mode: 'standard',
         resolution: { width: 1920, height: 1080 },
         approvalPolicy: currentPolicy,
-        services: { xvnc: true, xfce: true, pulseaudio: true, opensky: true },
+        services: { xvnc: true, xfce: true, pulseaudio: true, chromeCdp: false },
       })
     }
     if (req.url?.startsWith('/cua/screenshot')) {
@@ -97,9 +97,6 @@ test('Built-in MCP desktop_* tools proxy cleanly through signed preview routes a
         apps: ['xfce4-panel', 'gnome-calculator'],
         controls: [{ app: 'gnome-calculator', role: 'push button', name: '7', x: 10, y: 20, width: 40, height: 30, cx: 30, cy: 35 }],
       })
-    }
-    if (req.url === '/cua/opensky/status') {
-      return send(200, { running: true, cliAvailable: true, binaryAvailable: true })
     }
     if (req.url === '/cua/policy' && req.method === 'POST') {
       const parsed = JSON.parse(rawBody || '{}') as { approvalPolicy?: string }
@@ -202,7 +199,7 @@ test('Built-in MCP desktop_* tools proxy cleanly through signed preview routes a
     const healthContent = await callTool('desktop_health', { sandboxId })
     const healthData = JSON.parse(healthContent[0]!.text!).data as { ok: boolean; mode: string }
     assert.equal(healthData.ok, true)
-    assert.equal(healthData.mode, 'opensky')
+    assert.equal(healthData.mode, 'standard')
 
     // 3. Screenshot returns native MCP image block + metadata text block
     const shotContent = await callTool('desktop_screenshot', { sandboxId, quality: 80 })
@@ -226,12 +223,9 @@ test('Built-in MCP desktop_* tools proxy cleanly through signed preview routes a
     assert.equal(actContent[0]!.type, 'image')
     assert.equal(Buffer.from(actContent[0]!.data!, 'base64').toString('utf8'), 'after-jpeg')
 
-    // 5. AT-SPI2 tree, Opensky status, Safety policy + audit log
+    // 5. AT-SPI2 tree, Safety policy + audit log
     const a11yContent = await callTool('desktop_a11y_tree', { sandboxId })
     assert.ok(JSON.parse(a11yContent[0]!.text!).data.controls.length === 1)
-
-    const openskyContent = await callTool('desktop_opensky', { sandboxId, action: 'status' })
-    assert.equal(JSON.parse(openskyContent[0]!.text!).data.running, true)
 
     const policyContent = await callTool('desktop_safety', {
       sandboxId,

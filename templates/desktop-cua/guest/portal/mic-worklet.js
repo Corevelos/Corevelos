@@ -3,8 +3,8 @@
  *
  * Resamples cleanly from the browser AudioContext's native hardware rate
  * (typically 48 kHz or 44.1 kHz) to 16,000 Hz mono s16le in 20 ms (320-sample)
- * frames so PulseAudio's `module-pipe-source` and Opensky's Whisper/Realtime
- * pipelines receive crisp, low-latency audio without deprecated ScriptProcessorNode.
+ * frames so PulseAudio's `module-pipe-source` receives crisp, low-latency audio
+ * without deprecated ScriptProcessorNode.
  */
 class CorevelosMicResampler extends AudioWorkletProcessor {
   constructor() {

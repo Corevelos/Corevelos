@@ -19,26 +19,9 @@
       <span class="badge" id="mode-badge">standard</span>
     </div>
 
-    <div role="toolbar" focusgroup="toolbar wrap" aria-label="Desktop and Opensky controls" aria-controls="desktop-stage" class="toolbar">
-      <div role="group" aria-label="Opensky controls" class="tool-group">
-        <button type="button" id="btn-opensky" class="btn btn-primary" title="Start or summon Opensky bar">
-          <svg aria-hidden="true" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5 16 8l-1.5 6.5L8 16l1.5-6.5Z"/></svg>
-          <span id="opensky-label">Opensky</span>
-        </button>
-        <button type="button" id="btn-opensky-stop" class="btn btn-danger-ghost" title="Stop Opensky action (Esc)">
-          <svg aria-hidden="true" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
-          <span>Stop</span>
-        </button>
-        <button type="button" id="btn-opensky-task" class="btn" title="Send a text task to Opensky">
-          <svg aria-hidden="true" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
-          <span>Task</span>
-        </button>
-      </div>
-
-      <span role="separator" aria-orientation="vertical" class="sep"></span>
-
+    <div role="toolbar" focusgroup="toolbar wrap" aria-label="Desktop controls" aria-controls="desktop-stage" class="toolbar">
       <div role="group" aria-label="Voice microphone" class="tool-group">
-        <button type="button" id="btn-mic" class="btn" aria-pressed="false" title="Stream browser microphone into Linux desktop for Opensky voice">
+        <button type="button" id="btn-mic" class="btn" aria-pressed="false" title="Stream browser microphone into Linux desktop audio input">
           <svg aria-hidden="true" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
           <span id="mic-label">Mic</span>
           <span class="vu-wrap" aria-hidden="true"><span class="vu-fill" id="mic-vu"></span></span>
@@ -107,7 +90,7 @@
           <option value="risky">Risky actions only (back-office mode)</option>
           <option value="all">Every mutating action</option>
         </select>
-        <p class="hint">Opensky also enforces its own local approval dialog inside the desktop.</p>
+        <p class="hint">Risky actions matching this policy pause until you approve or deny them here.</p>
       </section>
 
       <section class="drawer-section">
@@ -128,22 +111,6 @@
       </section>
     </aside>
   </main>
-
-  <!-- Native Modal Dialog: Opensky Quick Task -->
-  <dialog id="task-dialog" aria-labelledby="task-dialog-title">
-    <h1 id="task-dialog-title">Run Opensky Command</h1>
-    <p class="hint" id="task-provider-status">Built-in commands (e.g. <code>open calculator</code>, <code>scroll down</code>) run locally with no key. Model requests use the active gateway or your BYOK key in Opensky Settings.</p>
-    <form method="dialog" id="task-form" class="dialog-form">
-      <label class="field-label" for="task-input">Instruction</label>
-      <input id="task-input" class="input" type="text" placeholder="e.g. open calculator" autocomplete="off" autofocus />
-      <pre id="task-output" class="output-pre" hidden></pre>
-      <div class="dialog-actions">
-        <button type="button" id="btn-opensky-settings" class="btn">Opensky Settings (BYOK)</button>
-        <button type="submit" value="cancel" class="btn">Close</button>
-        <button type="button" id="btn-task-run" class="btn btn-primary">Run via opensky-cli</button>
-      </div>
-    </form>
-  </dialog>
 
   <!-- Native Modal Dialog: Clipboard Sync -->
   <dialog id="clipboard-dialog" aria-labelledby="clipboard-dialog-title">

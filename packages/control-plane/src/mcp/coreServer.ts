@@ -2651,11 +2651,11 @@ const CORE_TOOLS: readonly CoreToolDef[] = [
       callApi('DELETE', `/api/v1/databases/${encodeURIComponent(String(args.databaseId))}`),
   },
 
-  // ── Desktop Computer-Use & Opensky (`corevelos-desktop-cua` port 6080) ───
+  // ── Desktop Computer-Use (`corevelos-desktop-cua` port 6080) ────────────
   {
     name: 'desktop_get_url',
     description:
-      'Mint an expiring signed browser URL for the live Linux Desktop Studio (noVNC, browser microphone bridge, Opensky controls, approvals, and audit log on port 6080). Works safely with private/restricted sandboxes.',
+      'Mint an expiring signed browser URL for the live Linux Desktop Studio (noVNC, browser microphone bridge, approvals, and audit log on port 6080). Works safely with private/restricted sandboxes.',
     readOnly: false,
     profiles: ['agent', 'sandbox', 'full'],
     inputSchema: {
@@ -2672,7 +2672,7 @@ const CORE_TOOLS: readonly CoreToolDef[] = [
   {
     name: 'desktop_health',
     description:
-      'Inspect desktop readiness, active resolution, approval policy, microphone bridge state, and running desktop services (Xvnc, XFCE, PulseAudio, Whisper, Opensky, Chrome CDP).',
+      'Inspect desktop readiness, active resolution, approval policy, microphone bridge state, and running desktop services (Xvnc, XFCE, PulseAudio, Chrome CDP).',
     readOnly: true,
     profiles: ['agent', 'sandbox', 'full'],
     inputSchema: { sandboxId: z.string().min(1) },
@@ -2849,45 +2849,6 @@ const CORE_TOOLS: readonly CoreToolDef[] = [
     run: (args, callApi) => {
       const maxNodes = typeof args.maxNodes === 'number' ? args.maxNodes : 80
       return callDesktopGateway(String(args.sandboxId), 'GET', `/cua/a11y?maxNodes=${maxNodes}`, undefined, callApi)
-    },
-  },
-  {
-    name: 'desktop_opensky',
-    description:
-      'Control Opensky v0.9.0 inside the desktop sandbox (check status, launch/summon bar, stop active task, open settings, or run a headless opensky-cli request).',
-    readOnly: false,
-    profiles: ['agent', 'sandbox', 'full'],
-    inputSchema: {
-      sandboxId: z.string().min(1),
-      action: z.enum(['status', 'start', 'stop', 'show', 'settings', 'task']),
-      quit: z.boolean().optional(),
-      prompt: z.string().min(1).max(2000).optional(),
-      provider: z.enum(['openrouter', 'vercel', 'custom', 'ollama', 'chatgpt']).optional(),
-      model: z.string().min(1).max(160).optional(),
-      slow: z.boolean().optional(),
-    },
-    run: (args, callApi) => {
-      const sandboxId = String(args.sandboxId)
-      const action = String(args.action)
-      if (action === 'status') {
-        return callDesktopGateway(sandboxId, 'GET', '/cua/opensky/status', undefined, callApi)
-      }
-      if (action === 'task') {
-        return callDesktopGateway(
-          sandboxId,
-          'POST',
-          '/cua/opensky/task',
-          { prompt: args.prompt, provider: args.provider, model: args.model, slow: args.slow },
-          callApi,
-        )
-      }
-      return callDesktopGateway(
-        sandboxId,
-        'POST',
-        `/cua/opensky/${action}`,
-        action === 'stop' ? { quit: Boolean(args.quit) } : {},
-        callApi,
-      )
     },
   },
   {

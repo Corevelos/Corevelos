@@ -19,8 +19,7 @@ const PREVIEW_TTL_SECONDS = 3600
  * Mints a port-scoped HMAC preview token (`POST /sandboxes/:id/preview-token`)
  * so private/restricted sandboxes open directly in the browser without exposing
  * permanent traffic access tokens, and delegates microphone + clipboard +
- * fullscreen permissions to the Desktop Studio frame so Opensky voice works
- * end-to-end.
+ * fullscreen permissions to the Desktop Studio frame.
  */
 export function DesktopPanel({
   sandboxId,
@@ -94,7 +93,7 @@ export function DesktopPanel({
           </Badge>
           <span className="inline-flex items-center gap-1 text-xs text-text-muted">
             <Mic className="size-3.5" aria-hidden />
-            Mic, clipboard &amp; Opensky controls active inside viewer
+            Mic, clipboard &amp; desktop controls active inside viewer
           </span>
         </div>
 

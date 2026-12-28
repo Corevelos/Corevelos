@@ -4,13 +4,13 @@
  *
  * Single multiplexed HTTP + WebSocket entrypoint behind Corevelos's signed
  * preview proxy (`/api/v1/preview/:sandboxId/6080/?cv_token=...`), serving:
- *   - `/` & `/studio/*`  : Corevelos Desktop Studio UI (noVNC + Mic + Opensky + Approvals + Audit)
+ *   - `/` & `/studio/*`  : Corevelos Desktop Studio UI (noVNC + Mic + Approvals + Audit)
  *   - `/vnc.html` & `/*` : Stock noVNC static assets (100% backward-compatible)
  *   - `WS /websockify`   : Low-latency raw RFB TCP bridge to local Xvnc (:5900)
  *   - `WS /ws/mic`       : Browser AudioWorklet PCM -> PulseAudio virtual mic FIFO (with 20ms silence keepalive)
- *   - `WS /ws/events`    : Live approval, audit, mic-level, and Opensky status events
+ *   - `WS /ws/events`    : Live approval, audit, and mic-level events
  *   - `/cua/*`           : Fast Computer-Use API (screenshot, mouse/keyboard/scroll/drag, AT-SPI2,
- *                          risky-action approval gate, JSONL audit log, Opensky control, resolution, reset)
+ *                          risky-action approval gate, JSONL audit log, resolution, reset)
  */
 import http from 'node:http'
 import net from 'node:net'
@@ -36,7 +36,6 @@ const PORTAL_DIR = '/opt/corevelos/desktop-cua/portal'
 const ARTIFACTS_DIR = '/var/log/desktop/artifacts'
 const AUDIT_LOG_PATH = '/var/log/desktop/cua-audit.jsonl'
 const MIC_FIFO_PATH = '/run/user/1000/corevelos-mic.fifo'
-const WHISPER_PORT = Number(process.env.OPENSKY_WHISPER_PORT || 8178)
 
 function readRuntimeEnv() {
   const out = {}
@@ -91,9 +90,9 @@ function broadcastEvent(event) {
 }
 
 // ── Virtual Microphone PCM Feeder (PulseAudio module-pipe-source) ────────────
-// Opensky's Electron renderer enforces a 5-second dead-audio watchdog on
-// `getUserMedia`. Writing continuous 20ms frames (320 Int16 samples = 640 B @ 16kHz)
-// keeps the PulseAudio virtual mic alive 100% of the time, splicing live browser
+// Some voice apps enforce a dead-audio watchdog on `getUserMedia`.
+// Writing continuous 20ms frames (320 Int16 samples = 640 B @ 16kHz) keeps
+// the PulseAudio virtual mic alive 100% of the time, splicing live browser
 // AudioWorklet PCM frames whenever the user toggles Mic On in the Studio UI.
 
 const MIC_FRAME_BYTES = 640 // 20ms @ 16kHz mono s16le
@@ -656,7 +655,6 @@ const APP_SHORTCUTS = {
   gimp: ['/usr/bin/gimp'],
   vlc: ['/usr/bin/vlc'],
   thunderbird: ['/usr/bin/thunderbird'],
-  opensky: ['/usr/local/bin/opensky-launch'],
 }
 
 async function executeSingleAction(action, opts = {}) {
@@ -978,7 +976,7 @@ function sanitizeAuditParams(action) {
   return copy
 }
 
-// ── Opensky & Service Management ─────────────────────────────────────────────
+// ── Service Management ───────────────────────────────────────────────────────
 
 async function checkServiceProcess(pattern) {
   try {
@@ -998,19 +996,6 @@ async function checkWindowManagerReady() {
     return { running: wmReady && dbusReady }
   } catch {
     return { running: false }
-  }
-}
-
-async function checkWhisperStatus() {
-  try {
-    const res = await fetch(`http://127.0.0.1:${WHISPER_PORT}/health`, {
-      signal: AbortSignal.timeout(1500),
-    })
-    if (!res.ok) return { running: false, loaded: false }
-    const data = await res.json().catch(() => ({}))
-    return { running: data.status === 'ok', loaded: Boolean(data.loaded), model: data.model || 'ggml-base-q5_1.bin' }
-  } catch {
-    return { running: false, loaded: false }
   }
 }
 
@@ -1036,285 +1021,6 @@ async function supervisorAction(action, program) {
   } catch (err) {
     return { ok: false, error: err.message }
   }
-}
-
-const PROVIDER_ENV_FILE = '/run/user/1000/opensky-provider.env'
-const OPENSKY_PREFS_FILE = '/home/user/.config/Opensky/preferences.json'
-
-function shellQuote(val) {
-  return `'${String(val).replace(/'/g, "'\\''")}'`
-}
-
-function normalizeGatewayBaseUrl(raw) {
-  const input = String(raw || '').trim()
-  let parsed
-  try {
-    parsed = new URL(input)
-  } catch {
-    throw new Error('Invalid OpenAI-compatible gateway base URL')
-  }
-  if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || parsed.username || parsed.password || parsed.search || parsed.hash) {
-    throw new Error('Gateway base URL must be http(s) without credentials, query, or fragment')
-  }
-  const cleanPath = parsed.pathname.replace(/\/+$/, '').replace(/\/+chat\/completions$/, '')
-  return `${parsed.origin}${cleanPath}`
-}
-
-function readProviderEnvMap() {
-  const out = {}
-  try {
-    const raw = fs.readFileSync(PROVIDER_ENV_FILE, 'utf8')
-    for (const line of raw.split('\n')) {
-      const m = /^(?:export\s+)?([A-Z0-9_]+)=(.*)$/.exec(line.trim())
-      if (!m) continue
-      const key = m[1]
-      let val = m[2].trim()
-      if ((val.startsWith("'") && val.endsWith("'")) || (val.startsWith('"') && val.endsWith('"'))) {
-        val = val.slice(1, -1).replace(/'\\''/g, "'")
-      } else {
-        // Handle bash printf %q escaping for unquoted tokens
-        val = val.replace(/\\(.)/g, '$1')
-      }
-      if (val) out[key] = val
-    }
-  } catch {
-    // file absent -> no launch-injected env
-  }
-  return out
-}
-
-function writeProviderEnvMap(map) {
-  const entries = Object.entries(map).filter(([, v]) => typeof v === 'string' && v.trim().length > 0)
-  if (entries.length === 0) {
-    try { fs.unlinkSync(PROVIDER_ENV_FILE) } catch { /* ignore */ }
-    return
-  }
-  const body = entries.map(([k, v]) => `export ${k}=${shellQuote(v.trim())}\n`).join('')
-  const tmp = `${PROVIDER_ENV_FILE}.tmp.${process.pid}`
-  fs.writeFileSync(tmp, body, { mode: 0o600 })
-  try { fs.chownSync(tmp, 1000, 1000) } catch { /* non-root */ }
-  fs.renameSync(tmp, PROVIDER_ENV_FILE)
-}
-
-function readOpenskyProviderSummary() {
-  const envMap = readProviderEnvMap()
-  let prefs = null
-  try {
-    prefs = JSON.parse(fs.readFileSync(OPENSKY_PREFS_FILE, 'utf8'))
-  } catch {
-    prefs = null
-  }
-  const hasGatewayEnv = Boolean(envMap.OPENSKY_CUSTOM_BASE_URL && envMap.OPENSKY_CUSTOM_API_KEY)
-  const activeProvider = prefs?.provider || (hasGatewayEnv ? 'custom' : null)
-  const customMatchesGateway = Boolean(
-    hasGatewayEnv &&
-      activeProvider === 'custom' &&
-      (!prefs?.customBaseUrl || prefs.customBaseUrl === normalizeGatewayBaseUrl(envMap.OPENSKY_CUSTOM_BASE_URL)),
-  )
-  const mode = customMatchesGateway ? 'auto_gateway' : activeProvider ? 'byok' : 'unconfigured'
-  const activeModel =
-    (activeProvider && prefs?.models?.[activeProvider]) ||
-    (customMatchesGateway ? envMap.OPENSKY_CUSTOM_MODEL || envMap.OPENSKY_MODEL || '' : '')
-  return {
-    mode,
-    provider: activeProvider,
-    model: activeModel || null,
-    baseUrl: activeProvider === 'custom' ? prefs?.customBaseUrl || envMap.OPENSKY_CUSTOM_BASE_URL || null : null,
-    gatewayConfigured: hasGatewayEnv,
-  }
-}
-
-async function configureOpenskyProvider(body) {
-  const mode = String(body.mode || '').toLowerCase()
-  const existingEnv = readProviderEnvMap()
-  let existingPrefs = {}
-  try {
-    existingPrefs = JSON.parse(fs.readFileSync(OPENSKY_PREFS_FILE, 'utf8'))
-  } catch {
-    existingPrefs = {}
-  }
-
-  if (mode === 'gateway' || mode === 'auto') {
-    const baseUrl = normalizeGatewayBaseUrl(body.baseUrl || existingEnv.OPENSKY_CUSTOM_BASE_URL || '')
-    const apiKey = String(body.apiKey || existingEnv.OPENSKY_CUSTOM_API_KEY || '').trim()
-    const model = String(body.model || existingEnv.OPENSKY_CUSTOM_MODEL || existingPrefs?.models?.custom || '').trim()
-    if (!apiKey) throw new Error('apiKey is required for gateway mode')
-    if (!model) throw new Error('model is required for gateway mode')
-
-    // Preserve any user BYOK env keys while updating custom gateway credentials in RAM tmpfs (0600).
-    writeProviderEnvMap({
-      ...existingEnv,
-      OPENSKY_CUSTOM_BASE_URL: baseUrl,
-      OPENSKY_CUSTOM_API_KEY: apiKey,
-      OPENSKY_CUSTOM_MODEL: model,
-    })
-
-    // Update keyless preferences.json (never writes apiKey to preferences.json; preserves user's saved BYOK keyring slots).
-    const nextPrefs = {
-      ...existingPrefs,
-      provider: 'custom',
-      customBaseUrl: baseUrl,
-      models: { ...(existingPrefs.models || {}), custom: model },
-      reviewMode: existingPrefs.reviewMode || 'matters',
-      shareControls: existingPrefs.shareControls ?? true,
-      onboarded: true,
-    }
-    delete nextPrefs.customSecret
-    fs.mkdirSync(path.dirname(OPENSKY_PREFS_FILE), { recursive: true })
-    fs.writeFileSync(OPENSKY_PREFS_FILE, JSON.stringify(nextPrefs, null, 2) + '\n', { mode: 0o600 })
-    try {
-      fs.chownSync(path.dirname(OPENSKY_PREFS_FILE), 1000, 1000)
-      fs.chownSync(OPENSKY_PREFS_FILE, 1000, 1000)
-    } catch { /* non-root */ }
-
-    if (body.restart !== false) {
-      const proc = await checkServiceProcess('/opt/opensky/opensky')
-      if (proc.running) {
-        await supervisorAction('restart', 'opensky')
-      }
-    }
-    const summary = readOpenskyProviderSummary()
-    broadcastEvent({ type: 'opensky_provider', provider: summary })
-    return { ok: true, ...summary }
-  }
-
-  if (mode === 'byok') {
-    const nextEnv = { ...existingEnv }
-    if (body.clearAutoGateway !== false) {
-      delete nextEnv.OPENSKY_CUSTOM_BASE_URL
-      delete nextEnv.OPENSKY_CUSTOM_API_KEY
-      delete nextEnv.OPENSKY_CUSTOM_MODEL
-    }
-    writeProviderEnvMap(nextEnv)
-
-    // If preferences currently pointed at the auto-gateway custom URL with no saved customSecret,
-    // clear active provider so Opensky prompts cleanly for the user's preferred BYOK provider
-    // while keeping any previously saved BYOK keyring slots untouched.
-    if (existingPrefs.provider === 'custom' && !existingPrefs.customSecret) {
-      const nextPrefs = { ...existingPrefs }
-      delete nextPrefs.provider
-      delete nextPrefs.customBaseUrl
-      nextPrefs.onboarded = false
-      fs.mkdirSync(path.dirname(OPENSKY_PREFS_FILE), { recursive: true })
-      fs.writeFileSync(OPENSKY_PREFS_FILE, JSON.stringify(nextPrefs, null, 2) + '\n', { mode: 0o600 })
-      try { fs.chownSync(OPENSKY_PREFS_FILE, 1000, 1000) } catch { /* non-root */ }
-    }
-
-    if (body.restart !== false) {
-      const proc = await checkServiceProcess('/opt/opensky/opensky')
-      if (proc.running) {
-        await supervisorAction('restart', 'opensky')
-      }
-    }
-    if (body.openSettings) {
-      const child = spawn('/usr/local/bin/opensky-launch', ['--settings'], { env: X11_ENV, stdio: 'ignore', detached: true })
-      child.unref()
-    }
-    const summary = readOpenskyProviderSummary()
-    broadcastEvent({ type: 'opensky_provider', provider: summary })
-    return { ok: true, ...summary }
-  }
-
-  throw new Error('mode must be "gateway" or "byok"')
-}
-
-async function runOpenskyHeadlessTask(body) {
-  const prompt = String(body.prompt || body.request || '').trim()
-  if (!prompt) throw new Error('prompt is required')
-
-  // Load RAM-only provider env if configured (auto gateway or launch-injected BYOK),
-  // letting explicit per-request `body.env` / `body.provider` override cleanly.
-  const persistedProviderEnv = readProviderEnvMap()
-  const childEnv = { ...X11_ENV, ...persistedProviderEnv }
-  const ALLOWED_ENV = [
-    'OPENAI_API_KEY',
-    'GEMINI_API_KEY',
-    'OPENROUTER_API_KEY',
-    'AI_GATEWAY_API_KEY',
-    'DEEPSEEK_API_KEY',
-    'TRUSTEDROUTER_API_KEY',
-    'OPENSKY_CUSTOM_BASE_URL',
-    'OPENSKY_CUSTOM_API_KEY',
-    'OPENSKY_CUSTOM_MODEL',
-    'OPENSKY_MODEL',
-    'OPENSKY_OLLAMA_PORT',
-  ]
-  if (body.env && typeof body.env === 'object') {
-    for (const k of ALLOWED_ENV) {
-      if (typeof body.env[k] === 'string' && body.env[k].trim()) {
-        childEnv[k] = body.env[k].trim()
-      }
-    }
-  }
-
-  const args = ['/opt/opensky-cli/bin/opensky-cli.js', '--json']
-  const effectiveProvider =
-    body.provider ||
-    (childEnv.OPENSKY_CUSTOM_BASE_URL && childEnv.OPENSKY_CUSTOM_API_KEY ? 'custom' : '')
-  const effectiveModel =
-    body.model ||
-    (effectiveProvider === 'custom' ? childEnv.OPENSKY_CUSTOM_MODEL || childEnv.OPENSKY_MODEL || '' : '')
-  if (effectiveProvider) args.push('--provider', String(effectiveProvider))
-  if (effectiveModel) args.push('--model', String(effectiveModel))
-  if (body.slow) args.push('--slow')
-  args.push(prompt)
-
-  const started = performance.now()
-  const timeoutMs = Math.min(180000, Math.max(5000, Number(body.timeoutMs) || 60000))
-
-  return new Promise((resolve) => {
-    const child = spawn('/usr/local/bin/node', args, {
-      env: childEnv,
-      cwd: '/workspace',
-      stdio: ['ignore', 'pipe', 'pipe'],
-    })
-    const events = []
-    let stdoutBuf = ''
-    let stderrBuf = ''
-    const timer = setTimeout(() => {
-      try { child.kill('SIGTERM') } catch { /* ignore */ }
-    }, timeoutMs)
-
-    child.stdout.on('data', (chunk) => {
-      stdoutBuf += chunk.toString('utf8')
-      let idx
-      while ((idx = stdoutBuf.indexOf('\n')) >= 0) {
-        const line = stdoutBuf.slice(0, idx).trim()
-        stdoutBuf = stdoutBuf.slice(idx + 1)
-        if (!line) continue
-        try {
-          const ev = JSON.parse(line)
-          events.push(ev)
-          broadcastEvent({ type: 'opensky_event', event: ev })
-        } catch {
-          events.push({ type: 'raw', text: line })
-        }
-      }
-    })
-    child.stderr.on('data', (chunk) => {
-      stderrBuf = (stderrBuf + chunk.toString('utf8')).slice(-4000)
-    })
-    child.on('close', (code) => {
-      clearTimeout(timer)
-      const doneEv = [...events].reverse().find((e) => e.type === 'done' || e.type === 'error')
-      recordAudit({
-        source: 'opensky-cli',
-        action: 'opensky_task',
-        params: { prompt: prompt.slice(0, 200), provider: body.provider || 'auto' },
-        approvalStatus: 'opensky_managed',
-        ok: code === 0,
-        durationMs: Math.round(performance.now() - started),
-      })
-      resolve({
-        ok: code === 0,
-        exitCode: code,
-        durationMs: Math.round(performance.now() - started),
-        answer: doneEv?.text || doneEv?.message || '',
-        events,
-        stderr: stderrBuf.trim(),
-      })
-    })
-  })
 }
 
 async function softResetDesktop() {
@@ -1439,14 +1145,12 @@ const server = http.createServer(async (req, res) => {
   try {
     // ── CUA API ──────────────────────────────────────────────────────────
     if (pathname === '/cua/health' && req.method === 'GET') {
-      const [size, xvnc, xfce, pa, keyring, opensky, whisper, cdp] = await Promise.all([
+      const [size, xvnc, xfce, pa, keyring, cdp] = await Promise.all([
         getDisplaySize(),
         checkServiceProcess('Xvnc :99'),
         checkWindowManagerReady(),
         checkServiceProcess('pulseaudio'),
         checkServiceProcess('gnome-keyring-daemon'),
-        checkServiceProcess('/opt/opensky/opensky'),
-        checkWhisperStatus(),
         checkChromeCdp(),
       ])
       return sendJson(res, 200, {
@@ -1470,11 +1174,8 @@ const server = http.createServer(async (req, res) => {
           xfce: xfce.running,
           pulseaudio: pa.running,
           keyring: keyring.running,
-          opensky: opensky.running,
-          whisper,
           chromeCdp: cdp,
         },
-        openskyProvider: readOpenskyProviderSummary(),
       })
     }
 
@@ -1642,75 +1343,6 @@ const server = http.createServer(async (req, res) => {
     if (pathname === '/cua/reset' && req.method === 'POST') {
       const out = await softResetDesktop()
       return sendJson(res, 200, out)
-    }
-
-    // ── Opensky Controls ─────────────────────────────────────────────────
-    if (pathname === '/cua/opensky/status' && req.method === 'GET') {
-      const [proc, whisper] = await Promise.all([
-        checkServiceProcess('/opt/opensky/opensky'),
-        checkWhisperStatus(),
-      ])
-      return sendJson(res, 200, {
-        running: proc.running,
-        pids: proc.pids,
-        whisper,
-        provider: readOpenskyProviderSummary(),
-        cliAvailable: fs.existsSync('/opt/opensky-cli/bin/opensky-cli.js'),
-        binaryAvailable: fs.existsSync('/opt/opensky/opensky'),
-      })
-    }
-
-    if (pathname === '/cua/opensky/provider') {
-      if (req.method === 'GET') {
-        return sendJson(res, 200, readOpenskyProviderSummary())
-      }
-      if (req.method === 'POST') {
-        const body = await readJsonBody(req)
-        const out = await configureOpenskyProvider(body)
-        return sendJson(res, 200, out)
-      }
-    }
-
-    if (pathname === '/cua/opensky/start' && req.method === 'POST') {
-      const out = await supervisorAction('start', 'opensky')
-      // Warm Whisper in background so voice is instant as soon as user clicks Mic.
-      fetch(`http://127.0.0.1:${WHISPER_PORT}/warm`, { method: 'POST' }).catch(() => {})
-      broadcastEvent({ type: 'opensky_status', running: true })
-      return sendJson(res, 200, out)
-    }
-
-    if (pathname === '/cua/opensky/stop' && req.method === 'POST') {
-      const body = await readJsonBody(req)
-      // Signal active Opensky session to stop immediately
-      await runBin('/usr/local/bin/opensky-launch', ['--stop'], { timeout: 4000 }).catch(() => {})
-      if (body.quit) {
-        await supervisorAction('stop', 'opensky')
-      }
-      broadcastEvent({ type: 'opensky_status', running: !body.quit })
-      return sendJson(res, 200, { ok: true, quit: Boolean(body.quit) })
-    }
-
-    if (pathname === '/cua/opensky/show' && req.method === 'POST') {
-      const proc = await checkServiceProcess('/opt/opensky/opensky')
-      if (!proc.running) {
-        await supervisorAction('start', 'opensky')
-      } else {
-        const child = spawn('/usr/local/bin/opensky-launch', [], { env: X11_ENV, stdio: 'ignore', detached: true })
-        child.unref()
-      }
-      return sendJson(res, 200, { ok: true })
-    }
-
-    if (pathname === '/cua/opensky/settings' && req.method === 'POST') {
-      const child = spawn('/usr/local/bin/opensky-launch', ['--settings'], { env: X11_ENV, stdio: 'ignore', detached: true })
-      child.unref()
-      return sendJson(res, 200, { ok: true })
-    }
-
-    if (pathname === '/cua/opensky/task' && req.method === 'POST') {
-      const body = await readJsonBody(req)
-      const out = await runOpenskyHeadlessTask(body)
-      return sendJson(res, out.ok ? 200 : 400, out)
     }
 
     // ── Browser Studio UI & noVNC Static Files ───────────────────────────

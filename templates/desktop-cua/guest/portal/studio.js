@@ -110,24 +110,13 @@ async function refreshHealth() {
     const dot = $('conn-dot')
     dot.classList.toggle('online', Boolean(data.ok))
     dot.classList.toggle('error', !data.ok)
-    $('mode-badge').textContent = data.services?.opensky ? `${data.mode} · opensky` : data.mode
+    $('mode-badge').textContent = data.mode
     if (data.resolution?.width && data.resolution?.height) {
       const val = `${data.resolution.width}x${data.resolution.height}`
       const sel = $('res-select')
       if ([...sel.options].some((o) => o.value === val)) sel.value = val
     }
     if (data.approvalPolicy) $('policy-select').value = data.approvalPolicy
-    if (data.openskyProvider) {
-      const p = data.openskyProvider
-      const el = $('task-provider-status')
-      if (el) {
-        if (p.mode === 'auto_gateway') {
-          el.textContent = `Active AI Provider: Auto Gateway (${p.model || 'configured'}) — or open Opensky Settings to switch to any BYOK key (OpenAI, Gemini, OpenRouter, ChatGPT, Ollama).`
-        } else if (p.mode === 'byok') {
-          el.textContent = `Active AI Provider: BYOK (${p.provider}${p.model ? ' · ' + p.model : ''}). Built-in commands also run locally without a model.`
-        }
-      }
-    }
   } catch {
     $('conn-dot').classList.remove('online')
     $('conn-dot').classList.add('error')
@@ -253,8 +242,6 @@ function connectEvents() {
         } else if (msg.type === 'mic_level') {
           const pct = Math.min(100, Math.round((msg.rms || 0) * 320))
           $('mic-vu').style.width = `${pct}%`
-        } else if (msg.type === 'opensky_status' || msg.type === 'opensky_provider') {
-          refreshHealth()
         }
       } catch {
         // ignore malformed event
@@ -349,7 +336,7 @@ async function startMic() {
     micActive = true
     $('btn-mic').setAttribute('aria-pressed', 'true')
     $('mic-label').textContent = 'Mic Live'
-    showStatus('Microphone live — Opensky can hear you inside the desktop.')
+    showStatus('Microphone live — audio is streaming into the Linux desktop.')
 
     ws.onclose = () => {
       if (micActive) void stopMic(true)
@@ -372,69 +359,7 @@ $('btn-mic').addEventListener('click', () => {
   else void startMic()
 })
 
-// ── Opensky & Desktop Toolbar Actions ────────────────────────────────────────
-
-$('btn-opensky').addEventListener('click', async () => {
-  try {
-    await fetch(apiUrl('cua/opensky/show'), { method: 'POST' })
-    showStatus('Opensky launched / summoned on the desktop.')
-    setTimeout(refreshHealth, 1200)
-  } catch (err) {
-    showStatus(`Could not open Opensky: ${err.message}`, true)
-  }
-})
-
-$('btn-opensky-stop').addEventListener('click', async () => {
-  try {
-    await fetch(apiUrl('cua/opensky/stop'), {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ quit: false }),
-    })
-    showStatus('Sent Stop signal to Opensky.')
-  } catch (err) {
-    showStatus(`Failed to stop Opensky: ${err.message}`, true)
-  }
-})
-
-$('btn-opensky-task').addEventListener('click', () => {
-  $('task-output').hidden = true
-  refreshHealth()
-  $('task-dialog').showModal()
-})
-
-$('btn-opensky-settings').addEventListener('click', async () => {
-  $('task-dialog').close()
-  try {
-    await fetch(apiUrl('cua/opensky/settings'), { method: 'POST' })
-    showStatus('Opened Opensky Settings inside the desktop (BYOK & model configuration).')
-  } catch (err) {
-    showStatus(`Could not open Opensky Settings: ${err.message}`, true)
-  }
-})
-
-$('task-dialog').addEventListener('close', () => {
-  $('task-dialog').returnValue = ''
-})
-
-$('btn-task-run').addEventListener('click', async () => {
-  const prompt = $('task-input').value.trim()
-  if (!prompt) return
-  const out = $('task-output')
-  out.hidden = false
-  out.textContent = 'Running…'
-  try {
-    const res = await fetch(apiUrl('cua/opensky/task'), {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ prompt }),
-    })
-    const data = await res.json()
-    out.textContent = JSON.stringify(data, null, 2)
-  } catch (err) {
-    out.textContent = `Error: ${err.message}`
-  }
-})
+// ── Desktop Toolbar Actions ──────────────────────────────────────────────────
 
 $('res-select').addEventListener('change', async (e) => {
   const [w, h] = e.target.value.split('x').map(Number)

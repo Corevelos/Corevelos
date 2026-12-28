@@ -14,15 +14,8 @@
   "resolution": "1920x1080x24",
   "nodeVersion": "24.20.0",
   "codexRelease": "rust-v0.175.0",
-  "openskyVersion": "0.9.0",
-  "openskyCommit": "d0571d411e81f38fad90f5b14ab87dc937f5f214",
-  "whisperCppCommit": "96ec4d9823e9d0211944172da35f9f29134af990",
-  "whisperModel": "ggml-base-q5_1.bin",
   "pyautoguiVersion": "0.9.54",
   "apps": [
-    "opensky",
-    "opensky-cli",
-    "whisper-server",
     "codex",
     "google-chrome-stable",
     "libreoffice-calc",
@@ -38,7 +31,6 @@
   ],
   "modes": [
     "standard",
-    "opensky",
     "eval",
     "headless"
   ],
@@ -47,13 +39,11 @@
     "vnc": 5900,
     "studioAndCua": 6080,
     "chromeCdp": 9222,
-    "whisperLocal": 8178
+    "ssh": 8081
   },
   "resources": {
     "cpu": 1000,
     "memory": 2048,
-    "recommendedOpenskyCpu": 2000,
-    "recommendedOpenskyMemory": 4096,
     "maxCpu": 16000,
     "maxMemory": 32768,
     "writableLayerSize": "10G"

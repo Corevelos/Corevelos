@@ -266,37 +266,6 @@ class DesktopClient:
             raise DesktopError(f"reset failed ({code}): {data}", status=code, payload=data)
         return data
 
-    def opensky_status(self) -> dict[str, Any]:
-        _, data = self._request("GET", "/cua/opensky/status")
-        return data
-
-    def opensky_start(self) -> dict[str, Any]:
-        _, data = self._request("POST", "/cua/opensky/start", body={})
-        return data
-
-    def opensky_stop(self, *, quit_app: bool = False) -> dict[str, Any]:
-        _, data = self._request("POST", "/cua/opensky/stop", body={"quit": quit_app})
-        return data
-
-    def opensky_task(
-        self,
-        prompt: str,
-        *,
-        provider: str | None = None,
-        model: str | None = None,
-        env: dict[str, str] | None = None,
-        timeout: float = 90.0,
-    ) -> dict[str, Any]:
-        body: dict[str, Any] = {"prompt": prompt}
-        if provider:
-            body["provider"] = provider
-        if model:
-            body["model"] = model
-        if env:
-            body["env"] = env
-        _, data = self._request("POST", "/cua/opensky/task", body=body, timeout=timeout)
-        return data
-
 
 class OpenAIComputerAdapter:
     """

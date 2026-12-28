@@ -10,11 +10,8 @@ Verifies:
   5. Desktop Studio & CUA Gateway (:6080): Studio HTML, noVNC `/vnc.html`, `/cua/health`,
      fast `/cua/screenshot`, `/cua/action` (move/click/clipboard/windows), Risky-Action Approval Gate
      (blocks until approved/denied), structured JSONL audit log, `WS /websockify`, `WS /ws/mic`
-  6. Local Whisper server (`127.0.0.1:8178`): `/health` + real WAV `/inference` round-trip
-  7. Opensky v0.9.0: binary & `opensky-cli` present, zero baked credentials, `opensky-cli` local
-     command execution, and Electron launch smoke check
-  8. AT-SPI2 accessibility tree (`pyatspi` + Opensky's `python3-dbus`/`python3-xlib` bindings)
-  9. Preinstalled desktop & OSWorld apps: Chrome (+ live CDP :9222), LibreOffice, VS Code, GIMP,
+  6. AT-SPI2 accessibility tree (`pyatspi` + `python3-dbus`/`python3-xlib` bindings)
+  7. Preinstalled desktop & OSWorld apps: Chrome (+ live CDP :9222), LibreOffice, VS Code, GIMP,
      VLC, Thunderbird, Calculator, Mousepad, ffmpeg, Codex CLI
 """
 
@@ -22,7 +19,6 @@ from __future__ import annotations
 
 import base64
 import hashlib
-import io
 import json
 import os
 import shutil
@@ -35,7 +31,6 @@ import threading
 import time
 import urllib.error
 import urllib.request
-import wave
 
 os.environ.setdefault("DISPLAY", ":99")
 os.environ.setdefault("XAUTHORITY", "/home/user/.Xauthority")
@@ -171,7 +166,7 @@ def check_display_and_desktop() -> None:
 
     wait_for("Xfwm4 window manager", _xfce_ok, timeout_sec=30)
 
-    # Confirm XRender compositing is active (required for Opensky transparent windows)
+    # Confirm XRender compositing is active (required for modern X11/GLX desktop apps)
     def _comp_ok():
         p = run_as_user("xfconf-query -c xfwm4 -p /general/use_compositing", check=False)
         return p.returncode == 0 and p.stdout.strip() == "true"
@@ -323,91 +318,11 @@ def check_cua_api_approvals_and_audit() -> None:
     print(f"OK  /cua/* API (screenshot {shot_ms}ms, actions, approve/deny gate, JSONL audit, RANDR resize)")
 
 
-def check_whisper() -> None:
-    status, h = http_json("http://127.0.0.1:8178/health")
-    assert status == 200 and h.get("status") == "ok", f"Whisper health failed: {status} {h}"
-
-    # Build a 0.6s valid 16kHz mono PCM WAV and run real /inference through whisper-server
-    buf = io.BytesIO()
-    with wave.open(buf, "wb") as wf:
-        wf.setnchannels(1)
-        wf.setsampwidth(2)
-        wf.setframerate(16000)
-        wf.writeframes(b"\x00\x00" * 9600)
-    wav_bytes = buf.getvalue()
-
-    boundary = "----CorevelosWhisperBoundary"
-    parts = (
-        f"--{boundary}\r\n"
-        f'Content-Disposition: form-data; name="file"; filename="test.wav"\r\n'
-        f"Content-Type: audio/wav\r\n\r\n"
-    ).encode("utf-8") + wav_bytes + (
-        f"\r\n--{boundary}\r\n"
-        f'Content-Disposition: form-data; name="response_format"\r\n\r\njson\r\n'
-        f"--{boundary}--\r\n"
-    ).encode("utf-8")
-
-    req = urllib.request.Request(
-        "http://127.0.0.1:8178/inference",
-        data=parts,
-        headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
-        method="POST",
-    )
-    t0 = time.perf_counter()
-    with urllib.request.urlopen(req, timeout=45) as resp:
-        assert resp.status == 200
-        payload = json.loads(resp.read().decode("utf-8"))
-        assert "text" in payload, f"Unexpected whisper payload: {payload}"
-    elapsed = round((time.perf_counter() - t0) * 1000)
-    # Unload again after verification so default/eval footprint stays minimal
-    http_json("http://127.0.0.1:8178/unload", method="POST", body={})
-    print(f"OK  Local whisper-server (127.0.0.1:8178, ggml-base-q5_1.bin, cold+infer={elapsed}ms)")
-
-
-def check_opensky() -> None:
-    # Verify zero baked credentials
-    for cred_path in (
-        "/root/.codex/auth.json",
-        "/home/user/.codex/auth.json",
-        "/home/user/.config/Opensky/preferences.json",
-        "/home/user/.config/opensky/preferences.json",
-    ):
+def check_automation_tools() -> None:
+    for cred_path in ("/root/.codex/auth.json", "/home/user/.codex/auth.json"):
         assert not os.path.exists(cred_path), f"Unexpected baked credential file: {cred_path}"
 
-    # Verify opensky-cli runs built-in local commands cleanly with --json (no provider key required)
-    p = run_as_user("opensky-cli --json 'label Corevelos Ready'", timeout=20)
-    lines = [json.loads(ln) for ln in p.stdout.strip().splitlines() if ln.strip()]
-    assert any(ev.get("type") == "mark" and ev.get("action") == "label" for ev in lines), f"Unexpected opensky-cli output: {lines}"
-    assert any(ev.get("type") == "done" for ev in lines), f"Missing done event: {lines}"
-
-    # Verify Opensky Electron app starts cleanly as non-root user and stops via --stop
-    status, _ = http_json("http://127.0.0.1:6080/cua/opensky/start", method="POST", body={})
-    assert status == 200
-
-    def _opensky_up():
-        c, st = http_json("http://127.0.0.1:6080/cua/opensky/status")
-        return c == 200 and st.get("running") is True
-
-    wait_for("Opensky Electron process running", _opensky_up, timeout_sec=20)
-    time.sleep(2.5)
-    # Confirm Opensky stayed alive (didn't crash on sandbox/GPU/display init)
-    assert _opensky_up(), "Opensky Electron exited prematurely after launch"
-
-    # Verify desktop screenshot is NOT solid black while Opensky transparent overlay/windows exist
-    status, shot = http_json("http://127.0.0.1:6080/cua/screenshot?format=json&quality=80")
-    assert status == 200
-    from PIL import Image  # noqa: PLC0415
-
-    with Image.open(io.BytesIO(base64.b64decode(shot["base64"]))) as img:
-        extrema = img.convert("RGB").getextrema()
-        assert any(hi > 25 for _, hi in extrema), f"Desktop rendered solid black with Opensky running: {extrema}"
-
-    http_json("http://127.0.0.1:6080/cua/opensky/stop", method="POST", body={"quit": True})
-    print("OK  Opensky v0.9.0 (Electron launch + transparent overlay check + opensky-cli --json + zero baked creds)")
-
-
-def check_automation_tools() -> None:
-    for tool in ("xdotool", "scrot", "maim", "wmctrl", "xclip", "ffmpeg", "codex", "opensky", "opensky-cli"):
+    for tool in ("xdotool", "scrot", "maim", "wmctrl", "xclip", "ffmpeg", "codex"):
         assert shutil.which(tool), f"Missing required binary: {tool}"
 
     with tempfile.TemporaryDirectory() as td:
@@ -517,8 +432,6 @@ def main() -> None:
     check_display_and_desktop()
     check_vnc_gateway_and_audio()
     check_cua_api_approvals_and_audit()
-    check_whisper()
-    check_opensky()
     check_automation_tools()
     check_atspi()
     check_apps_and_chrome_cdp()

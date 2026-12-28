@@ -447,24 +447,34 @@ def task_06_multi_window_clipboard_transfer(inst: DesktopInstance) -> dict[str, 
     return {"token": secret_token, "transferredExact": True}
 
 
-def task_07_opensky_cli_and_atspi(inst: DesktopInstance) -> dict[str, Any]:
-    """Run Opensky v0.9.0 headless local commands (`open calculator`, `label`) and inspect AT-SPI2 controls."""
-    r1 = inst.client.opensky_task("label Corevelos Ready")
-    assert r1.get("ok") is True, f"opensky label failed: {r1}"
-    assert any(ev.get("type") == "mark" for ev in r1.get("events", [])), f"Missing mark event: {r1}"
-
-    r2 = inst.client.opensky_task("open calculator")
-    assert r2.get("ok") is True, f"opensky open calculator failed: {r2}"
+def task_07_atspi_calculator_controls(inst: DesktopInstance) -> dict[str, Any]:
+    """Launch Calculator via GUI and inspect/click its controls through the AT-SPI2 accessibility tree."""
+    inst.client.launch("calculator")
     wait_window(inst, "Calculator", timeout_sec=15.0)
     inst.client.wait(400)
 
-    tree = inst.client.a11y_tree(max_nodes=80)
-    calc_controls = [c for c in tree.get("controls", []) if "calc" in (c.get("app") or "").lower()]
+    calc_controls: list[dict[str, Any]] = []
+    for _ in range(30):
+        tree = inst.client.a11y_tree(max_nodes=120)
+        calc_controls = [c for c in tree.get("controls", []) if "calc" in (c.get("app") or "").lower()]
+        if len(calc_controls) >= 5:
+            break
+        inst.client.wait(200)
     assert len(calc_controls) >= 5, f"Expected >=5 AT-SPI2 calculator controls, found {len(calc_controls)}"
+
+    numeric = [c for c in calc_controls if (c.get("name") or "").strip().isdigit()]
+    target = numeric[0] if numeric else calc_controls[0]
+    before = inst.client.screenshot(quality=75)["sha256"]
+    inst.client.click(int(target["cx"]), int(target["cy"]))
+    inst.client.wait(300)
+    after = inst.client.screenshot(quality=75)["sha256"]
+    assert after != before, f"Clicking AT-SPI2 control {target.get('name')!r} did not change the screen"
+
     return {
-        "openskyEvents": len(r1.get("events", [])) + len(r2.get("events", [])),
         "atspiCalcControls": len(calc_controls),
+        "clickedControl": target.get("name"),
         "sampleControls": [c["name"] for c in calc_controls[:6]],
+        "visualChanged": True,
     }
 
 
@@ -506,7 +516,7 @@ TASKS: list[tuple[str, Callable[[DesktopInstance], dict[str, Any]]]] = [
     ("task_04_libreoffice_calc_formula", task_04_libreoffice_calc_formula),
     ("task_05_backoffice_approval_audit", task_05_backoffice_approval_audit),
     ("task_06_multi_window_clipboard_transfer", task_06_multi_window_clipboard_transfer),
-    ("task_07_opensky_cli_and_atspi", task_07_opensky_cli_and_atspi),
+    ("task_07_atspi_calculator_controls", task_07_atspi_calculator_controls),
     ("task_08_gui_regression_proof_bundle", task_08_gui_regression_proof_bundle),
 ]
 

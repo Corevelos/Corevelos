@@ -2,9 +2,9 @@
 set -euo pipefail
 
 # Ephemeral per-session Secret Service keyring (stored in /run/user/1000/keyrings).
-# Allows Electron's safeStorage (used by Opensky to store user-entered BYO API keys
-# during a session) to use `gnome_libsecret` instead of `basic_text`, while keeping
-# ZERO credentials in the golden template image.
+# Lets desktop apps use the Secret Service (`gnome_libsecret`) for temporary session
+# secrets instead of falling back to `basic_text`, while keeping ZERO credentials in
+# the golden template image.
 
 export HOME=/home/user
 export USER=user

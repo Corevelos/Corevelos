@@ -18,7 +18,6 @@
 | Egress policy | `corevelos sandbox network-get <id>` · `corevelos sandbox network-set <id> --file <json-file>` | JSON normalized egress policy (secrets redacted) |
 | Preview URL & TCP | `corevelos preview <id> [port] [--path <p>] [--show-token]` · `corevelos sandbox exposed-port <id> <port>` | Preview URL or JSON TCP endpoint |
 | Signed preview / scoped token | `corevelos sandbox preview-token <id> [port] [--ttl-seconds <n>]` · `corevelos sandbox token-create <id> --scope <exec\|pty\|files\|ports>... [--port <n>]... [--ttl-seconds <n>]` | JSON expiring signed URL / `cvs_...` browser token |
-| Desktop Auto AI | `corevelos sandbox ai-gateway <id>` · `corevelos sandbox ai-gateway-set <id> --enabled true\|false [--model <id>] [--ttl-seconds <n>] [--open-settings]` | JSON Auto vs BYOK status |
 | Metrics / logs | `corevelos sandbox metrics <id> [--source host\|guest-workload\|guest]` · `corevelos sandbox logs <id> [--limit <n>] [--follow]` | JSON metrics or lifecycle log events |
 | Effective limits | `corevelos limits` | JSON `EffectiveLimits` (timeouts, payload caps, lifetime policy bounds) |
 | Kill one / bulk | `corevelos sandbox kill (<id> \| --metadata K=V... [--project <id>] [--state running\|paused] [--dry-run]) [--json \| --format json\|table]` | Idempotent; use `--dry-run --format json` before bulk kill |
