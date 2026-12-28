@@ -16,7 +16,7 @@ Corevelos Runtime (CubeAPI + CubeProxy):
       reporting p50/p95/p99, amortized wall-time per VM, throughput (VMs/s),
       success rate, and bulk teardown speed.
   - Suite 3 (`density`):
-      Single-node live KVM MicroVM deployment density (e.g. 10 -> 150 live VMs),
+      Single-node live KVM MicroVM deployment density (e.g. 10 -> 50 live VMs),
       measuring actual host RAM delta via /proc/meminfo, per-VM amortized MiB
       overhead, 100% live readiness verification across all active VMs, and
       parallel bulk teardown.
@@ -782,7 +782,7 @@ def main() -> int:
 
     p1 = sub.add_parser("lifecycle")
     p1.add_argument("--template", required=True)
-    p1.add_argument("--label", default="Dedicated Compute Node (XFS Reflink)")
+    p1.add_argument("--label", default="Self-Hosted Runtime (XFS Reflink)")
     p1.add_argument("--vm-spec", default="2 vCPU / 512 MiB")
     p1.add_argument("--storage-backend", default="xfs")
     p1.add_argument("--samples", type=int, default=30)
@@ -793,7 +793,7 @@ def main() -> int:
 
     p2 = sub.add_parser("burst")
     p2.add_argument("--template", required=True)
-    p2.add_argument("--label", default="2-Node Multi-Cloud Cluster (GCP + Azure)")
+    p2.add_argument("--label", default="Multi-Node Runtime Cluster")
     p2.add_argument("--vm-spec", default="2 vCPU / 512 MiB")
     p2.add_argument("--storage-backend", default="xfs")
     p2.add_argument("--concurrency", nargs="+", default=["1", "5", "10", "20", "40"])
@@ -804,10 +804,10 @@ def main() -> int:
 
     p3 = sub.add_parser("density")
     p3.add_argument("--template", required=True)
-    p3.add_argument("--label", default="Single-Node KVM Density (32 GiB RAM)")
+    p3.add_argument("--label", default="Single-Node KVM Density")
     p3.add_argument("--vm-spec", default="2 vCPU / 512 MiB")
     p3.add_argument("--storage-backend", default="xfs")
-    p3.add_argument("--steps", nargs="+", default=["10", "25", "50", "75", "100", "125", "150"])
+    p3.add_argument("--steps", nargs="+", default=["10", "25", "50"])
     p3.add_argument("--batch-concurrency", type=int, default=8)
     p3.add_argument("--min-free-mib", type=float, default=4096.0)
     p3.add_argument("--mem-ssh-target", default=None)

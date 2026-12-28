@@ -25,7 +25,7 @@
 </style>
 <rect x="0.5" y="0.5" width="919" height="613" rx="12" fill="#0d1117" stroke="#30363d"/>
 <text x="28" y="36" class="title">Corevelos Public Cloud API Latency (US-East)</text>
-<text x="28" y="56" class="sub">External client (Azure eastus2) -&gt; https://api.corevelos.com (1 vCPU / 2048 MiB KVM, virgin warm pool) · Lower is faster (ms)</text>
+<text x="28" y="56" class="sub">External US-East client -&gt; https://api.corevelos.com (1 vCPU / 2048 MiB KVM, virgin warm pool) · Lower is faster (ms)</text>
 <rect x="680" y="22" width="12" height="12" rx="3" fill="url(#brandGrad)"/>
 <text x="698" y="32" class="axis">p50 (median)</text>
 <rect x="790" y="22" width="12" height="12" rx="3" fill="#38bdf8" fill-opacity="0.45"/>

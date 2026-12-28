@@ -59,7 +59,7 @@ Corevelos delivers hardware-isolated Linux MicroVMs with sub-second resume, a fu
 
 ## Benchmarks
 
-Every number below comes from unedited logs and zero-dependency Python 3 harnesses in [`benchmarks/`](./benchmarks/README.md) — measured on **real hardware-isolated KVM Linux MicroVMs** (never shared-kernel containers).
+Every number below comes from raw logs and zero-dependency Python 3 harnesses in [`benchmarks/`](./benchmarks/README.md) — measured on **real hardware-isolated KVM Linux MicroVMs** (never shared-kernel containers).
 
 <p align="center">
   <img src="./benchmarks/charts/lifecycle-latency.svg" alt="Corevelos KVM MicroVM Lifecycle Latency Benchmarks (Zero Warm Pool)" width="760" />
@@ -75,7 +75,7 @@ Every number below comes from unedited logs and zero-dependency Python 3 harness
 | Modal Sandboxes | gVisor user-space | ~929 ms – 2.4 s | ~929 ms – 2.4 s | ~534 ms | No | Managed SaaS |
 | Vercel Sandbox | Firecracker VM | ~1,852 ms | ~1,852 ms | ~313 ms | Yes | Managed SaaS |
 
-<sub>\*External US-East client (`Azure eastus2`) against `api.corevelos.com` (`corevelos-base`, `1 vCPU / 2 GiB`, virgin single-tenant warm pool — claimed once and destroyed on teardown, never recycled). \*\*Zero warm pool on a 4 vCPU AMD EPYC 9V45 / 32 GiB RAM node (`23.96 VMs/s` peak burst, `150` simultaneous live KVM VMs, `97.3%` native SHA-256 CPU). Third-party figures are publicly published vendor specs and 2025–2026 independent evaluations. Full logs, tails (`p95`/`p99`/`max`), and reproduce commands: [benchmarks/README.md](./benchmarks/README.md).</sub>
+<sub>\*External US-East client against `api.corevelos.com` (`corevelos-base`, `1 vCPU / 2 GiB`, virgin single-tenant warm pool — claimed once and destroyed on teardown, never recycled). \*\*Zero warm pool on a self-hosted Linux KVM compute host. Third-party figures are publicly published vendor specs and 2025–2026 independent evaluations. Full logs, tails (`p95`/`p99`/`max`), and reproduce commands: [benchmarks/README.md](./benchmarks/README.md).</sub>
 
 ---
 
