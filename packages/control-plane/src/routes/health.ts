@@ -2,17 +2,17 @@
  * Liveness and readiness HTTP surface.
  *
  * Deliberately unauthenticated: an orchestrator probing this endpoint has no
- * credentials, and the payload discloses nothing tenant-specific. The body
- * reports `degraded` — not a 5xx — when CubeAPI is unreachable, because this
- * process is still up and able to answer; the probe consumer decides what to do
- * about a degraded upstream.
+ * credentials, and the payload exposes only aggregate status — no tenant data,
+ * upstream URLs, versions, or diagnostics. The body reports `degraded` — not a
+ * 5xx — when CubeAPI or the canary is unhealthy, because this process is still
+ * up and able to answer; the probe consumer decides what to do about it.
  */
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod'
 import {
   HealthResponseSchema,
   ReadinessResponseSchema,
+  type CanarySnapshot,
   type CubeReadinessFailureReason,
-  type HealthResponse,
 } from '@corevelos/contract'
 
 import { AppError } from '../errors.js'
@@ -30,9 +30,8 @@ function classifyCubeReadinessFailure(reason: unknown): CubeReadinessFailureReas
 export interface HealthRoutesOptions {
   databaseReady: () => Promise<void>
   rateLimitReady?: () => Promise<void>
-  cubeApiUrl?: string
   checkEgressHealth?: () => Promise<boolean | undefined>
-  getCanarySnapshot?: () => HealthResponse['canary'] | undefined
+  getCanarySnapshot?: () => CanarySnapshot | undefined
 }
 
 const healthRoutes: FastifyPluginAsyncZod<HealthRoutesOptions> = async (fastify, opts) => {
@@ -94,9 +93,9 @@ const healthRoutes: FastifyPluginAsyncZod<HealthRoutesOptions> = async (fastify,
       config: { rateLimit: false },
       schema: {
         tags: ['health'],
-        summary: 'Service and CubeAPI reachability',
+        summary: 'Liveness status',
         description:
-          'Unauthenticated. Returns 200 with `status: "degraded"` when the CubeAPI gateway cannot be reached.',
+          'Unauthenticated. Returns 200 with `status: "degraded"` when the CubeAPI gateway or end-to-end canary is unhealthy. Exposes only aggregate status.',
         response: { 200: HealthResponseSchema },
       },
     },
@@ -104,19 +103,7 @@ const healthRoutes: FastifyPluginAsyncZod<HealthRoutesOptions> = async (fastify,
       const cube = await cubeHealth()
       const canary = opts.getCanarySnapshot?.()
       const healthy = cube.reachable && canary?.state !== 'failing'
-      return {
-        status: healthy ? ('ok' as const) : ('degraded' as const),
-        service: SERVICE_NAME,
-        version: SERVICE_VERSION,
-        uptimeSeconds: Number(process.uptime().toFixed(3)),
-        cube: {
-          reachable: cube.reachable,
-          apiUrl: opts.cubeApiUrl ?? 'http://127.0.0.1:3000',
-          ...(cube.latencyMs === undefined ? {} : { latencyMs: cube.latencyMs }),
-          ...(cube.error === undefined ? {} : { error: cube.error }),
-        },
-        ...(canary === undefined ? {} : { canary }),
-      }
+      return { status: healthy ? ('ok' as const) : ('degraded' as const) }
     },
   )
 }

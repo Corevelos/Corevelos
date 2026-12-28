@@ -491,9 +491,9 @@ export const ListSnapshotsResponseSchema = z.object({
  * This is the shape that distinguishes "the control plane is up" from "the
  * product works". `cube.reachable` can be true while every sandbox on the host
  * is unusable — that has happened — so a consumer deciding whether to page
- * should read `state`, and `stage` says which leg broke. It rides `/health` as
- * an optional leg (absent when the canary is switched off) and is returned
- * whole by the operator force-probe route.
+ * should read `state`, and `stage` says which leg broke. The public `/health`
+ * route reduces this to an aggregate status; the full snapshot is returned by
+ * the operator force-probe route and admin health endpoint.
  *
  * `throttled` is deliberately distinct from `failing`: a CubeAPI 429 (rate
  * limit) rejects the probe's create before it can run, so it proves *nothing*
@@ -514,19 +514,9 @@ export const CanarySnapshotSchema = z.object({
   error: z.string().optional(),
 })
 
+/** Public liveness payload: aggregate status only, no hosts, versions, or diagnostics. */
 export const HealthResponseSchema = z.object({
   status: z.enum(['ok', 'degraded']),
-  service: z.string(),
-  version: z.string(),
-  uptimeSeconds: z.number().nonnegative(),
-  cube: z.object({
-    reachable: z.boolean(),
-    apiUrl: z.string(),
-    latencyMs: z.number().nonnegative().optional(),
-    error: z.string().optional(),
-  }),
-  /** Last result of the synthetic end-to-end probe. Absent when the canary is switched off. */
-  canary: CanarySnapshotSchema.optional(),
 })
 
 export const ErrorResponseSchema = z.object({

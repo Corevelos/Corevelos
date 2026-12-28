@@ -922,10 +922,10 @@ test('GET /ready reports reasons.cube=unauthorized and template sync sets authFa
     assert.equal(badApp.templateSync.reachable, true)
     assert.equal(badApp.templateSync.authFailed, true)
 
-    // /health keeps liveness semantics (200 reachable=true) while /ready surfaces 503 unauthorized reason
+    // /health stays minimal liveness while /ready surfaces 503 unauthorized reason
     const healthRes = await badApp.inject({ method: 'GET', url: '/health' })
     assert.equal(healthRes.statusCode, 200)
-    assert.equal((healthRes.json() as { cube: { reachable: boolean } }).cube.reachable, true)
+    assert.deepEqual(healthRes.json(), { status: 'ok' })
 
     const readyRes = await badApp.inject({ method: 'GET', url: '/ready' })
     assert.equal(readyRes.statusCode, 503)

@@ -11,15 +11,8 @@ import { useTemplates } from '@corevelos/console-core/lib/api/core-hooks'
 import { isApiError } from '@corevelos/console-core/lib/api/errors'
 import { consoleEnv } from '@corevelos/console-core/runtime/env'
 
-const HealthCubeSchema = z.object({
-  status: z.string(),
-  cube: z
-    .object({
-      reachable: z.boolean(),
-      apiUrl: z.string().optional(),
-      error: z.string().optional(),
-    })
-    .optional(),
+const HealthProbeSchema = z.object({
+  status: z.enum(['ok', 'degraded']),
 })
 
 const ReadinessProbeSchema = z.object({
@@ -207,7 +200,7 @@ export function OssRuntimeBanner() {
         signal,
       })
       if (!response.ok) return null
-      const parsed = HealthCubeSchema.safeParse(await response.json())
+      const parsed = HealthProbeSchema.safeParse(await response.json())
       return parsed.success ? parsed.data : null
     },
     staleTime: 30_000,
@@ -272,13 +265,15 @@ export function OssRuntimeBanner() {
 
   if (health.isPending && readiness.isPending) return null
 
-  const apiUrl = health.data?.cube?.apiUrl
   const busy = health.isFetching || readiness.isFetching
 
-  if (health.data?.cube?.reachable === false || readiness.data?.reasons?.cube === 'unreachable') {
+  if (
+    readiness.data?.reasons?.cube === 'unreachable' ||
+    (health.data?.status === 'degraded' && readiness.data === null)
+  ) {
     return (
       <OssRuntimeBannerView
-        state={{ kind: 'runtime-unreachable', apiUrl }}
+        state={{ kind: 'runtime-unreachable' }}
         busy={busy}
         onRetry={retryAll}
       />
@@ -290,7 +285,7 @@ export function OssRuntimeBanner() {
   if (readiness.data?.reasons?.cube === 'unauthorized' || templatesUnauthorized) {
     return (
       <OssRuntimeBannerView
-        state={{ kind: 'runtime-unauthorized', apiUrl }}
+        state={{ kind: 'runtime-unauthorized' }}
         busy={busy}
         onRetry={retryAll}
       />
@@ -300,7 +295,7 @@ export function OssRuntimeBanner() {
   if (readiness.data?.checks.cube === false) {
     return (
       <OssRuntimeBannerView
-        state={{ kind: 'runtime-degraded', apiUrl, reason: readiness.data.reasons?.cube }}
+        state={{ kind: 'runtime-degraded', reason: readiness.data.reasons?.cube }}
         busy={busy}
         onRetry={retryAll}
       />
@@ -308,7 +303,7 @@ export function OssRuntimeBanner() {
   }
 
   if (
-    health.data?.cube?.reachable === true &&
+    health.data?.status === 'ok' &&
     templates.isSuccess &&
     !templates.data.some((template) => template.status.toUpperCase() === 'READY')
   ) {
