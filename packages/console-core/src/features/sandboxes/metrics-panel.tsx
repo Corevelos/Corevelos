@@ -23,7 +23,7 @@ import { cn } from '../../lib/utils'
 
 import { workspaceToolbarClassName } from './workspace-styles'
 
-/** Host CPU/memory only. Missing readings stay unknown; collection gaps stay gaps. */
+/** Runtime-metered CPU/memory only. Missing readings stay unknown; collection gaps stay gaps. */
 const CHART_HEIGHT = 208
 
 function clock(at: number): string {

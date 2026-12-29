@@ -41,8 +41,6 @@ export const OssEnvSchema = CoreEnvSchema.extend({
   SESSION_TTL_SECONDS: z.coerce.number().int().min(300).max(90 * 86_400).default(7 * 86_400),
   MAX_API_KEYS_PER_SUBJECT: z.coerce.number().int().min(1).max(1_000).default(50),
   CUBEOPS_URL: z.string().url().default('http://127.0.0.1:3010'),
-  CUBELET_METRICS_PORT: z.coerce.number().int().min(1).max(65535).default(9998),
-  CUBELET_METRICS_TIMEOUT_MS: z.coerce.number().int().min(100).max(30_000).default(3_000),
   LOG_STREAM_POLL_MS: z.coerce.number().int().min(200).max(60_000).default(3_000),
   PUBLIC_URL: z.string().trim().default(''),
   NODE_EXTRA_CA_CERTS: z.string().trim().default(''),

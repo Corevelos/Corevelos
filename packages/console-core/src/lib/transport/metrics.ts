@@ -5,11 +5,11 @@ import { api } from '../api/core-endpoints'
 /**
  * Resource use, read through the control plane's metrics route (`source=host`).
  *
- * The numbers are Cubelet's own cgroup counters for the sandbox, scraped from the node
- * **outside the guest**. That is the whole reason this is on by default: reading it runs
- * nothing inside the sandbox, so it costs no guest compute and — unlike a `/proc` sample —
- * never wakes a paused one. A paused sandbox simply stops exporting, which arrives as an
- * absent reading, drawn as a gap.
+ * The numbers come from Corevelos-runtime metering cgroup counters, collected
+ * **outside the guest** (the same metering API billing reads). That is the whole
+ * reason this is on by default: reading it runs nothing inside the sandbox, so it
+ * costs no guest compute and never wakes a paused one. A paused sandbox simply stops
+ * exporting, which arrives as an absent reading, drawn as a gap.
  *
  * Two honesties follow from the source:
  *
@@ -17,8 +17,7 @@ import { api } from '../api/core-endpoints'
  *   sampling starts carries no CPU percentage; it fills in one interval later. The control
  *   plane forms the rate and divides by the sandbox's allocated vCPUs.
  * - Memory is the host cgroup charge for the sandbox — the honest "what this sandbox is
- *   costing in RAM", though it includes the VMM and is skewed a little by pages shared with
- *   a snapshot it was forked from. Total is the allocation.
+ *   costing in RAM", though it includes the VMM. Total is the allocation.
  *
  * Disk, load and process count are not in this feed; they arrive in `unavailable` and are
  * drawn as gaps. Every field is optional, which is the contract's doing — a measurement the

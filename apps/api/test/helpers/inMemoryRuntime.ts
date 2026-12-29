@@ -2,7 +2,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { once } from 'node:events'
 import type { AddressInfo } from 'node:net'
 import { notFound, sandboxNotFound } from '@corevelos/control-plane/errors.js'
-import { CubeApiClient, type CubeTemplateDetail, type CubeTemplateSummary } from '@corevelos/control-plane/services/cubeApiClient.js'
+import { CubeApiClient, type CubeMeteringSandboxView, type CubeTemplateDetail, type CubeTemplateSummary } from '@corevelos/control-plane/services/cubeApiClient.js'
 import type {
   DriverCommandResult,
   DriverCreateOptions,
@@ -255,6 +255,8 @@ export interface InMemoryCubeDouble {
   pauseCalls: string[]
   resumeCalls: string[]
   resizeCalls: Array<{ sandboxId: string; cpu?: number; memory?: number }>
+  /** Runtime metering views served by `GET /v1/metering/sandboxes/{id}` and `/fleet`. */
+  metering: Map<string, CubeMeteringSandboxView>
   close: () => Promise<void>
 }
 
@@ -312,6 +314,7 @@ export async function startInMemoryCubeDouble(
   const pauseCalls: string[] = []
   const resumeCalls: string[] = []
   const resizeCalls: Array<{ sandboxId: string; cpu?: number; memory?: number }> = []
+  const metering = new Map<string, CubeMeteringSandboxView>()
   const snapshots = new Map<string, { snapshotID: string; sandboxID: string; createdAt: string }>()
   const volumes = new Map<string, { volumeID: string; name: string; driver: string; createdAt: string }>()
   const builds = new Map<string, InMemoryBuildRecord>()
@@ -349,6 +352,27 @@ export async function startInMemoryCubeDouble(
       if (provided !== options.requiredApiKey) {
         return sendJson(res, 401, { code: 401, message: 'Invalid API key or token' })
       }
+    }
+
+    // Runtime metering API (GET /v1/metering/sandboxes/:id and /fleet)
+    const meteringMatch = /^\/v1\/metering\/sandboxes\/([^/]+)$/.exec(path)
+    if (method === 'GET' && meteringMatch) {
+      const id = decodeURIComponent(meteringMatch[1]!)
+      const view = metering.get(id)
+      if (view === undefined) return sendJson(res, 404, { error: 'metering sandbox not found' })
+      return sendJson(res, 200, view)
+    }
+    if (method === 'GET' && path === '/v1/metering/fleet') {
+      const state = url.searchParams.get('state')
+      const limit = Number.parseInt(url.searchParams.get('limit') ?? '200', 10)
+      const all = [...metering.values()]
+      const filtered = state ? all.filter((view) => view.state === state) : all
+      const page = filtered.slice(0, Number.isFinite(limit) && limit > 0 ? limit : 200)
+      return sendJson(res, 200, {
+        summary: { total: filtered.length, running: filtered.filter(v => v.state === 'running').length },
+        sandboxes: page,
+        has_more: page.length < filtered.length,
+      })
     }
 
     // Inventory list (authenticated readiness probe + sandbox listing)
@@ -685,6 +709,7 @@ export async function startInMemoryCubeDouble(
     pauseCalls,
     resumeCalls,
     resizeCalls,
+    metering,
     close: () => new Promise<void>((resolve) => server.close(() => resolve())),
   }
 }

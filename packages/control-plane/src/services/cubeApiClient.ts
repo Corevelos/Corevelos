@@ -73,6 +73,117 @@ export interface CubeSandboxDetail extends Partial<CubeNativeSandboxInfo> {
   errorReason?: string
 }
 
+
+/**
+ * Corevelos-runtime metering API (`GET /v1/metering/sandboxes/{id}`), proxied by
+ * CubeAPI from CubeMaster. This is the same durable metering surface billing
+ * reads; the control plane uses its `compute` and `network` views for resource
+ * metrics instead of scraping Cubelet directly.
+ */
+export interface CubeMeteringHostSandboxMetrics {
+  availability: string
+  collected_at: string
+  cpu_usage_total_ns: number
+  cpu_user_total_ns?: number
+  cpu_system_total_ns?: number
+  cpu_throttled_total_ns?: number
+  cpu_limit_millicores?: number
+  memory_current_bytes: number
+  memory_limit_bytes?: number
+  memory_limit_unlimited?: boolean
+  memory_failures_total?: number
+}
+
+export interface CubeMeteringGuestWorkloadMetrics {
+  container_id?: string
+  availability: string
+  cumulative_available?: boolean
+  collected_at: string
+  epoch_generation?: number
+  epoch_started_at?: string
+  cpu_usage_total_ns: number
+  cpu_user_total_ns?: number
+  cpu_system_total_ns?: number
+  cpu_throttled_total_ns?: number
+  cpu_limit_millicores?: number
+  memory_current_bytes: number
+  memory_peak_bytes?: number
+  memory_limit_bytes?: number
+  memory_limit_unlimited?: boolean
+  memory_failures_total?: number
+}
+
+export interface CubeMeteringCompute {
+  sandbox_id: string
+  state?: string
+  labels?: Record<string, string>
+  host_sandbox?: CubeMeteringHostSandboxMetrics
+  guest_workload?: CubeMeteringGuestWorkloadMetrics
+}
+
+export interface CubeMeteringNetwork {
+  sandbox_id?: string
+  sandbox_ip?: string
+  unattributed?: boolean
+  ingress_bytes?: number
+  egress_bytes?: number
+  ingress_packets?: number
+  egress_packets?: number
+  ingress_drop_bytes?: number
+  egress_drop_bytes?: number
+  ingress_drop_packets?: number
+  egress_drop_packets?: number
+  snat_alloc_failures?: number
+}
+
+export interface CubeMeteringStorage {
+  basis?: string
+  allocated_bytes?: number
+  measured_rootfs_bytes?: number
+  measured_exclusive_bytes?: number
+  measured_shared_bytes?: number
+  total_billable_bytes?: number
+}
+
+/** One sandbox's runtime metering view. Unknown fields are ignored. */
+export interface CubeMeteringSandboxView {
+  sandbox_id: string
+  subject?: string
+  tenant_id?: string
+  project_id?: string
+  unattributed?: boolean
+  template_id?: string
+  instance_type?: string
+  node_id?: string
+  node_ip?: string
+  state?: string
+  allocated_cpu_milli?: number
+  allocated_memory_mb?: number
+  declared_disk_size_mb?: number
+  metadata?: Record<string, string>
+  compute?: CubeMeteringCompute
+  network?: CubeMeteringNetwork
+  storage?: CubeMeteringStorage
+}
+
+export interface CubeMeteringFleetResponse {
+  summary?: Record<string, number>
+  sandboxes: CubeMeteringSandboxView[]
+  next_cursor?: string
+  has_more: boolean
+  blind_nodes?: string[]
+}
+
+export interface CubeMeteringFleetQuery {
+  cursor?: string
+  limit?: number
+  state?: string
+  tenantId?: string
+  projectId?: string
+  subject?: string
+  includeTerminated?: boolean
+}
+
 /** `models::SnapshotInfo` — 201 body of `POST /sandboxes/{id}/snapshots`. */
 export interface CubeSnapshotInfo {
   mode?: 'full' | 'fs-only'
@@ -851,6 +962,53 @@ export class CubeApiClient {
     const raw = await this.send({ method: 'GET', path: `/sandboxes/${encodeURIComponent(sandboxId)}/exposed-ports/${port}`,
       timeoutMs: this.requestTimeoutMs, expect: [200] })
     return this.parse(raw, 'GET /sandboxes/{id}/exposed-ports/{port}')
+  }
+
+  /**
+   * One sandbox's runtime metering view. A 404 means the runtime has no state
+   * row for the id; an authenticated/transport failure propagates as an AppError.
+   */
+  async getMeteringSandbox(sandboxId: string): Promise<CubeMeteringSandboxView | undefined> {
+    const raw = await this.send({
+      method: 'GET',
+      path: `/v1/metering/sandboxes/${encodeURIComponent(sandboxId)}`,
+      timeoutMs: this.requestTimeoutMs,
+      expect: [200, 404],
+    })
+    if (raw.status === 404) return undefined
+    const view = this.parse<CubeMeteringSandboxView>(raw, `GET /v1/metering/sandboxes/${sandboxId}`)
+    if (!view || typeof view !== 'object' || typeof view.sandbox_id !== 'string') {
+      throw new AppError(502, 'upstream_error', 'CubeAPI returned a malformed metering sandbox view.')
+    }
+    return view
+  }
+
+  /** One page of the runtime fleet metering view. */
+  async getMeteringFleet(query: CubeMeteringFleetQuery = {}): Promise<CubeMeteringFleetResponse> {
+    const raw = await this.send({
+      method: 'GET',
+      path: '/v1/metering/fleet',
+      query: {
+        ...(query.cursor === undefined ? {} : { cursor: query.cursor }),
+        ...(query.limit === undefined ? {} : { limit: query.limit }),
+        ...(query.state === undefined ? {} : { state: query.state }),
+        ...(query.tenantId === undefined ? {} : { tenant_id: query.tenantId }),
+        ...(query.projectId === undefined ? {} : { project_id: query.projectId }),
+        ...(query.subject === undefined ? {} : { subject: query.subject }),
+        ...(query.includeTerminated === undefined ? {} : { include_terminated: String(query.includeTerminated) }),
+      },
+      timeoutMs: this.requestTimeoutMs,
+      expect: [200],
+    })
+    const page = this.parse<Partial<CubeMeteringFleetResponse>>(raw, 'GET /v1/metering/fleet')
+    if (!page || !Array.isArray(page.sandboxes)) {
+      throw new AppError(502, 'upstream_error', 'CubeAPI returned a malformed metering fleet response.')
+    }
+    return {
+      ...page,
+      sandboxes: page.sandboxes,
+      has_more: page.has_more === true,
+    }
   }
 
   async listSandboxInventory(): Promise<CubeNativeSandboxInfo[]> {

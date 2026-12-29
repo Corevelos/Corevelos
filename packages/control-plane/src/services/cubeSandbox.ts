@@ -160,6 +160,7 @@ import type { AuthActor } from '../ports/auth.js'
 import type {
   CreateTemplateRequest,
   CubeApiClient,
+  CubeMeteringSandboxView,
   CubeSandboxDetail,
   CubeSandboxLogEntry,
   CubeTemplateBuildJob,
@@ -181,11 +182,12 @@ import {
   type OrphanSweepResult,
 } from './orphanReaper.js'
 import {
-  GUEST_METRICS_SCRIPT,
-  GUEST_METRICS_TIMEOUT_MS,
-  parseGuestMetrics,
-} from './guestMetrics.js'
-import { CubeletScraper, CpuRateTracker } from './cubeletMetrics.js'
+  MeteringCpuRateTracker,
+  buildSandboxMetrics,
+  extractMeteringComputeSample,
+  meteringEffectiveCpuCores,
+  type MeteringMetricsSource,
+} from './meteringMetrics.js'
 import {
   ANTI_MINING_DENY_TARGETS,
   containsDirectMiningCommand,
@@ -793,13 +795,6 @@ export interface CubeSandboxServiceOptions {
    * permanently graduates the user out of automatic Quickstart.
    */
   onboarding?: OnboardingTracker
-  /**
-   * Host-side Cubelet resource-metrics scraper for `source: 'host'`. Omitted means one
-   * built from `cubeletMetricsPort` / `cubeletMetricsTimeoutMs` (`:9998`); tests pass a scraper pointed at a double.
-   */
-  cubeletScraper?: CubeletScraper
-  cubeletMetricsPort?: number
-  cubeletMetricsTimeoutMs?: number
   /** Fallback preview domain when live sandbox info omits it (defaults to `localhost:3000`). */
   e2bDomain?: string
   /** HMAC signing secret for `cvp_...` preview tokens and `cvs_...` scoped browser tokens. */
@@ -1489,9 +1484,8 @@ export class CubeSandboxService {
   private readonly startAdmission: SandboxStartAdmission | undefined
   private readonly cubeApi: CubeApiClient
   private readonly log: FastifyBaseLogger
-  private readonly cubeletScraper: CubeletScraper
-  /** Per-sandbox CPU-counter baselines for the host-source rate. In-memory and ephemeral. */
-  private readonly cpuRate = new CpuRateTracker()
+  /** Per-sandbox CPU-counter baselines for runtime metering rates. In-memory and ephemeral. */
+  private readonly cpuRate = new MeteringCpuRateTracker()
   private readonly cpuAbuse = new SustainedCpuAbuseTracker()
   private readonly cpuReviewLoggedAt = new Map<string, number>()
   private defaultTemplate: string
@@ -1657,12 +1651,6 @@ export class CubeSandboxService {
     )
     this.cubeApi = options.cubeApi
     this.log = options.logger
-    this.cubeletScraper =
-      options.cubeletScraper ??
-      new CubeletScraper({
-        port: options.cubeletMetricsPort ?? 9998,
-        timeoutMs: options.cubeletMetricsTimeoutMs ?? 3_000,
-      })
     this.defaultTemplate = options.defaultTemplate ?? 'base'
     this.defaultVolumeDriver = options.defaultVolumeDriver
     this.defaultStorageBackend = defaultStorageBackendFromEnvironment(
@@ -5837,14 +5825,17 @@ export class CubeSandboxService {
   }
 
   /**
-   * Checks running non-builder sandboxes against host cgroup CPU & network
-   * metrics once per node per sweep tick.
+   * Checks running non-builder sandboxes against runtime metering CPU/network
+   * counters once per sweep tick.
    *
    * - Free-tier sandboxes sustaining >=90% CPU with negligible ingress for >=5m
    *   are automatically paused (preserving disk state) so crypto-miners cannot
    *   starve small compute nodes.
    * - Paid sandboxes are never auto-paused; they emit a rate-limited operator
    *   review warning instead.
+   *
+   * Uses the same `/v1/metering/fleet` API as billing metering; no node-local
+   * Cubelet scrape is needed and the sweep works across every metered node.
    */
   private async sweepSustainedCpuAbuse(nowMs: number, result: IdleSweepResult): Promise<void> {
     const running = [...this.sandboxes.values()].filter(
@@ -5852,98 +5843,87 @@ export class CubeSandboxService {
     )
     if (running.length === 0) return
 
-    interface Candidate {
-      record: SandboxRecord
-      node: string
-      cpuCount: number | undefined
-    }
-    const candidatesByNode = new Map<string, Candidate[]>()
-    for (const record of running) {
-      const info = await this.driver.getInfo(record.sandboxId).catch(() => undefined)
-      if (!info || info.state !== 'running' || info.metadata.corevelosHostedRelease) continue
-      const detail =
-        info.nativeResources === undefined
-          ? await this.cubeApi.getSandboxDetail(record.sandboxId).catch(() => undefined)
-          : undefined
-      const node = info.nativeResources?.clientId ?? detail?.clientID
-      if (!node) continue
-      const cpuMilli = info.nativeResources?.cpuMilli ?? detail?.cpuMilli
-      const cpuCount = info.cpuCount ?? (typeof cpuMilli === 'number' ? cpuMilli / 1_000 : undefined)
-      const list = candidatesByNode.get(node) ?? []
-      list.push({ record, node, cpuCount })
-      candidatesByNode.set(node, list)
-    }
-
-    for (const [node, candidates] of candidatesByNode.entries()) {
-      const [samples, networkSamples] = await Promise.all([
-        this.cubeletScraper.scrapeNode(node, 'guest-workload').catch(() => undefined),
-        this.cubeletScraper.scrapeNetwork(node).catch(() => undefined),
-      ])
-      if (!samples || samples.size === 0) continue
-
-      for (const { record, cpuCount } of candidates) {
-        const sample = samples.get(record.sandboxId)
-        const effectiveCpuLimit = sample?.cpuLimitCores ?? cpuCount
-        if (!sample || !effectiveCpuLimit) continue
-        const endpoint = await this.cubeApi.getExposedPort(record.sandboxId, 49983).catch(() => undefined)
-        const network =
-          endpoint?.sandboxID === record.sandboxId && endpoint.sandboxIP
-            ? networkSamples?.get(endpoint.sandboxIP)
-            : undefined
-        const verdict = this.cpuAbuse.record({
-          sample,
-          allocatedCores: effectiveCpuLimit,
-          ...(network === undefined ? {} : { network }),
-          nowMs,
+    const views = new Map<string, CubeMeteringSandboxView>()
+    try {
+      let cursor: string | undefined
+      for (let page = 0; page < 100; page += 1) {
+        const fleet = await this.cubeApi.getMeteringFleet({
+          state: 'running',
+          limit: 1_000,
+          ...(cursor === undefined ? {} : { cursor }),
         })
-        if (!verdict.flagged) continue
+        for (const view of fleet.sandboxes) views.set(view.sandbox_id, view)
+        if (!fleet.has_more) break
+        if (fleet.next_cursor === undefined || fleet.next_cursor === cursor) {
+          this.log.warn({ page }, 'runtime metering fleet pagination did not advance')
+          break
+        }
+        cursor = fleet.next_cursor
+      }
+    } catch (error) {
+      this.log.warn({ err: error }, 'runtime metering fleet request failed for CPU abuse sweep')
+      return
+    }
 
-        const subject = record.organizationId ?? record.ownerSub
-        const startClass = (await this.billing.startClassFor?.(subject)) ?? 'paid'
-        if (startClass === 'free') {
-          try {
-            await this.pauseRecordInternal(record, 'sustained_cpu_abuse')
-            this.cpuAbuse.forget(record.sandboxId)
-            result.paused.push(record.sandboxId)
-            this.audit.record(
-              {
-                sub: record.ownerSub,
-                ...(record.organizationId ? { organizationId: record.organizationId } : {}),
-                claims: { sub: record.ownerSub },
-              },
-              {
-                action: 'sandbox.paused_cpu_abuse',
-                resourceType: 'sandbox',
-                resourceId: record.sandboxId,
-                details: {
-                  reason: verdict.reason,
-                  utilization: verdict.utilization,
-                  sustainedMs: verdict.sustainedMs,
-                },
-              },
-            )
-            this.log.warn(
-              {
-                sandboxId: record.sandboxId,
-                subject,
+    for (const record of running) {
+      const view = views.get(record.sandboxId)
+      if (
+        !view ||
+        view.state !== 'running' ||
+        view.metadata?.corevelosHostedRelease ||
+        record.metadata?.corevelosHostedRelease
+      ) {
+        continue
+      }
+      const sample = extractMeteringComputeSample(view, 'guest-workload')
+      if (
+        !sample ||
+        sample.availability !== 'available' ||
+        !sample.cumulativeAvailable ||
+        sample.cpuUsageTotalNs === undefined
+      ) {
+        continue
+      }
+      const effectiveCpuLimit = meteringEffectiveCpuCores(view, 'guest-workload', sample)
+      if (effectiveCpuLimit === undefined || effectiveCpuLimit <= 0) continue
+      const ingressBytes =
+        view.network?.unattributed === true ? undefined : view.network?.ingress_bytes
+      const network =
+        typeof ingressBytes === 'number' && Number.isFinite(ingressBytes) && ingressBytes >= 0
+          ? { ingressBytes }
+          : undefined
+      const verdict = this.cpuAbuse.record({
+        sample: { sandboxId: record.sandboxId, cpuUsageSeconds: sample.cpuUsageTotalNs / 1e9 },
+        allocatedCores: effectiveCpuLimit,
+        ...(network === undefined ? {} : { network }),
+        nowMs,
+      })
+      if (!verdict.flagged) continue
+
+      const subject = record.organizationId ?? record.ownerSub
+      const startClass = (await this.billing.startClassFor?.(subject)) ?? 'paid'
+      if (startClass === 'free') {
+        try {
+          await this.pauseRecordInternal(record, 'sustained_cpu_abuse')
+          this.cpuAbuse.forget(record.sandboxId)
+          result.paused.push(record.sandboxId)
+          this.audit.record(
+            {
+              sub: record.ownerSub,
+              ...(record.organizationId ? { organizationId: record.organizationId } : {}),
+              claims: { sub: record.ownerSub },
+            },
+            {
+              action: 'sandbox.paused_cpu_abuse',
+              resourceType: 'sandbox',
+              resourceId: record.sandboxId,
+              details: {
+                reason: verdict.reason,
                 utilization: verdict.utilization,
                 sustainedMs: verdict.sustainedMs,
               },
-              'auto-paused free-tier sandbox after sustained high CPU with low ingress',
-            )
-          } catch (error) {
-            result.errors += 1
-            this.log.warn(
-              { sandboxId: record.sandboxId, err: error },
-              'failed to auto-pause sandbox flagged for sustained CPU abuse',
-            )
-          }
-        } else if (nowMs - (this.cpuReviewLoggedAt.get(record.sandboxId) ?? 0) > 600_000) {
-          if (this.cpuReviewLoggedAt.size >= 4096) {
-            const oldest = this.cpuReviewLoggedAt.keys().next().value
-            if (oldest !== undefined) this.cpuReviewLoggedAt.delete(oldest)
-          }
-          this.cpuReviewLoggedAt.set(record.sandboxId, nowMs)
+            },
+          )
           this.log.warn(
             {
               sandboxId: record.sandboxId,
@@ -5951,9 +5931,30 @@ export class CubeSandboxService {
               utilization: verdict.utilization,
               sustainedMs: verdict.sustainedMs,
             },
-            'Sustained workload CPU with low ingress on paid sandbox requires operator review',
+            'auto-paused free-tier sandbox after sustained high CPU with low ingress',
+          )
+        } catch (error) {
+          result.errors += 1
+          this.log.warn(
+            { sandboxId: record.sandboxId, err: error },
+            'failed to auto-pause sandbox flagged for sustained CPU abuse',
           )
         }
+      } else if (nowMs - (this.cpuReviewLoggedAt.get(record.sandboxId) ?? 0) > 600_000) {
+        if (this.cpuReviewLoggedAt.size >= 4096) {
+          const oldest = this.cpuReviewLoggedAt.keys().next().value
+          if (oldest !== undefined) this.cpuReviewLoggedAt.delete(oldest)
+        }
+        this.cpuReviewLoggedAt.set(record.sandboxId, nowMs)
+        this.log.warn(
+          {
+            sandboxId: record.sandboxId,
+            subject,
+            utilization: verdict.utilization,
+            sustainedMs: verdict.sustainedMs,
+          },
+          'Sustained workload CPU with low ingress on paid sandbox requires operator review',
+        )
       }
     }
   }
@@ -6471,161 +6472,83 @@ export class CubeSandboxService {
     return { pid, bytesSent: Buffer.byteLength(body.data, 'utf8'), stdinClosed: body.eof }
   }
 
-  // ── Metrics (stage S3 item 8) ───────────────────────────────────────────
+  // ── Metrics ─────────────────────────────────────────────────────────────
 
   /**
-   * One resource-usage sample, read out of the guest's own `/proc`.
+   * One resource-usage sample, read from Corevelos-runtime's metering API
+   * (`GET /v1/metering/sandboxes/{id}`) — the same source billing metering uses.
    *
-   * There is no metrics route to proxy — CubeAPI answers 404 for one — so this runs
-   * a script in the sandbox and parses what it prints. That is worth being explicit
-   * about at the seam: this call costs a command in the guest and takes about as long
-   * as the CPU sampling window, so it is a *poll*, not a subscription, and the route
-   * documents it as such.
-   *
-   * It also *wakes a paused guest*, because running a command is precisely what
-   * resumes one — confirmed live: sampling a paused sandbox answered 200 with fresh
-   * numbers rather than failing. That is not a bug to fix at this layer (refusing
-   * would make a poll fail on a sandbox that is about to be used anyway), but it is
-   * a caveat the route documents, and the reason the console must not poll metrics
-   * for a sandbox it is showing as paused.
-   *
-   * A guest that answers with a non-zero exit or empty output is not an error here.
-   * The parser returns whatever it could read and names the rest in `unavailable`,
-   * which is the difference between a gauge that says "unknown" and one that says
-   * zero. Only a failure to reach the guest at all propagates.
+   * `host` (default) reads the host-sandbox cgroup counters; `guest-workload` reads
+   * the guest workload container cgroup counters. Both are collected outside the
+   * guest, cost no guest compute and never wake a paused sandbox. CPU is cumulative
+   * nanoseconds and becomes a percentage only once two distinct runtime collection
+   * samples have landed, so the first reading carries no `cpu.usedPct`. Memory is
+   * point-in-time from the selected cgroup. Measurements the runtime cannot provide
+   * are named in `unavailable`, never reported as zero.
    */
   async getMetrics(
     user: AuthenticatedUser,
     sandboxId: string,
-    source: 'host' | 'guest' | 'guest-workload' = 'guest',
+    source: MeteringMetricsSource = 'host',
   ): Promise<SandboxMetrics> {
-    if (source === 'host' || source === 'guest-workload') {
-      await this.assertOwnedSandbox(user, sandboxId)
-      return this.getHostMetrics(sandboxId, source)
-    }
-    const record = await this.assertOwnedSandboxBudget(user, sandboxId)
-    if (record.state === 'paused') {
-      await this.ensureRunningForTraffic(record)
-    }
-
     const startedAt = Date.now()
-    const result = await this.driver.runCommand(sandboxId, {
-      command: GUEST_METRICS_SCRIPT,
-      timeoutMs: GUEST_METRICS_TIMEOUT_MS,
-    })
-    if (result.exitCode !== 0) {
-      // Logged, not thrown: the script exits 0 on every path it controls, so a
-      // non-zero code means something about this guest is unusual and worth
-      // knowing, while the sample it managed to print is still worth returning.
-      this.log.warn(
-        { sandboxId, exitCode: result.exitCode, stderr: result.stderr.slice(0, 500) },
-        'guest metrics script exited non-zero',
-      )
+    await this.assertOwnedSandbox(user, sandboxId)
+    let view: CubeMeteringSandboxView | undefined
+    try {
+      view = await this.cubeApi.getMeteringSandbox(sandboxId)
+    } catch (error) {
+      this.log.warn({ sandboxId, source, err: error }, 'runtime metering request failed for sandbox metrics')
+      throw error
     }
-    return {
-      sandboxId,
-      source: 'guest',
-      sampledAt: new Date().toISOString(),
-      durationMs: Date.now() - startedAt,
-      ...parseGuestMetrics(result.stdout),
+    if (view === undefined) {
+      throw upstreamUnavailable('The runtime has no metering record for this sandbox yet.', 5)
     }
-  }
-
-  /**
-   * Resource usage from Cubelet's host-side cgroup counters, not the guest.
-   *
-   * Reads nothing inside the sandbox: the allocation (the denominators) comes from the
-   * CubeAPI describe this control plane can already do, and CPU/memory come from a scrape
-   * of the node's `:9998` endpoint. So it costs no guest compute and never wakes a paused
-   * sandbox — a paused one simply stops exporting, which arrives as absent CPU/memory
-   * named in `unavailable`, never as zero.
-   *
-   * CPU is a counter, so the first sample after sampling begins has no `usedPct`; it fills
-   * in once a second scrape lands a window later. Disk, load and processes are not in this
-   * feed at all and are always named `unavailable` — the guest source is the one that has
-   * them.
-   */
-  private async getHostMetrics(sandboxId: string, source: 'host' | 'guest-workload' = 'host'): Promise<SandboxMetrics> {
-    const startedAt = Date.now()
-    const info = await this.driver.getInfo(sandboxId).catch(() => undefined)
-    const detail = info?.nativeResources === undefined
-      ? await this.cubeApi.getSandboxDetail(sandboxId).catch(() => undefined)
-      : undefined
-    const cpuMilli = info?.nativeResources?.cpuMilli ?? detail?.cpuMilli
-    const cpuCount = info?.cpuCount ?? (typeof cpuMilli === 'number' ? cpuMilli / 1_000 : undefined)
-    let memTotalMiB = info?.memoryMB
-    const node = info?.nativeResources?.clientId ?? detail?.clientID
-
-    const unavailable: string[] = ['disk', 'load', 'processCount', 'uptimeSeconds']
-    const [samples, endpoint, networkSamples] = node ? await Promise.all([
-      this.cubeletScraper.scrapeNode(node, source),
-      this.cubeApi.getExposedPort(sandboxId, 49983).catch(() => undefined),
-      this.cubeletScraper.scrapeNetwork(node),
-    ]) : [undefined, undefined, undefined]
-    const sample = samples?.get(sandboxId)
-    const network = endpoint?.sandboxID === sandboxId && endpoint.sandboxIP
-      ? networkSamples?.get(endpoint.sandboxIP) : undefined
-    if (network === undefined) unavailable.push('network')
-    const atMs = Date.now()
-    const effectiveCpuLimit = source === 'guest-workload' ? sample?.cpuLimitCores ?? cpuCount : cpuCount
-    if (this.miningPoolBlockEnabled && sample && effectiveCpuLimit && source === 'guest-workload') {
-      const verdict = this.cpuAbuse.record({ sample, allocatedCores: effectiveCpuLimit, network, nowMs: atMs })
-      if (verdict.flagged && atMs - (this.cpuReviewLoggedAt.get(sandboxId) ?? 0) > 600_000) {
-        if (this.cpuReviewLoggedAt.size >= 4096) {
-          const oldest = this.cpuReviewLoggedAt.keys().next().value
-          if (oldest !== undefined) this.cpuReviewLoggedAt.delete(oldest)
-        }
-        this.cpuReviewLoggedAt.set(sandboxId, atMs)
-        this.log.warn({ sandboxId, utilization: verdict.utilization, sustainedMs: verdict.sustainedMs },
-          'Sustained workload CPU with low ingress requires operator review; no automatic suspension')
-      }
-    }
-    if (source === 'guest-workload' && sample?.memoryLimitBytes !== undefined) memTotalMiB = sample.memoryLimitBytes / (1024 * 1024)
-
-    const cpu: { count?: number; usedPct?: number } = {}
-    if (cpuCount !== undefined && cpuCount >= 1) cpu.count = Math.trunc(cpuCount)
-
-    const memory: { totalMiB?: number; usedMiB?: number; usedPct?: number } = {}
-    if (memTotalMiB !== undefined) memory.totalMiB = memTotalMiB
-
-    let sampleWindowMs = 0
-    if (sample === undefined) {
-      // Not exporting: paused, gone, or no sample has landed yet. Both measurements are
-      // genuinely unknown — say so rather than draw a zero.
-      unavailable.push('cpu.usedPct', 'memory')
-    } else {
-      const { cores, windowMs } = this.cpuRate.update(source === 'host' ? sandboxId : source + ':' + sandboxId, atMs, sample.cpuUsageSeconds, sample.metricsEpochStart)
-      if (cores !== undefined && effectiveCpuLimit !== undefined && effectiveCpuLimit > 0) {
-        cpu.usedPct = clampPercent((cores / effectiveCpuLimit) * 100)
-        sampleWindowMs = windowMs
-      } else {
-        // A rate cannot be formed yet (first sample / just after a reset), or we have no
-        // allocation to divide by.
-        unavailable.push('cpu.usedPct')
-      }
-      if (sample.memoryCurrentBytes !== undefined) {
-        memory.usedMiB = round1(sample.memoryCurrentBytes / (1024 * 1024))
-        if (memTotalMiB !== undefined && memTotalMiB > 0) {
-          memory.usedPct = clampPercent((memory.usedMiB / memTotalMiB) * 100)
-        }
-      } else {
-        unavailable.push('memory')
-      }
-    }
-
-    return {
+    const nowMs = Date.now()
+    const metrics = buildSandboxMetrics({
       sandboxId,
       source,
-      sampledAt: new Date().toISOString(),
-      sampleWindowMs,
-      durationMs: Date.now() - startedAt,
-      cpu,
-      memory,
-      ...(network === undefined ? {} : { network }),
-      // The host feed measures no filesystem; the path names the frame honestly.
-      disk: { path: '/' },
-      unavailable,
+      view,
+      cpuRates: this.cpuRate,
+      startedAtMs: startedAt,
+      nowMs,
+    })
+    if (this.miningPoolBlockEnabled && source === 'guest-workload' && view.state === 'running') {
+      const sample = extractMeteringComputeSample(view, source)
+      if (
+        sample &&
+        sample.availability === 'available' &&
+        sample.cumulativeAvailable &&
+        sample.cpuUsageTotalNs !== undefined
+      ) {
+        const effectiveCpuLimit = meteringEffectiveCpuCores(view, source, sample)
+        if (effectiveCpuLimit !== undefined && effectiveCpuLimit > 0) {
+          const ingressBytes =
+            view.network?.unattributed === true ? undefined : view.network?.ingress_bytes
+          const network =
+            typeof ingressBytes === 'number' && Number.isFinite(ingressBytes) && ingressBytes >= 0
+              ? { ingressBytes }
+              : undefined
+          const verdict = this.cpuAbuse.record({
+            sample: { sandboxId, cpuUsageSeconds: sample.cpuUsageTotalNs / 1e9 },
+            allocatedCores: effectiveCpuLimit,
+            ...(network === undefined ? {} : { network }),
+            nowMs,
+          })
+          if (verdict.flagged && nowMs - (this.cpuReviewLoggedAt.get(sandboxId) ?? 0) > 600_000) {
+            if (this.cpuReviewLoggedAt.size >= 4096) {
+              const oldest = this.cpuReviewLoggedAt.keys().next().value
+              if (oldest !== undefined) this.cpuReviewLoggedAt.delete(oldest)
+            }
+            this.cpuReviewLoggedAt.set(sandboxId, nowMs)
+            this.log.warn(
+              { sandboxId, utilization: verdict.utilization, sustainedMs: verdict.sustainedMs },
+              'Sustained workload CPU with low ingress requires operator review; no automatic suspension',
+            )
+          }
+        }
+      }
     }
+    return metrics
   }
 
   /**
@@ -7138,7 +7061,7 @@ export class CubeSandboxService {
    * the hour it thinks it bought is exactly how a sandbox dies mid-job.
    *
    * Works on a paused sandbox and leaves it paused: this is a host-side write and a
-   * read, so unlike `/metrics` it never runs a command in the guest to find out.
+   * read, so it never runs a command in the guest to find out.
    */
   async refreshSandbox(
     user: AuthenticatedUser,

@@ -548,8 +548,6 @@ export async function createOssApp(opts: CreateOssAppOptions = {}) {
       logger: app.log,
       ...(warmPool === undefined ? {} : { warmPool }),
       miningPoolBlockEnabled: config.SANDBOX_MINING_POOL_BLOCK_ENABLED,
-      cubeletMetricsPort: config.CUBELET_METRICS_PORT,
-      cubeletMetricsTimeoutMs: config.CUBELET_METRICS_TIMEOUT_MS,
       defaultTemplate: effectiveDefaultTemplate,
       ...(config.VOLUME_DEFAULT_DRIVER === undefined ? {} : { defaultVolumeDriver: config.VOLUME_DEFAULT_DRIVER }),
       ...(config.VOLUME_ALLOWED_DRIVERS === undefined ? {} : { allowedVolumeDrivers: config.VOLUME_ALLOWED_DRIVERS }),

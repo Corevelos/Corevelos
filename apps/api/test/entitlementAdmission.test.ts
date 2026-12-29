@@ -111,7 +111,9 @@ test('control-plane policy hooks enforce active limits on resume/auto-wake, reje
     })
     assert.equal(snapDenied.statusCode, 402)
 
-    // 3. Pause sb1, create sb2 (now at 1/1 active), then try to bypass via resume, auto-wake exec, or guest metrics
+    // 3. Pause sb1, create sb2 (now at 1/1 active), then try to bypass via resume, auto-wake exec,
+    //    or a metrics poll. Metrics is now metering-backed and pause-safe: it must not wake sb1
+    //    or consume an active slot.
     const paused = await app.inject({ method: 'POST', url: `/api/v1/sandboxes/${sb1}/pause`, headers })
     assert.equal(paused.statusCode, 200)
 
@@ -142,13 +144,25 @@ test('control-plane policy hooks enforce active limits on resume/auto-wake, reje
     })
     assert.equal(wakeBlocked.statusCode, 429)
 
-    // Guest metrics poll on paused VM with autoResume=true must ALSO respect maxActiveMachines
-    const metricsBlocked = await app.inject({
+    // Metrics poll on a paused VM is served from runtime metering and must NEVER wake it.
+    cube.metering.set(sb1, {
+      sandbox_id: sb1,
+      state: 'paused',
+      allocated_cpu_milli: 1_000,
+      allocated_memory_mb: 1_024,
+      compute: { sandbox_id: sb1, state: 'paused' },
+    })
+    const metricsPaused = await app.inject({
       method: 'GET',
-      url: `/api/v1/sandboxes/${sb1}/metrics?source=guest`,
+      url: `/api/v1/sandboxes/${sb1}/metrics`,
       headers,
     })
-    assert.equal(metricsBlocked.statusCode, 429)
+    assert.equal(metricsPaused.statusCode, 200, metricsPaused.body)
+    const pausedMetrics = metricsPaused.json() as { source: string; unavailable: string[] }
+    assert.equal(pausedMetrics.source, 'host')
+    assert.ok(pausedMetrics.unavailable.includes('cpu.usedPct'))
+    assert.ok(pausedMetrics.unavailable.includes('memory'))
+    assert.equal((await driver.getInfo(sb1)).state, 'paused')
 
     // 4. Fork also rejects reserved metadata keys
     maxActive = 4

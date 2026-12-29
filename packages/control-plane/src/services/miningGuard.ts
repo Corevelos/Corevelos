@@ -1,5 +1,4 @@
 import type { SandboxNetworkPolicy } from '@corevelos/contract'
-import type { HostSandboxSample, NetworkSample } from './cubeletMetrics.js'
 
 /** Common crypto-mining Stratum TCP ports blocked or flagged on trial sandboxes. */
 export const STRATUM_PORTS = [3333, 4444, 5555, 7777, 8333, 8888, 9999, 14433, 14444, 45560] as const
@@ -98,6 +97,17 @@ interface TrackedSandbox {
   highSinceMs: number | null
 }
 
+/** Minimal cumulative CPU sample consumed by the abuse tracker. */
+export interface CpuAbuseSample {
+  sandboxId: string
+  cpuUsageSeconds: number
+}
+
+/** Minimal cumulative network sample consumed by the abuse tracker. */
+export interface CpuAbuseNetworkSample {
+  ingressBytes?: number
+}
+
 /**
  * Tracks consecutive host cgroup samples to detect crypto-miners running at >=90%
  * allocated CPU with negligible HTTP/ingress traffic over a sustained window.
@@ -120,9 +130,9 @@ export class SustainedCpuAbuseTracker {
   private get maxIdleIngressBytesPerMin() { return this.options.maxIdleIngressBytesPerMin ?? 64 * 1024 }
 
   record(input: {
-    sample: HostSandboxSample
+    sample: CpuAbuseSample
     allocatedCores: number
-    network?: NetworkSample
+    network?: CpuAbuseNetworkSample
     nowMs: number
   }): CpuAbuseVerdict {
     const { sample, allocatedCores, network, nowMs } = input

@@ -706,12 +706,12 @@ const CORE_TOOLS: readonly CoreToolDef[] = [
   // ── Observability & networking ───────────────────────────────────────────
   {
     name: 'get_sandbox_metrics',
-    description: 'Read CPU, memory, disk, and process metrics for a sandbox. Defaults to guest-workload (node counters, never wakes a paused VM).',
+    description: 'Read sandbox CPU and memory metrics from runtime metering. Defaults to host (host-sandbox cgroup counters); guest-workload selects the workload container cgroup. Neither runs in the guest or wakes a paused VM; CPU needs two collection samples to form a rate.',
     readOnly: true,
     profiles: ['agent', 'sandbox', 'full'],
     inputSchema: {
       sandboxId: z.string().min(1),
-      source: z.enum(['guest-workload', 'host', 'guest']).optional(),
+      source: z.enum(['host', 'guest-workload']).optional(),
     },
     run: (args, callApi) => {
       const qs = typeof args.source === 'string' ? `?source=${encodeURIComponent(args.source)}` : ''

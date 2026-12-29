@@ -479,9 +479,9 @@ export const coreApi = {
     }),
 
   // ── Observability ───────────────────────────────────────────────────────
-  // Default to the host source: Cubelet's cgroup counters, read outside the guest, so a
-  // metrics panel left open costs no guest compute and never wakes a paused sandbox.
-  metrics: (sandboxId: string, source: 'host' | 'guest' | 'guest-workload' = 'host', signal?: AbortSignal) =>
+  // Default to the host source: runtime metering cgroup counters, read outside the
+  // guest, so a metrics panel left open costs no guest compute and never wakes a paused sandbox.
+  metrics: (sandboxId: string, source: 'host' | 'guest-workload' = 'host', signal?: AbortSignal) =>
     apiRequest(SandboxMetricsSchema, {
       path: sandboxPath(sandboxId, `/metrics?source=${source}`),
       signal,

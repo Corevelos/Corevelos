@@ -1,11 +1,12 @@
 import { z } from 'zod'
 
 /**
- * One sandbox's resource sample. `guest` executes a /proc/df sampler;
- * `host` and `guest-workload` read Cubelet exports without waking the VM.
- * Workload collection requires a compatible guest agent and enabled collector.
- * These sources measure different things and must have separate rate/history
- * baselines. Every measurement is optional: absent means unavailable, never zero.
+ * One sandbox's resource sample, built from Corevelos-runtime's metering API.
+ *
+ * `host` and `guest-workload` are the two runtime compute cgroup views. Neither
+ * runs anything inside the guest and neither wakes a paused sandbox. They measure
+ * different cgroups and keep separate CPU-rate baselines. Every measurement is
+ * optional: absent means unavailable, never zero.
  */
 
 const Percent = z.number().min(0).max(100)
@@ -13,12 +14,11 @@ const Percent = z.number().min(0).max(100)
 export const CpuMetricsSchema = z.object({
   count: z.number().int().positive().optional().describe('vCPUs the guest kernel can see.'),
   /**
-   * Busy time over `sampleWindowMs`, as a percentage of one CPU-second per CPU.
+   * Busy time over `sampleWindowMs`, as a percentage of the effective CPU limit.
    *
-   * Computed from two `/proc/stat` reads, so it is an average over the window and not an
-   * instant. A short window makes it coarse: at the usual 100 Hz tick a 250 ms window has
-   * only ~25 jiffies per CPU to divide, which is why this is reported to one decimal and
-   * no further.
+   * Computed from two cumulative cgroup CPU-counter samples, so it is an average over
+   * the window and not an instant. The first reading after sampling starts (or after
+   * an epoch reset) has no percentage and names `cpu.usedPct` in `unavailable`.
    */
   usedPct: Percent.optional(),
 })
@@ -26,11 +26,12 @@ export const CpuMetricsSchema = z.object({
 export const MemoryMetricsSchema = z.object({
   totalMiB: z.number().nonnegative().optional(),
   /**
-   * `MemTotal - MemAvailable`, which is what a person means by "used": page cache and
-   * reclaimable slab do not count, because the kernel will give them back under pressure.
-   * `MemFree` alone would make a healthy Linux guest look permanently full.
+   * Memory charged to the selected cgroup. For `host` this includes the VMM; for
+   * `guest-workload` it is the workload container's cgroup only. Total is the finite
+   * workload cgroup limit when present, otherwise the sandbox allocation.
    */
   usedMiB: z.number().nonnegative().optional(),
+  /** Not currently reported by runtime metering; kept for wire compatibility. */
   availableMiB: z.number().nonnegative().optional(),
   usedPct: Percent.optional(),
 })
@@ -57,27 +58,26 @@ export const LoadMetricsSchema = z.object({
 export const SandboxMetricsSchema = z.object({
   sandboxId: z.string(),
   /**
-   * Where the numbers came from, because the two sources are not interchangeable:
+   * Which runtime metering cgroup view the numbers came from. They are not
+   * interchangeable, so they keep separate CPU-rate baselines:
    *
-   * - `guest` — a script run inside the sandbox over envd (`/proc`, `df`). Everything
-   *   here (CPU, memory, disk, load, processes) but it costs a command in the guest and
-   *   **wakes a paused sandbox**.
-   * - `host` — Cubelet's cgroup counters scraped from the node, outside the guest. Free,
-   *   never wakes a paused sandbox, but CPU/memory only: disk, load and processes are not
-   *   exported and arrive in `unavailable`. Memory is the host cgroup charge (it includes
-   *   the VMM and is skewed by shared snapshot pages), and CPU is a rate across samples,
-   *   so the first reading after sampling starts carries no `cpu.usedPct`.
-   * - `guest-workload` — guest container cgroup counters, excluding management
-   *   processes. Collected through Cubelet without waking a paused guest. CPU
-   *   uses finite workload limits and resets its rate baseline on epoch changes.
+   * - `host` — the host-sandbox cgroup counters (includes the VMM). Memory is the
+   *   host cgroup charge, and CPU is a rate across runtime collection samples divided
+   *   by the sandbox allocation. The first reading carries no `cpu.usedPct`.
+   * - `guest-workload` — the guest workload container cgroup counters, excluding
+   *   management processes. CPU uses the finite workload limit when present and resets
+   *   its baseline on epoch changes.
+   *
+   * Neither source runs inside the guest, costs guest compute, or wakes a paused
+   * sandbox. Disk, load, process count and uptime are not exposed by runtime metering
+   * and arrive in `unavailable`.
    */
-  source: z.enum(['host', 'guest', 'guest-workload']),
+  source: z.enum(['host', 'guest-workload']),
   /** ISO-8601, from the control plane's clock — the guest's may not be synchronised. */
   sampledAt: z.string(),
   /**
-   * The window `cpu.usedPct` is averaged over. For `guest` it is the gap between two
-   * `/proc/stat` reads; for `host` it is the elapsed time between the two Cubelet counter
-   * samples the rate was formed from (`0` until a rate exists).
+   * The window `cpu.usedPct` is averaged over: the elapsed runtime collection time
+   * between the two counter samples the rate was formed from (`0` until a rate exists).
    */
   sampleWindowMs: z.number().int().nonnegative(),
   /** Round trip to the source and back, so a caller can tell a slow sandbox from a slow link. */
@@ -110,12 +110,12 @@ export const SandboxMetricsSchema = z.object({
 })
 
 /**
- * Which source `GET /sandboxes/{id}/metrics` should read.
+ * Which runtime metering cgroup view `GET /sandboxes/{id}/metrics` should read.
  *
- * `guest` is the default so existing callers keep the full `/proc` sample they already
- * receive; `host` is the cheap, pause-safe cgroup read that costs no guest compute. The
- * console asks for `host` explicitly.
+ * `host` is the default: the host-sandbox cgroup counters, read through runtime
+ * metering without touching the guest or waking a paused sandbox. `guest-workload`
+ * selects the workload container cgroup when finer attribution is needed.
  */
 export const SandboxMetricsQuerySchema = z.object({
-  source: z.enum(['host', 'guest', 'guest-workload']).default('guest'),
+  source: z.enum(['host', 'guest-workload']).default('host'),
 })

@@ -21,7 +21,6 @@ import { noopResourcePolicyHooks, type ResourcePolicyHooks } from '@corevelos/co
 import healthRoutes from '@corevelos/control-plane/routes/health.js'
 import { SandboxStartAdmission } from '@corevelos/control-plane/services/sandboxStartAdmission.js'
 import { containsDirectMiningCommand } from '@corevelos/control-plane/services/miningGuard.js'
-import { CubeletScraper } from '@corevelos/control-plane/services/cubeletMetrics.js'
 import {
   defaultStorageBackendFromEnvironment,
   isAlreadyRunningResumeConflict,
@@ -316,26 +315,44 @@ test('policy-enforced aggressive free cleanup, direct mining command block, and 
     return { ...info, cpuCount: 1, nativeResources: { clientId: '10.72.1.2', cpuMilli: 1000 } }
   }
   const cube = await startInMemoryCubeDouble(driver)
-  cube.client.getExposedPort = async (sandboxId: string) => ({
-    sandboxID: sandboxId,
-    sandboxIP: '10.99.0.5',
-    port: 49983,
-    protocol: 'tcp',
-    externalHost: '127.0.0.1',
-    externalPort: 49983,
-  }) as never
 
   let cpuSeconds = 0
-  const fakeScraper = {
-    scrapeNode: async (_node: string) =>
-      new Map(
-        (await driver.list()).map((sbx) => [
-          sbx.sandboxId,
-          { sandboxId: sbx.sandboxId, cpuUsageSeconds: cpuSeconds, cpuLimitCores: 1 },
-        ]),
-      ),
-    scrapeNetwork: async (_node: string) => new Map([['10.99.0.5', { ingressBytes: 1024 }]]),
-  } as unknown as CubeletScraper
+  const syncMetering = async () => {
+    for (const sbx of await driver.list()) {
+      cube.metering.set(sbx.sandboxId, {
+        sandbox_id: sbx.sandboxId,
+        state: sbx.state,
+        allocated_cpu_milli: 1_000,
+        allocated_memory_mb: 1_024,
+        compute: {
+          sandbox_id: sbx.sandboxId,
+          state: sbx.state,
+          guest_workload: {
+            container_id: 'guest',
+            availability: 'available',
+            cumulative_available: true,
+            collected_at: new Date().toISOString(),
+            epoch_generation: 1,
+            cpu_usage_total_ns: Math.round(cpuSeconds * 1e9),
+            cpu_limit_millicores: 1_000,
+            memory_current_bytes: 128 * 1024 * 1024,
+            memory_limit_bytes: 1_024 * 1024 * 1024,
+          },
+        },
+        network: {
+          sandbox_id: sbx.sandboxId,
+          ingress_bytes: 1_024,
+          egress_bytes: 0,
+          ingress_packets: 1,
+          egress_packets: 0,
+          ingress_drop_bytes: 0,
+          egress_drop_bytes: 0,
+          ingress_drop_packets: 0,
+          egress_drop_packets: 0,
+        },
+      })
+    }
+  }
 
   const policy: ResourcePolicyHooks = {
     ...noopResourcePolicyHooks,
@@ -363,7 +380,7 @@ test('policy-enforced aggressive free cleanup, direct mining command block, and 
     ownsDb: false,
     driver,
     cubeApi: cube.client,
-    serviceOverrides: { billing: policy, cubeletScraper: fakeScraper },
+    serviceOverrides: { billing: policy },
     logger: false,
   })
 
@@ -400,8 +417,9 @@ test('policy-enforced aggressive free cleanup, direct mining command block, and 
     // 3. Background CPU-abuse sweep auto-pauses free-tier sandbox after >=5m at >=90% CPU with low ingress.
     const baseMs = Date.now()
     for (let step = 0; step <= 11; step += 1) {
-      // 30s steps, 29s of CPU per 30s = 96.7% utilization; keep lastActivity fresh by stepping inside idleTimeout (<300s? wait: use 15s ticks so 22 ticks = 330s, or update lastActivity).
+      // 30s steps, 29s of CPU per 30s = 96.7% utilization.
       cpuSeconds += 29
+      await syncMetering()
       const tickMs = baseMs + step * 30_000
       // Keep the sandbox active on exec-activity check? No — even if idle, test CPU abuse by running a fresh sandbox with idleTimeout disabled (autoPause: false) OR simulate active exec!
       const sweep = await app.sandboxes.sweepIdleLifecycle(tickMs)
@@ -423,6 +441,7 @@ test('policy-enforced aggressive free cleanup, direct mining command block, and 
     const abuseStart = baseMs + 1_000_000
     for (let step = 0; step <= 12; step += 1) {
       cpuSeconds += 29
+      await syncMetering()
       const sweep = await app.sandboxes.sweepIdleLifecycle(abuseStart + step * 30_000)
       if (sweep.paused.includes(minerId)) {
         pausedByAbuse = true
