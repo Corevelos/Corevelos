@@ -13,7 +13,7 @@ minimumReleaseAgeExclude:
 
 overrides:
   '@e2b/code-interpreter@2.7.2>e2b': '2.53.1'
-  'e2b@2.53.1>tar': '8.0.4'
+  'e2b@2.53.1>tar': '8.1.5'
   '@fastify/websocket@11.3.8>ws': '8.23.1'
   'ws@^8': '8.23.1'
   'cross-spawn@^7': '7.1.1'
