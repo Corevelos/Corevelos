@@ -23,6 +23,7 @@ const DEFAULT_MAX_IDLE_MS = 12 * 60_000
 const DEFAULT_POOL_TIMEOUT_SECONDS = 1_800
 const MAINTENANCE_INTERVAL_MS = 60_000
 const MAX_CONCURRENT_FILLS = 2
+const STALE_REAP_SCHEDULE_FLOOR_MS = 1_000
 
 interface PooledSandbox {
   info: DriverSandboxInfo
@@ -39,6 +40,13 @@ export interface SandboxWarmPoolOptions {
   defaultAutoPause: boolean
   /** Max idle lifetime before an unclaimed pool VM is rotated (defaults to 12m). */
   maxIdleMs?: number
+  /**
+   * Minimum age a prior-boot warm-pool VM must reach before the startup sweep
+   * destroys it (defaults to maxIdleMs + two maintenance intervals). A rolling
+   * deploy briefly overlaps the still-serving previous instance, whose ready
+   * entries are younger than this grace and must not be reaped out from under it.
+   */
+  staleReapGraceMs?: number
   /** Upstream Cube timeout applied to idle pool VMs (defaults to 30m). */
   poolTimeoutSeconds?: number
   /** Optional hook returning currently claimed sandbox IDs so startup sweep never touches them. */
@@ -60,6 +68,7 @@ export class SandboxWarmPool {
   private readonly templateId: string
   private readonly targetByAutoPause: { true: number; false: number }
   private readonly maxIdleMs: number
+  private readonly staleReapGraceMs: number
   private readonly poolTimeoutSeconds: number
   private readonly getClaimedSandboxIds?: () => Promise<Set<string>>
   private readonly logger?: FastifyBaseLogger
@@ -75,11 +84,16 @@ export class SandboxWarmPool {
   private backoffMs = 0
   private retryTimer?: ReturnType<typeof setTimeout>
   private maintenanceTimer?: ReturnType<typeof setInterval>
+  private staleReapTimer?: ReturnType<typeof setTimeout>
 
   constructor(options: SandboxWarmPoolOptions) {
     this.driver = options.driver
     this.templateId = options.templateId
     this.maxIdleMs = Math.max(30_000, options.maxIdleMs ?? DEFAULT_MAX_IDLE_MS)
+    this.staleReapGraceMs = Math.max(
+      0,
+      options.staleReapGraceMs ?? this.maxIdleMs + 2 * MAINTENANCE_INTERVAL_MS,
+    )
     this.poolTimeoutSeconds = Math.max(120, options.poolTimeoutSeconds ?? DEFAULT_POOL_TIMEOUT_SECONDS)
     if (options.getClaimedSandboxIds !== undefined) this.getClaimedSandboxIds = options.getClaimedSandboxIds
     if (options.logger !== undefined) this.logger = options.logger
@@ -243,15 +257,45 @@ export class SandboxWarmPool {
       this.driver.list(),
       this.getClaimedSandboxIds ? this.getClaimedSandboxIds() : Promise.resolve(new Set<string>()),
     ])
-    const stale = inventory.filter(
-      (sb) =>
-        sb.metadata[WARM_POOL_METADATA_KEY] === 'true' &&
-        sb.metadata[WARM_POOL_EPOCH_METADATA_KEY] !== this.epoch &&
-        !claimed.has(sb.sandboxId),
-    )
-    if (stale.length === 0) return
-    this.logger?.info({ count: stale.length }, 'reaping stale unclaimed warm-pool sandboxes from prior boot')
-    await Promise.all(stale.map((sb) => this.killQuietly(sb.sandboxId, 'stale_startup_reap')))
+    const now = this.now()
+    const stale: DriverSandboxInfo[] = []
+    let nextReapAt: number | undefined
+    for (const sb of inventory) {
+      if (
+        sb.metadata[WARM_POOL_METADATA_KEY] !== 'true' ||
+        sb.metadata[WARM_POOL_EPOCH_METADATA_KEY] === this.epoch ||
+        claimed.has(sb.sandboxId)
+      ) continue
+      const startedAtMs = Date.parse(sb.startedAt)
+      if (!Number.isFinite(startedAtMs)) continue
+      if (now - startedAtMs >= this.staleReapGraceMs) {
+        stale.push(sb)
+      } else {
+        const dueAt = startedAtMs + this.staleReapGraceMs
+        if (nextReapAt === undefined || dueAt < nextReapAt) nextReapAt = dueAt
+      }
+    }
+    if (stale.length > 0) {
+      this.logger?.info({ count: stale.length }, 'reaping stale unclaimed warm-pool sandboxes from prior boot')
+      await Promise.all(stale.map((sb) => this.killQuietly(sb.sandboxId, 'stale_startup_reap')))
+    }
+    // Re-sweep once the youngest skipped prior-boot VM has aged past the grace
+    // window, so crash-orphaned warm VMs are still reclaimed without racing a
+    // live previous instance during a rolling deploy.
+    if (!this.stopped && nextReapAt !== undefined) {
+      this.scheduleStaleReap(
+        Math.max(STALE_REAP_SCHEDULE_FLOOR_MS, nextReapAt - now + STALE_REAP_SCHEDULE_FLOOR_MS),
+      )
+    }
+  }
+
+  private scheduleStaleReap(delayMs: number): void {
+    if (this.stopped || this.staleReapTimer !== undefined) return
+    this.staleReapTimer = setTimeout(() => {
+      this.staleReapTimer = undefined
+      void this.reapStaleOnStartup().catch((err) => this.logger?.warn({ err }, 'warm pool deferred stale sweep failed'))
+    }, delayMs)
+    this.staleReapTimer.unref()
   }
 
   private async killQuietly(sandboxId: string, reason: string): Promise<void> {
@@ -275,6 +319,10 @@ export class SandboxWarmPool {
     if (this.maintenanceTimer) {
       clearInterval(this.maintenanceTimer)
       this.maintenanceTimer = undefined
+    }
+    if (this.staleReapTimer) {
+      clearTimeout(this.staleReapTimer)
+      this.staleReapTimer = undefined
     }
     const toKill = [
       ...this.ready.true.splice(0),

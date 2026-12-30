@@ -401,10 +401,18 @@ test('SandboxWarmPool serves virgin pre-warmed VMs instantaneously, strips pool 
   assert.equal(remaining.length, 0, `expected 0 leftover warm-pool VMs after shutdown, found ${remaining.length}`)
 })
 
-test('SandboxWarmPool direct unit check: never double-claims and reaps stale unclaimed VMs on startup', async () => {
+test('SandboxWarmPool direct unit check: never double-claims and reaps stale unclaimed VMs without racing an overlapping deploy', async () => {
   const driver = new InMemorySandboxDriver()
-  // Seed a stale unclaimed warm-pool VM from a previous boot + a claimed warm-pool VM.
+  // Seed warm-pool VMs from a previous boot: one old enough that its owner
+  // would already have rotated it, one freshly created by an overlapping
+  // still-serving instance, and one already claimed by a customer.
   const stale = await driver.create({
+    template: 'base',
+    timeoutMs: 600_000,
+    exposure: 'restricted',
+    metadata: { [WARM_POOL_METADATA_KEY]: 'true', 'corevelos.warm_pool.epoch': 'old-epoch' },
+  })
+  const overlapping = await driver.create({
     template: 'base',
     timeoutMs: 600_000,
     exposure: 'restricted',
@@ -416,12 +424,17 @@ test('SandboxWarmPool direct unit check: never double-claims and reaps stale unc
     exposure: 'restricted',
     metadata: { [WARM_POOL_METADATA_KEY]: 'true', 'corevelos.warm_pool.epoch': 'old-epoch' },
   })
+  const now = Date.now()
+  driver.sandboxes.get(stale.sandboxId)!.info.startedAt = new Date(now - 60_000).toISOString()
+  driver.sandboxes.get(overlapping.sandboxId)!.info.startedAt = new Date(now - 10).toISOString()
+  driver.sandboxes.get(claimed.sandboxId)!.info.startedAt = new Date(now - 60_000).toISOString()
 
   const pool = new SandboxWarmPool({
     driver,
     templateId: 'base',
     size: 2,
     defaultAutoPause: true,
+    staleReapGraceMs: 150,
     getClaimedSandboxIds: async () => new Set([claimed.sandboxId]),
   })
   pool.start()
@@ -430,14 +443,105 @@ test('SandboxWarmPool direct unit check: never double-claims and reaps stale unc
   }
   assert.equal(pool.stats().ready, 2)
 
-  // Stale unclaimed VM must be reaped while claimed VM must stay alive!
-  const aliveIds = new Set((await driver.list()).map((s) => s.sandboxId))
-  assert.equal(aliveIds.has(stale.sandboxId), false, 'stale unclaimed warm-pool VM must be reaped at startup')
-  assert.equal(aliveIds.has(claimed.sandboxId), true, 'already-claimed warm-pool VM must NEVER be reaped')
+  // Old stale VM is reaped, but the overlapping instance's fresh VM and any
+  // claimed customer VM must survive while that instance may still serve.
+  const initialAlive = new Set((await driver.list()).map((s) => s.sandboxId))
+  assert.equal(initialAlive.has(stale.sandboxId), false, 'stale unclaimed warm-pool VM must be reaped at startup')
+  assert.equal(initialAlive.has(overlapping.sandboxId), true, 'fresh prior-epoch warm-pool VM must survive deploy overlap')
+  assert.equal(initialAlive.has(claimed.sandboxId), true, 'already-claimed warm-pool VM must NEVER be reaped')
+
+  // Once the grace window passes, the deferred sweep reclaims the skipped VM.
+  for (let i = 0; i < 80 && (await driver.list()).some((s) => s.sandboxId === overlapping.sandboxId); i++) {
+    await new Promise((r) => setTimeout(r, 15))
+  }
+  const laterAlive = new Set((await driver.list()).map((s) => s.sandboxId))
+  assert.equal(laterAlive.has(overlapping.sandboxId), false, 'deferred sweep must reclaim skipped prior-boot VM after grace')
+  assert.equal(laterAlive.has(claimed.sandboxId), true, 'already-claimed warm-pool VM must stay alive across sweeps')
 
   const first = pool.claim('base', true)
   const second = pool.claim('base', true)
   assert.ok(first && second && first.sandboxId !== second.sandboxId, 'concurrent claims must receive distinct virgin VMs')
 
   await pool.stop()
+})
+
+test('CubeSandboxService discards a warm-pool VM killed behind its back and returns a live replacement', async () => {
+  const schema = await createOssSchemaDb({ connectionString: TEST_DB_URL })
+  const driver = new InMemorySandboxDriver()
+  let createCalls = 0
+  const origCreate = driver.create.bind(driver)
+  driver.create = async (options) => {
+    createCalls++
+    return origCreate(options)
+  }
+  const cube = await startInMemoryCubeDouble(driver, [
+    {
+      templateID: 'base',
+      status: 'ready',
+      public: true,
+      aliases: ['base'],
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    },
+  ])
+  cube.templateDetails.set('base', {
+    templateID: 'base',
+    status: 'ready',
+    public: true,
+    aliases: ['base'],
+    createRequest: { containers: [{ resources: { cpu: '1000m', mem: '512Mi' } }] },
+  })
+  const env: NodeJS.ProcessEnv = {
+    NODE_ENV: 'test',
+    COREVELOS_AUTH_MODE: 'local',
+    DATABASE_URL: TEST_DB_URL,
+    DATABASE_SCHEMA: schema.schema,
+    E2B_API_URL: cube.baseUrl,
+    E2B_API_KEY: 'oss-test-cube-key',
+    PUBLIC_API_URL: 'http://localhost:8787',
+    SANDBOX_WARM_POOL_SIZE: '2',
+  }
+  const config = parseOssConfig(env)
+  const app = await createOssApp({
+    config,
+    env,
+    db: schema.db,
+    ownsDb: false,
+    driver,
+    cubeApi: cube.client,
+    logger: false,
+  })
+  try {
+    const boot = await runOssBootstrap({ db: schema.db, keys: app.keys, projects: app.projects, config })
+    const headers = { authorization: `Bearer ${boot.bootstrapApiKey}` }
+    for (let i = 0; i < 40 && createCalls < 2; i++) {
+      await new Promise((r) => setTimeout(r, 15))
+    }
+    assert.equal(createCalls, 2, 'warm pool should pre-boot 2 virgin VMs')
+    const pooled = (await driver.list()).filter(
+      (sb) => sb.metadata[WARM_POOL_METADATA_KEY] === 'true',
+    )
+    assert.equal(pooled.length, 2)
+    // Simulate an external kill/reap of every pooled VM while the in-memory
+    // warm bucket still lists them as ready. The service must not hand a dead
+    // id to the caller; it should validate, discard, and boot a live VM.
+    for (const vm of pooled) await driver.kill(vm.sandboxId)
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/v1/sandboxes',
+      headers,
+      payload: { timeoutSeconds: 180 },
+    })
+    assert.equal(res.statusCode, 201, res.body)
+    const created = res.json() as { sandboxId: string }
+    assert.equal(pooled.some((vm) => vm.sandboxId === created.sandboxId), false, 'dead warm-pool id must never be returned')
+    const live = await driver.getInfo(created.sandboxId)
+    assert.equal(live.state, 'running')
+    const del = await app.inject({ method: 'DELETE', url: `/api/v1/sandboxes/${created.sandboxId}`, headers })
+    assert.equal(del.statusCode, 204)
+  } finally {
+    await app.close()
+    await cube.close()
+    await schema.drop()
+  }
 })

@@ -2712,6 +2712,39 @@ export class CubeSandboxService {
     return record
   }
 
+  /**
+   * Pop a warm-pool VM only after confirming Cube still reports it running.
+   * A pool entry can be killed behind this process's back (e.g. an overlapping
+   * instance reaped prior-boot VMs, or an operator/manual kill) while it remains
+   * in the local ready bucket. Handing such an entry to a caller produces a
+   * sandbox id that 502s on the very first envd request, so discard dead
+   * candidates and fall through to the next warm entry or a cold boot.
+   */
+  private async claimLiveWarmSandbox(template: string, autoPause: boolean): Promise<DriverSandboxInfo | undefined> {
+    if (this.warmPool === undefined) return undefined
+    const maxAttempts = Math.max(1, this.warmPool.stats().targetSize)
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      const candidate = this.warmPool.claim(template, autoPause)
+      if (candidate === undefined) return undefined
+      try {
+        const live = await this.driver.getInfo(candidate.sandboxId)
+        if (live.state === 'running') return candidate
+        this.log.warn(
+          { sandboxId: candidate.sandboxId, state: live.state },
+          'discarding warm-pool sandbox that is not running',
+        )
+      } catch (err) {
+        this.log.warn(
+          { sandboxId: candidate.sandboxId, err },
+          'discarding warm-pool sandbox that is no longer reachable',
+        )
+      }
+      await this.driver.kill(candidate.sandboxId).catch(() => undefined)
+      this.driver.forget(candidate.sandboxId)
+    }
+    return undefined
+  }
+
   async createSandbox(user: AuthenticatedUser, body: CreateSandboxBody, internal = false, startClass: SandboxStartClass = 'free'): Promise<CreateSandboxResponse> {
     if (!internal && !(hostedReleaseActor in user)) {
       assertNoReservedMetadata(body.metadata)
@@ -3141,7 +3174,7 @@ export class CubeSandboxService {
           body.autoPauseMemory === undefined &&
           body.autoResume !== true
 
-        const claimedWarm = canUseWarmPool ? this.warmPool!.claim(template, autoPause) : undefined
+        const claimedWarm = canUseWarmPool ? await this.claimLiveWarmSandbox(template, autoPause) : undefined
         const claimedFromWarmPool = claimedWarm !== undefined
         if (claimedWarm !== undefined) {
           const claimedIso = new Date().toISOString()

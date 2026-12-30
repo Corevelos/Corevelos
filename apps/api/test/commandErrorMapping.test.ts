@@ -85,6 +85,38 @@ test('retries a transient guest-gateway failure only while starting a command', 
       error instanceof AppError && error.statusCode === 503 && error.code === 'upstream_unavailable',
   )
   assert.equal(waitStarts, 1, 'a command already acknowledged must not be retried blindly')
+
+  let unreachableStarts = 0
+  const unreachableDriver = driverWithSandbox({
+    commands: {
+      run: async () => {
+        unreachableStarts += 1
+        if (unreachableStarts === 1) throw new SandboxUnreachableError('sandbox port not open')
+        return completedHandle()
+      },
+    },
+  })
+  const unreachableResult = await unreachableDriver.runCommand('sbx_unreachable_retry', { command: 'echo ok', timeoutMs: 30_000 })
+  assert.equal(unreachableResult.stdout, 'ok\n')
+  assert.equal(unreachableStarts, 2, 'a start-phase unreachable error must be retried before acknowledgement')
+})
+
+test('does not retry a start RPC that confirms the sandbox is gone', async () => {
+  let starts = 0
+  const driver = driverWithSandbox({
+    commands: {
+      run: async () => {
+        starts += 1
+        throw new SandboxNotRunningError('sandbox was killed')
+      },
+    },
+  })
+  await assert.rejects(
+    () => driver.runCommand('sbx_gone_start', { command: 'echo ok', timeoutMs: 30_000 }),
+    (error: unknown) =>
+      error instanceof AppError && error.statusCode === 409 && error.code === 'sandbox_not_running',
+  )
+  assert.equal(starts, 1, 'a confirmed dead sandbox must not be retried as a transient failure')
 })
 
 test('keeps genuine command timeouts as 408 without retrying the start RPC', async () => {
