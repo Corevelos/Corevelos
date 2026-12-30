@@ -24,7 +24,7 @@ import { assertSafeTemplateNetworkMerge, collectPolicySecrets, toUpstreamNetwork
 import { MAX_COMMAND_OUTPUT_BYTES } from './guestResponseBudget.js'
 export { MAX_COMMAND_OUTPUT_BYTES } from './guestResponseBudget.js'
 import { measureProvisioning } from '../requestContext.js'
-import { AppError, badRequest, mapSdkError, payloadTooLarge, sandboxBootError } from '../errors.js'
+import { AppError, badRequest, isTransientGuestCommandStartError, mapSdkError, payloadTooLarge, sandboxBootError } from '../errors.js'
 import {
   installSandboxTrafficAuth,
   registerSandboxTrafficToken,
@@ -100,6 +100,23 @@ const PROCESS_TAIL_CHARS = 64 * 1024
 const MAX_TRACKED_PROCESSES = 32
 export const MAX_BACKGROUND_CAPTURE_BYTES = 256 * 1024
 const MAX_BACKGROUND_TRANSPORT_BYTES = 512 * 1024
+const COMMAND_START_MAX_ATTEMPTS = 3
+const COMMAND_START_RETRY_DELAY_MS = 100
+
+function waitForRetry(signal: AbortSignal, delayMs: number): Promise<void> {
+  if (signal.aborted) return Promise.reject(signal.reason ?? new Error('Command start aborted'))
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer)
+      reject(signal.reason ?? new Error('Command start aborted'))
+    }
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort)
+      resolve()
+    }, delayMs)
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
+}
 
 /**
  * A background command and its bounded retained output.
@@ -655,13 +672,32 @@ export class E2bSandboxDriver implements SandboxDriver {
       const sandbox = await this.resolve(sandboxId)
       signal.throwIfAborted()
       return await withSandboxExecutionSignal(sandboxId, signal, async () => {
-        handle = await sandbox.commands.run(options.command, {
-          background: true, user: GUEST_USER, signal,
-          timeoutMs: options.timeoutMs, requestTimeoutMs: this.envelope(options.timeoutMs),
-          onStdout: count, onStderr: count,
-          ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
-          ...(options.envs === undefined ? {} : { envs: options.envs }),
-        })
+        const startCommand = async (): Promise<CommandHandle> => {
+          let lastError: unknown
+          for (let attempt = 1; attempt <= COMMAND_START_MAX_ATTEMPTS; attempt += 1) {
+            try {
+              return await sandbox.commands.run(options.command, {
+                background: true, user: GUEST_USER, signal,
+                timeoutMs: options.timeoutMs, requestTimeoutMs: this.envelope(options.timeoutMs),
+                onStdout: count, onStderr: count,
+                ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
+                ...(options.envs === undefined ? {} : { envs: options.envs }),
+              })
+            } catch (error) {
+              lastError = error
+              if (
+                signal.aborted ||
+                attempt >= COMMAND_START_MAX_ATTEMPTS ||
+                !isTransientGuestCommandStartError(error)
+              ) throw error
+              // The start RPC failed before envd acknowledged a process. Retrying
+              // only this pre-acknowledgement phase cannot duplicate a command.
+              await waitForRetry(signal, attempt * COMMAND_START_RETRY_DELAY_MS)
+            }
+          }
+          throw lastError
+        }
+        handle = await startCommand()
         const result = await handle.wait()
         // Defense in depth for SDK revisions and final decoder flushes.
         if (Buffer.byteLength(result.stdout) + Buffer.byteLength(result.stderr) > MAX_COMMAND_OUTPUT_BYTES) throw overLimit()
@@ -676,7 +712,11 @@ export class E2bSandboxDriver implements SandboxDriver {
         }
         throw failure ?? new AppError(408, 'request_timeout', 'Command execution was cancelled or exceeded its deadline.')
       }
-      if (error instanceof TimeoutError || (error instanceof Error && error.name === 'TimeoutError')) {
+      if (
+        error instanceof Error &&
+        error.name === 'TimeoutError' &&
+        !isTransientGuestCommandStartError(error)
+      ) {
         if (handle) {
           await handle.kill().catch(() => false)
           await handle.disconnect().catch(() => {})
@@ -760,7 +800,11 @@ export class E2bSandboxDriver implements SandboxDriver {
       }
       if (error instanceof AppError) throw error
       if (options.signal?.aborted) throw new AppError(408, 'request_timeout', 'Code execution was cancelled or its client disconnected')
-      if (error instanceof TimeoutError || (error instanceof Error && error.name === 'TimeoutError')) {
+      if (
+        error instanceof Error &&
+        error.name === 'TimeoutError' &&
+        !isTransientGuestCommandStartError(error)
+      ) {
         throw new AppError(408, 'request_timeout', `Code execution exceeded its ${options.timeoutMs}ms timeout.`, { cause: error })
       }
       // envd answers 400 when it has no kernel for the requested language. That

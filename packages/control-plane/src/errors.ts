@@ -14,6 +14,8 @@ import {
   RateLimitError,
   SandboxError,
   SandboxNotFoundError,
+  SandboxNotRunningError,
+  SandboxUnreachableError,
   TemplateError,
   TimeoutError,
 } from 'e2b'
@@ -177,6 +179,19 @@ function isGuestTransportFailure(error: unknown): boolean {
   return error instanceof SandboxError && GUEST_TRANSPORT_PATTERN.test(error.message)
 }
 
+/**
+ * Transient failures observed while the SDK is starting a command (before envd
+ * acknowledges the process): a Cloudflare/proxy 5xx page or an unreachable
+ * guest agent. A command start can be retried safely only before a process is
+ * acknowledged, so callers must use this only around the start RPC.
+ */
+export function isTransientGuestCommandStartError(error: unknown): boolean {
+  if (cloudflareGuestGatewayFailure(error) !== undefined) return true
+  if (error instanceof SandboxUnreachableError) return true
+  if (error instanceof Error && error.name === 'SandboxUnreachableError') return true
+  return isGuestTransportFailure(error)
+}
+
 /** Cloudflare can return its full HTML 5xx page on the guest hostname. The SDK
  * then embeds that page in a SandboxError/TimeoutError, which must not be sent
  * to the customer or copied into request logs. These responses are transient
@@ -304,6 +319,22 @@ export function mapSdkError(error: unknown, context: string): AppError {
   }
   if (error instanceof Error && /^404:\s*template\b.*not found/i.test(error.message)) {
     return new AppError(404, 'not_found', `${context}: ${error.message}`, { cause: error })
+  }
+  if (error instanceof SandboxNotRunningError) {
+    return new AppError(
+      409,
+      'sandbox_not_running',
+      `${context}: the sandbox is no longer running (killed, paused, or expired).`,
+      { cause: error },
+    )
+  }
+  if (error instanceof SandboxUnreachableError) {
+    return new AppError(
+      503,
+      'upstream_unavailable',
+      `${context}: the sandbox guest agent could not be reached. Please retry shortly.`,
+      { retryAfterSeconds: 1, details: { source: 'sandbox_guest_agent' }, cause: error },
+    )
   }
   if (error instanceof TimeoutError) {
     return new AppError(504, 'sandbox_timeout', `${context}: ${error.message}`, { cause: error })
