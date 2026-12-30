@@ -701,6 +701,14 @@ const ORPHAN_SWEEP_BATCH = 25
 
 /** Ceiling on each upstream or guest call a sweep makes. */
 const PROBE_TIMEOUT_MS = 15_000
+/**
+ * Grace after a finite sandbox deadline before the idle sweeper enforces it.
+ * Cubelet normally reports the idle candidate and CubeMaster pauses/kills the
+ * VM. This fallback only fires when that lifecycle path failed (for example a
+ * pause snapshot that hit ENOSPC and left a terminal FAILED binding), which
+ * otherwise leaves the VM running indefinitely.
+ */
+const TIMEOUT_ENFORCEMENT_GRACE_MS = 15 * 60_000
 /** Max lifetime (seconds) for bounded temporary template-build VMs (matches hosted source builds: 20 min). */
 const TEMPLATE_BUILD_MAX_SECONDS = 20 * 60
 /** Build disk headroom (MiB) passed to StartAdmission for template-build VMs (matches hosted source builds: 10 GiB). */
@@ -5725,8 +5733,10 @@ export class CubeSandboxService {
     // Reconcile live states once per sweep so sandboxes auto-paused natively by Cube
     // receive `pausedAt` and become eligible for `pausedTtlSeconds` reclamation.
     const liveList = await this.driver.list().catch(() => null)
-    if (liveList !== null) {
-      const liveById = new Map(liveList.map((info) => [info.sandboxId, info] as const))
+    const liveById = liveList === null
+      ? null
+      : new Map(liveList.map((info) => [info.sandboxId, info] as const))
+    if (liveById !== null) {
       for (const record of [...this.sandboxes.values()]) {
         if (record.isBuilder) continue
         const found = liveById.get(record.sandboxId)
@@ -5852,6 +5862,68 @@ export class CubeSandboxService {
     // 4. Background sustained CPU-abuse supervision (anti-mining guard)
     if (this.miningPoolBlockEnabled) {
       await this.sweepSustainedCpuAbuse(nowMs, result)
+    }
+
+    // 5. Fail-safe enforcement of an expired finite deadline. Upstream owns
+    // timeout pause/kill, but a failed auto-pause (e.g. snapshot ENOSPC) can
+    // leave a terminal failed binding and the VM running forever. Runs last so
+    // the normal idle/CPU pause paths above still take precedence, and only
+    // after the upstream deadline plus a grace window. Paused records are
+    // skipped; `liveById` is the upstream snapshot from the start of this sweep.
+    if (liveById !== null) {
+      for (const record of [...this.sandboxes.values()]) {
+        if (
+          record.isBuilder ||
+          record.isTemplateBuilder ||
+          record.isManagedDatabase ||
+          record.isVelos ||
+          record.state === 'paused' ||
+          record.state === 'pausing'
+        ) continue
+        const live = liveById.get(record.sandboxId)
+        if (live === undefined || live.state === 'paused' || live.state === 'pausing' || live.endAt === undefined) continue
+        const expiresAtMs = Date.parse(live.endAt)
+        if (!Number.isFinite(expiresAtMs) || nowMs - expiresAtMs < TIMEOUT_ENFORCEMENT_GRACE_MS) continue
+        let pauseFailed: unknown
+        if (record.autoPause === true) {
+          try {
+            await this.pauseRecordInternal(record, 'idle_timeout')
+            result.paused.push(record.sandboxId)
+            continue
+          } catch (error) {
+            pauseFailed = error
+            this.log.warn(
+              { sandboxId: record.sandboxId, err: error },
+              'expired sandbox fallback pause failed; reclaiming instead of leaving it running',
+            )
+          }
+        }
+        try {
+          await this.killOwnedRecord(record)
+          this.audit.record(
+            {
+              sub: record.ownerSub,
+              ...(record.organizationId ? { organizationId: record.organizationId } : {}),
+              claims: { sub: record.ownerSub },
+            },
+            {
+              action: 'sandbox.reclaimed_idle',
+              resourceType: 'sandbox',
+              resourceId: record.sandboxId,
+              details: {
+                reason: record.autoPause === true ? 'timeout_pause_failed' : 'timeout_expired',
+                endAt: live.endAt,
+                timeoutSeconds: record.timeoutSeconds ?? null,
+                ...(pauseFailed instanceof Error ? { pauseError: pauseFailed.message.slice(0, 240) } : {}),
+              },
+            },
+          )
+          result.reclaimed.push(record.sandboxId)
+        } catch (error) {
+          result.errors += 1
+          this.log.warn({ sandboxId: record.sandboxId, err: error }, 'expired sandbox fallback reclaim failed')
+        }
+      }
     }
 
     return result
