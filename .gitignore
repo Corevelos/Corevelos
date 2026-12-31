@@ -16,3 +16,6 @@ __pycache__/
 certs/*.pem
 certs/*.crt
 certs/*.key
+
+# Generated SBOM artifacts (CI uploads)
+sbom/

@@ -1,0 +1,91 @@
+name: SBOM Generation & NTIA Validation
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "15 5 * * 1"
+  workflow_dispatch:
+
+permissions: read-all
+
+concurrency:
+  group: sbom-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  sbom:
+    name: CycloneDX + SPDX SBOM (NTIA validated)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    env:
+      TRIVY_IMAGE: aquasec/trivy@sha256:790fd66d1697395d8693d1acaa1ea702406a20f109b6fc7bac8db623eca6c06c
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Prepare SBOM directory and Trivy cache
+        run: |
+          mkdir -p sbom "$RUNNER_TEMP/trivy-cache"
+
+      - name: Generate CycloneDX SBOM (Trivy, pinned digest)
+        run: |
+          set -euo pipefail
+          docker run --rm \
+            -v "$PWD:/workspace" \
+            -v "$RUNNER_TEMP/trivy-cache:/cache" \
+            "$TRIVY_IMAGE" \
+            fs --cache-dir /cache --skip-version-check \
+            --format cyclonedx /workspace > sbom/corevelos-oss.cdx.raw.json
+
+      - name: Normalize CycloneDX to NTIA minimum elements
+        env:
+          SBOM_REPO: Corevelos/Corevelos
+        run: |
+          set -euo pipefail
+          python3 scripts/security/normalize-sbom.py \
+            sbom/corevelos-oss.cdx.raw.json \
+            sbom/corevelos-oss.cdx.json \
+            --repo "$SBOM_REPO" \
+            --version "$GITHUB_SHA"
+          rm -f sbom/corevelos-oss.cdx.raw.json
+
+      - name: Validate SBOM against NTIA minimum elements
+        run: |
+          set -euo pipefail
+          python3 scripts/security/check-sbom-ntia.py sbom/corevelos-oss.cdx.json | tee sbom/ntia-validation.txt
+          sha256sum sbom/corevelos-oss.cdx.json | tee sbom/SHA256SUMS
+
+      - name: Generate SPDX SBOM (supplemental)
+        run: |
+          set -euo pipefail
+          docker run --rm \
+            -v "$PWD:/workspace" \
+            -v "$RUNNER_TEMP/trivy-cache:/cache" \
+            "$TRIVY_IMAGE" \
+            fs --cache-dir /cache --skip-version-check \
+            --format spdx-json /workspace > sbom/corevelos-oss.spdx.json
+
+      - name: Publish SBOM summary
+        run: |
+          {
+            echo "### SBOM summary"
+            echo "- Repository: Corevelos/Corevelos"
+            echo "- Commit: $GITHUB_SHA"
+            echo "- NTIA validation: $(cat sbom/ntia-validation.txt)"
+            echo "- SHA-256: $(cat sbom/SHA256SUMS)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload SBOM artifacts (CycloneDX + SPDX + validation)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: corevelos-oss-sbom-${{ github.sha }}
+          path: sbom/
+          if-no-files-found: error
+          retention-days: 90
