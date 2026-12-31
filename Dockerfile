@@ -47,6 +47,10 @@ RUN pnpm --filter @corevelos/oss-api run build \
  && pnpm --config.allowUnusedPatches=true --filter @corevelos/oss-api --prod deploy --legacy /runtime
 
 FROM node:24.22.1-bookworm-slim@sha256:55fb5f5a527ea2c5c4a95f963e48ef90aa38c7b346054fdc8ee9957a2b55d205 AS runtime
+LABEL org.opencontainers.image.title="Corevelos" \
+      org.opencontainers.image.description="Open-source MicroVM sandbox & cloud PaaS control plane" \
+      org.opencontainers.image.licenses="Apache-2.0" \
+      org.opencontainers.image.source="https://github.com/Corevelos/Corevelos"
 ENV NODE_ENV=production \
     HOST=0.0.0.0 \
     PORT=8787 \
@@ -55,6 +59,7 @@ ENV NODE_ENV=production \
 WORKDIR /app
 RUN mkdir -p /data && chown -R node:node /app /data
 COPY --from=build --chown=node:node /runtime/ ./
+COPY --chown=node:node LICENSE NOTICE ./
 COPY --from=build --chown=node:node /source/apps/console/dist ./console-dist
 USER node
 EXPOSE 8787
