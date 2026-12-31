@@ -1,4 +1,6 @@
-ARG CUBE_BASE_IMAGE
+# Default base pinned to the same CubeSandbox image used by templates/hosted-builder.
+# Operators may override CUBE_BASE_IMAGE at build time with another pinned digest.
+ARG CUBE_BASE_IMAGE=ghcr.io/tencentcloud/cubesandbox-base:2026.16@sha256:a1dd972a4eef85448f967daed3bda42c6be2b7f42bf64c1f4d38e63b3e935472
 FROM ${CUBE_BASE_IMAGE}
 
 ARG TARGETARCH

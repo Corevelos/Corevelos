@@ -36,7 +36,11 @@ jobs:
           node-version-file: .node-version
           package-manager-cache: false
       - name: Install pnpm
-        run: npm install --global pnpm@11.25.0
+        env:
+          COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+        run: |
+          corepack enable pnpm
+          corepack prepare pnpm@11.25.0 --activate
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
       - name: Boundary, License & Skills Checks
