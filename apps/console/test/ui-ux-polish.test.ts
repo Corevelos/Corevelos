@@ -86,6 +86,71 @@ test('resolveVisiblePageSizes hides rows-per-page when all machines fit and only
   )
 })
 
+test('Machines inventory keeps a border-only container and hides the Runs & Metadata switcher until a run_id group exists', async () => {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+  const viewer = { userId: null, organizationId: null, role: null }
+  try {
+    queryClient.setQueryData(queryKeys.sandboxes.listForViewer({ limit: 50 }, viewer), {
+      sandboxes: [SandboxSchema.parse({
+        sandboxId: 'sbx_run_gate',
+        template: 'python',
+        state: 'running',
+        metadata: { name: 'vm-1' },
+        startedAt: '2026-12-31T00:00:00Z',
+      })],
+    })
+
+    const groupsKey = queryKeys.sandboxes.groups({ groupBy: 'run_id', limit: 1 })
+    queryClient.setQueryData(groupsKey, {
+      groupBy: 'run_id',
+      observedAt: '2026-12-31T00:00:00Z',
+      availableKeys: [],
+      groups: [],
+      totalSandboxes: 1,
+    })
+
+    const renderMachines = () => renderWithRouter(() =>
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(TooltipProvider, null, createElement(MachinesPage, { search: {} })),
+      ),
+    )
+
+    const withoutRuns = await renderMachines()
+    assert.match(withoutRuns, /id="applications"[^>]*class="min-w-0 scroll-mt-4 overflow-hidden rounded-xl border border-border-subtle"/)
+    assert.doesNotMatch(withoutRuns, /id="applications"[^>]*bg-secondary-bg/)
+    assert.doesNotMatch(withoutRuns, /role="tablist"/)
+    assert.doesNotMatch(withoutRuns, /Runs &amp; Metadata/)
+
+    queryClient.setQueryData(groupsKey, {
+      groupBy: 'run_id',
+      observedAt: '2026-12-31T00:00:00Z',
+      availableKeys: ['run_id'],
+      groups: [{
+        groupKey: 'run_id',
+        groupValue: 'eval-1',
+        running: 1,
+        paused: 0,
+        pausing: 0,
+        total: 1,
+        earliestStartedAt: '2026-12-31T00:00:00Z',
+        elapsedSeconds: 5,
+        estimatedCostMicros: 0,
+        burnRateMicrosPerHour: 0,
+        projectIds: [],
+      }],
+      totalSandboxes: 1,
+    })
+
+    const withRuns = await renderMachines()
+    assert.match(withRuns, /role="tablist"/)
+    assert.match(withRuns, /Runs &amp; Metadata/)
+  } finally {
+    queryClient.clear()
+  }
+})
+
 test('LiveQuotaHeader never uses yellow/amber highlight even when at capacity', async () => {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   try {

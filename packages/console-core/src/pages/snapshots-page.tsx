@@ -14,6 +14,7 @@ import { TableContainer, Table, TableBody, TableCell, TableHead, TableHeader, Ta
 import { Tooltip } from '../components/ui/tooltip'
 import { ReclaimSnapshotDialog } from '../features/sandboxes/reclaim-snapshot-dialog'
 import { SnapshotStatusBadge } from '../features/sandboxes/snapshot-status'
+import { snapshotContentsLabel } from '../features/sandboxes/snapshot-contents-select'
 import { flattenSnapshots, useSnapshotPages } from '../lib/api/core-hooks'
 import { formatAbsolute, formatRelative, truncateId } from '../lib/format'
 
@@ -45,16 +46,21 @@ export function SnapshotsPage({ sandboxId }: { sandboxId?: string }) {
           </p>
         </div>
 
-        <div className="ml-auto flex items-center gap-2">
+        <div className="ml-auto flex flex-wrap items-center gap-2">
           {sandboxId === undefined ? null : (
-            <Badge variant="outline">
-              <span className="font-mono">{truncateId(sandboxId, 10, 4)}</span>
-              <Link to="/snapshots" aria-label="Clear the machine filter" className="ml-0.5">
+            <Badge variant="outline" className="gap-1.5 pr-1">
+              <span className="text-text-muted">Machine</span>
+              <span className="font-mono text-text-secondary">{truncateId(sandboxId, 10, 4)}</span>
+              <Link
+                to="/snapshots"
+                aria-label="Clear the machine filter"
+                className="ml-0.5 inline-flex size-4 items-center justify-center rounded-xs text-text-faint transition-colors hover:bg-surface-hover hover:text-text-primary"
+              >
                 <X className="size-3" />
               </Link>
             </Badge>
           )}
-          <span className="text-xs text-text-faint">
+          <span className="text-xs text-text-muted tabular-nums">
             {query.isPending
               ? 'Loading…'
               : query.isError && query.data === undefined
@@ -81,9 +87,9 @@ export function SnapshotsPage({ sandboxId }: { sandboxId?: string }) {
         ) : null}
 
         {query.isPending ? (
-          <div className="flex flex-col gap-2">
+          <div className="flex flex-col gap-2 rounded-lg border border-border-subtle bg-secondary-bg p-2">
             {[0, 1, 2].map((row) => (
-              <Skeleton key={row} className="h-11 w-full" />
+              <Skeleton key={row} className="h-12 w-full" />
             ))}
           </div>
         ) : query.isError && query.data === undefined ? null : snapshots.length === 0 ? (
@@ -130,23 +136,23 @@ export function SnapshotsPage({ sandboxId }: { sandboxId?: string }) {
           )
         ) : (
           <TableContainer aria-label="Snapshots list">
-            <Table className="min-w-[52rem]">
+            <Table className="min-w-[58rem]">
               <TableHeader>
                 <TableRow>
                   <TableHead>Snapshot</TableHead>
-                  <TableHead className="w-32">Status</TableHead>
-                  <TableHead className="w-44">Origin machine</TableHead>
-                  <TableHead className="w-36">Created</TableHead>
-                  <TableHead className="w-40">Contents</TableHead>
+                  <TableHead className="w-36">Status</TableHead>
+                  <TableHead className="w-40">Origin machine</TableHead>
+                  <TableHead className="w-32">Created</TableHead>
+                  <TableHead className="w-48">Contents</TableHead>
                   <TableHead className="w-28">Backend</TableHead>
-                  <TableHead className="w-12" />
+                  <TableHead className="w-28 text-right">Action</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {snapshots.map((snapshot) => (
                   <TableRow key={snapshot.snapshotId}>
                     <TableCell>
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex min-w-0 items-center gap-1.5">
                         <span
                           className="truncate font-mono text-text-primary"
                           title={snapshot.snapshotId}
@@ -156,7 +162,7 @@ export function SnapshotsPage({ sandboxId }: { sandboxId?: string }) {
                         <CopyButton value={snapshot.snapshotId} label="snapshot id" />
                       </div>
                       {snapshot.names.length === 0 ? null : (
-                        <p className="truncate text-xs text-text-faint">
+                        <p className="truncate text-xs text-text-muted">
                           {snapshot.names.join(', ')}
                         </p>
                       )}
@@ -174,13 +180,13 @@ export function SnapshotsPage({ sandboxId }: { sandboxId?: string }) {
 
                     <TableCell>
                       {snapshot.originSandboxId === undefined ? (
-                        <span className="text-text-faint">unknown</span>
+                        <span className="text-text-faint">—</span>
                       ) : (
                         <Link
                           to="/machines/$sandboxId"
                           params={{ sandboxId: snapshot.originSandboxId }}
                           search={{ tab: 'snapshots' }}
-                          className="flex items-center gap-1.5 font-mono text-text-link hover:underline"
+                          className="inline-flex items-center gap-1.5 font-mono text-text-link hover:underline"
                         >
                           <RotateCcw className="size-3 shrink-0" aria-hidden />
                           {truncateId(snapshot.originSandboxId, 10, 4)}
@@ -200,19 +206,23 @@ export function SnapshotsPage({ sandboxId }: { sandboxId?: string }) {
                       )}
                     </TableCell>
 
-                    <TableCell>{snapshot.mode === 'fs-only' ? 'Filesystem only' : 'Memory and filesystem'}</TableCell>
+                    <TableCell>
+                      <Badge variant="neutral">{snapshotContentsLabel(snapshot.mode)}</Badge>
+                    </TableCell>
                     <TableCell className="font-mono text-text-muted">
                       {snapshot.backend ?? '—'}
                     </TableCell>
 
-                    <TableCell>
+                    <TableCell className="text-right">
                       <Button
                         variant="ghost"
-                        size="icon"
+                        size="xs"
+                        className="text-text-muted hover:text-state-error"
                         aria-label={`Reclaim ${snapshot.snapshotId}`}
                         onClick={() => setReclaiming(snapshot.snapshotId)}
                       >
-                        <Trash2 className="size-3.5" aria-hidden />
+                        <Trash2 aria-hidden />
+                        Reclaim
                       </Button>
                     </TableCell>
                   </TableRow>

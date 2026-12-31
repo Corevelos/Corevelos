@@ -20,12 +20,13 @@ import { MachinesOnboarding } from '../features/onboarding/machines-onboarding'
 import { ONBOARDING_HEADER } from '../features/onboarding/onboarding-config'
 import { useIsUserGraduatedLocal, useOnboardingStore } from '../features/onboarding/onboarding-state'
 import { CreateSandboxView, type CreateSandboxInitialPreset } from '../features/sandboxes/create-sandbox-dialog'
+import { BulkMachineActions } from '../features/sandboxes/bulk-machine-actions'
 import { FleetFilters } from '../features/sandboxes/fleet-filters'
 import { FleetTable } from '../features/sandboxes/fleet-table'
-import { RunsGroupTable } from '../features/sandboxes/runs-group-table'
+import { RUN_METADATA_KEY, RunsGroupTable } from '../features/sandboxes/runs-group-table'
 import { useActiveProject } from '../features/workspace/workspace-state'
 import { describeError, isNotFound } from '../lib/api/errors'
-import { useApiKeys, useDismissQuickstart, useLimits, useOnboarding, useSandboxPage, useTemplates } from '../lib/api/core-hooks'
+import { useApiKeys, useDismissQuickstart, useLimits, useOnboarding, useSandboxGroups, useSandboxPage, useTemplates } from '../lib/api/core-hooks'
 import { buildFleetQuery, describeLabelFilter, parseLabelFilters } from '../lib/fleet-filter'
 import {
   DEFAULT_MACHINE_PAGE_SIZE,
@@ -66,6 +67,7 @@ function ProjectResources({ search }: { search: MachinesPageSearch }) {
   const [inventoryTab, setInventoryTab] = useState<'machines' | 'runs'>('machines')
   const [pageSize, setPageSize] = useState<number>(DEFAULT_MACHINE_PAGE_SIZE)
   const [cursorHistory, setCursorHistory] = useState<(string | undefined)[]>([])
+  const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(() => new Set())
   const active = useActiveProject()
   const userId = useConsoleSessionStore((state) => state.userId)
   const organizationId = useConsoleSessionStore((state) => state.organizationId)
@@ -108,6 +110,18 @@ function ProjectResources({ search }: { search: MachinesPageSearch }) {
     filterMachines,
   }), [workspace, caps?.services, page.data?.sandboxes, inventoryQuery, filterMachines])
   const projectNames = useMemo(() => new Map(active.projects.map(item => [item.id, item.name])), [active.projects])
+  const selectableMachines = useMemo(
+    () => entries.flatMap(entry => (entry.kind === 'machine' && entry.machine !== undefined ? [entry.machine] : [])),
+    [entries],
+  )
+  const selectableIds = useMemo(
+    () => selectableMachines.map(machine => machine.sandboxId),
+    [selectableMachines],
+  )
+  const selectedMachines = useMemo(
+    () => selectableMachines.filter(machine => selectedIds.has(machine.sandboxId)),
+    [selectableMachines, selectedIds],
+  )
   const nextToken = page.data?.nextToken
   const paged = search.cursor !== undefined
   const choosingProject = !workspace && !search.project && active.isLoading
@@ -157,10 +171,90 @@ function ProjectResources({ search }: { search: MachinesPageSearch }) {
     managedReleasesAvailable: caps?.managedReleasesAvailable,
     hostingError: Boolean(hosting.error),
   })
+  // The Runs & Metadata tab only makes sense once the user has actually tagged
+  // a VM with `run_id`. Until the grouped API proves at least one such group
+  // exists, the machines/metadata switcher stays hidden entirely.
+  const runGroups = useSandboxGroups(
+    {
+      groupBy: RUN_METADATA_KEY,
+      ...(fleetProject ? { projectId: fleetProject } : {}),
+      limit: 1,
+    },
+    { enabled: !showOnboarding && !loading && Boolean(page.data) },
+  )
+  const hasRunTaggedMachines = (runGroups.data?.groups.length ?? 0) > 0
+  const showingRuns = hasRunTaggedMachines && inventoryTab === 'runs'
+
+  useEffect(() => {
+    // If the last run-tagged VM disappears while the grouped view is open,
+    // fall back to Machines instead of stranding the user on a hidden tab.
+    if (inventoryTab === 'runs' && runGroups.data && !hasRunTaggedMachines) {
+      setInventoryTab('machines')
+    }
+  }, [inventoryTab, runGroups.data, hasRunTaggedMachines])
 
   useEffect(() => {
     setCursorHistory([])
   }, [scopeKey])
+
+  // Selection is scoped to one visible page of one view. Any navigation,
+  // filter, page-size, or tab change must not leave unseen VMs armed for a
+  // bulk action.
+  const selectionScopeKey = [
+    scopeKey,
+    search.project ?? '',
+    workspace ? 'workspace' : 'project',
+    inventoryTab,
+    inventoryQuery ?? '',
+    search.state ?? '',
+    search.label ?? '',
+    search.cursor ?? '',
+    String(pageSize),
+  ].join('\u0000')
+  useEffect(() => {
+    setSelectedIds(previous => (previous.size === 0 ? previous : new Set()))
+  }, [selectionScopeKey])
+
+  // A row that vanished (deleted elsewhere, or by the action just completed)
+  // cannot stay selected — otherwise the next action would target an ID the
+  // user can no longer see.
+  useEffect(() => {
+    setSelectedIds(previous => {
+      if (previous.size === 0) return previous
+      const visible = new Set(selectableIds)
+      let changed = false
+      const next = new Set<string>()
+      for (const id of previous) {
+        if (visible.has(id)) next.add(id)
+        else changed = true
+      }
+      return changed ? next : previous
+    })
+  }, [selectableIds])
+
+  const toggleMachineSelection = (sandboxId: string, selected: boolean) => {
+    setSelectedIds(previous => {
+      const next = new Set(previous)
+      if (selected) next.add(sandboxId)
+      else next.delete(sandboxId)
+      return next
+    })
+  }
+  const toggleAllMachines = (selected: boolean) => {
+    setSelectedIds(selected ? new Set(selectableIds) : new Set())
+  }
+  const removeSelectedIds = (sandboxIds: readonly string[]) => {
+    setSelectedIds(previous => {
+      if (previous.size === 0) return previous
+      const next = new Set(previous)
+      let changed = false
+      for (const id of sandboxIds) {
+        if (next.delete(id)) changed = true
+      }
+      return changed ? next : previous
+    })
+  }
+  const clearSelection = () => setSelectedIds(previous => (previous.size === 0 ? previous : new Set()))
 
   useEffect(() => {
     if (search.cursor === undefined) {
@@ -540,49 +634,53 @@ function ProjectResources({ search }: { search: MachinesPageSearch }) {
           </div>
         ) : (
           <>
-            <section id="applications" aria-label="Resource inventory" className="min-w-0 scroll-mt-4 overflow-hidden rounded-xl border border-border-subtle bg-secondary-bg">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle px-4 py-2">
-              <div role="tablist" aria-label="Inventory views" className="inline-flex items-center gap-1 text-xs">
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={inventoryTab === 'machines'}
-                  onClick={() => setInventoryTab('machines')}
-                  className={cn(
-                    'inline-flex min-h-8 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors',
-                    inventoryTab === 'machines'
-                      ? 'border-border-default bg-surface-base text-text-primary'
-                      : 'border-transparent text-text-muted hover:bg-secondary-bg-hover hover:text-text-primary',
-                  )}
-                >
-                  <Server className="size-3.5" aria-hidden />
-                  Machines
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={inventoryTab === 'runs'}
-                  onClick={() => setInventoryTab('runs')}
-                  className={cn(
-                    'inline-flex min-h-8 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors',
-                    inventoryTab === 'runs'
-                      ? 'border-border-default bg-surface-base text-text-primary'
-                      : 'border-transparent text-text-muted hover:bg-secondary-bg-hover hover:text-text-primary',
-                  )}
-                >
-                  <Layers className="size-3.5" aria-hidden />
-                  Runs &amp; Metadata
-                </button>
+            <section id="applications" aria-label="Resource inventory" className="min-w-0 scroll-mt-4 overflow-hidden rounded-xl border border-border-subtle">
+            {hasRunTaggedMachines || (!loading && entries.length > 0) ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle px-4 py-2">
+                {hasRunTaggedMachines ? (
+                  <div role="tablist" aria-label="Inventory views" className="inline-flex items-center gap-1 text-xs">
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={inventoryTab === 'machines'}
+                      onClick={() => setInventoryTab('machines')}
+                      className={cn(
+                        'inline-flex min-h-8 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors',
+                        inventoryTab === 'machines'
+                          ? 'border-border-default bg-surface-base text-text-primary'
+                          : 'border-transparent text-text-muted hover:bg-secondary-bg-hover hover:text-text-primary',
+                      )}
+                    >
+                      <Server className="size-3.5" aria-hidden />
+                      Machines
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={inventoryTab === 'runs'}
+                      onClick={() => setInventoryTab('runs')}
+                      className={cn(
+                        'inline-flex min-h-8 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors',
+                        inventoryTab === 'runs'
+                          ? 'border-border-default bg-surface-base text-text-primary'
+                          : 'border-transparent text-text-muted hover:bg-secondary-bg-hover hover:text-text-primary',
+                      )}
+                    >
+                      <Layers className="size-3.5" aria-hidden />
+                      Runs &amp; Metadata
+                    </button>
+                  </div>
+                ) : null}
+                {!showingRuns && !loading && entries.length > 0 ? (
+                  <span className="ml-auto text-xs text-text-faint tabular-nums">
+                    {entries.length} {entries.length === 1 ? 'item' : 'items'}
+                    {paged || nextToken ? ' on this page' : ''}
+                  </span>
+                ) : null}
               </div>
-              {inventoryTab === 'machines' && !loading && entries.length > 0 ? (
-                <span className="text-xs text-text-faint tabular-nums">
-                  {entries.length} {entries.length === 1 ? 'item' : 'items'}
-                  {paged || nextToken ? ' on this page' : ''}
-                </span>
-              ) : null}
-            </div>
+            ) : null}
 
-            {inventoryTab === 'runs' ? (
+            {showingRuns ? (
               <RunsGroupTable
                 projectId={fleetProject}
                 onInspectGroup={(groupKey, groupValue) => {
@@ -640,6 +738,14 @@ function ProjectResources({ search }: { search: MachinesPageSearch }) {
             ) : null}
             {!choosingProject && entries.length ? (
               <>
+                {selectedMachines.length > 0 ? (
+                  <BulkMachineActions
+                    selectedMachines={selectedMachines}
+                    projectId={workspace ? undefined : projectId ?? undefined}
+                    onRemoveSelection={removeSelectedIds}
+                    onClearSelection={clearSelection}
+                  />
+                ) : null}
                 <FleetTable
                   key={workspace ? 'workspace' : projectId}
                   entries={entries}
@@ -647,6 +753,11 @@ function ProjectResources({ search }: { search: MachinesPageSearch }) {
                   workspace={workspace}
                   projectNames={projectNames}
                   appsAvailable={!workspace && caps !== undefined}
+                  selection={selectableIds.length > 0 ? {
+                    selectedIds,
+                    onToggle: toggleMachineSelection,
+                    onToggleAll: toggleAllMachines,
+                  } : undefined}
                 />
                 <div className="flex items-center justify-center border-t border-border-subtle px-4 py-2 text-xs text-text-muted">
                   <button

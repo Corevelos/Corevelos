@@ -213,7 +213,6 @@ test('CreateSandboxView renders a ready-to-launch, decision-ordered form with a 
       '>What should it run?<',
       '>How much power does it need?<',
       '>How long should it run?<',
-      '>Who can reach it?<',
       '>Advanced settings<',
       '>Summary<',
     ].map((marker) => html.indexOf(marker))
@@ -229,33 +228,37 @@ test('CreateSandboxView renders a ready-to-launch, decision-ordered form with a 
       assert.doesNotMatch(html, new RegExp(tier.tagline.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
       assert.doesNotMatch(html, new RegExp(tier.description.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
     }
-    assert.match(html, /Small · 1 vCPU · 2 GB · 10 GB disk/)
+    assert.doesNotMatch(html, /Small · 1 vCPU · 2 GB · 10 GB disk/)
     assert.match(html, /data-root-disk-picker/)
     assert.match(html, /aria-label="Root disk presets"/)
     assert.match(html, /aria-label="Custom root disk size in GB"/)
-    assert.match(html, />10 GB root disk</)
+    assert.doesNotMatch(html, />10 GB root disk</)
 
-    // Lifetime and access defaults are explicit and private by default.
-    assert.match(html, /Run until you stop it, or set an automatic time limit\./)
-    assert.match(html, /Choose whether preview URLs stay private or open to anyone with the link\./)
+    // Lifetime stays a primary decision; preview access lives in Advanced settings (collapsed).
     assert.match(html, /aria-label="VM duration mode"/)
     assert.match(html, />Keep running</)
     assert.match(html, />Stop automatically</)
-    assert.match(html, />Private</)
-    assert.match(html, />Public preview URL</)
-    assert.match(html, />Runs until you stop or delete it</)
+    assert.equal(radioChecked(html, 'always-on'), true)
+    assert.doesNotMatch(html, />Who can reach it?</)
+    assert.doesNotMatch(html, /aria-label="Preview access"/)
+    assert.doesNotMatch(html, />Private</)
+    assert.doesNotMatch(html, />Public preview URL</)
+    assert.doesNotMatch(html, />Recommended</)
+    // Summary details stay hidden by default so the rail only shows cost + launch.
+    assert.match(html, /aria-expanded="false"[^>]*aria-controls="[^"]+"[^>]*>Show details/)
+    assert.doesNotMatch(html, /Hide details/)
+    assert.doesNotMatch(html, />Runs until you stop or delete it</)
+    assert.doesNotMatch(html, />Private, token required</)
+    assert.doesNotMatch(html, /Access, restarts, and health checks are fixed after boot\./)
+    assert.doesNotMatch(html, /Run until you stop it, or set an automatic time limit\./)
+    assert.doesNotMatch(html, /Choose whether preview URLs stay private or open to anyone with the link\./)
     assert.doesNotMatch(html, /Use a template ID or alias/)
     assert.doesNotMatch(html, /Thin-provisioned/)
     assert.doesNotMatch(html, /Runs until you stop or delete it\. Best for apps/)
     assert.doesNotMatch(html, /Stops after a set time\. Best for experiments/)
     assert.doesNotMatch(html, /Preview links require an access token/)
     assert.doesNotMatch(html, /Anyone with a preview link can open exposed ports/)
-    assert.equal(radioChecked(html, 'restricted'), true)
-    assert.equal(radioChecked(html, 'public'), false)
-    assert.equal(radioChecked(html, 'always-on'), true)
     assert.equal(radioChecked(html, 'S'), true)
-    assert.match(html, />Recommended</)
-    assert.match(html, />Private, token required</)
 
     // Advanced settings stay collapsed but summarise what is configured.
     assert.match(html, /aria-expanded="false"[^>]*>.*Advanced settings/s)
@@ -281,8 +284,7 @@ test('CreateSandboxView renders a ready-to-launch, decision-ordered form with a 
     assert.match(timedHtml, />Wake up on preview visit</)
     assert.doesNotMatch(timedHtml, /Keeps files and memory/)
     assert.doesNotMatch(timedHtml, /Removes the machine and frees every resource/)
-    assert.match(timedHtml, />Pauses after 30 min, resume any time</)
-    assert.match(timedHtml, /Large · 4 vCPU · 8 GB · 50 GB disk/)
+    assert.doesNotMatch(timedHtml, />Pauses after 30 min, resume any time</)
     assert.match(timedHtml, />Never restart</)
 
     // Template gallery: cards with plain descriptions, default first, private tagged.
@@ -324,7 +326,7 @@ test('CreateSandboxView renders a ready-to-launch, decision-ordered form with a 
     assert.match(hotplugHtml, /aria-label="Details for Team image"/)
     assert.match(hotplugHtml, /aria-label="Details for Docker"/)
     assert.doesNotMatch(hotplugHtml, /Run nested containers and container-based build tools inside an isolated workspace\./)
-    assert.match(hotplugHtml, /X-Large · 8 vCPU · 16 GB · 100 GB disk/)
+    assert.doesNotMatch(hotplugHtml, /X-Large · 8 vCPU · 16 GB · 100 GB disk/)
     assert.doesNotMatch(hotplugHtml, /data-unavailable="true"/)
 
     // Template-aware SSR: legacy fixed v0.8 template (2000m/2000Mi, no ceilings) falls back to its fixed size
@@ -345,6 +347,60 @@ test('CreateSandboxView renders a ready-to-launch, decision-ordered form with a 
     assert.match(fixedHtml, /Fixed size · 2 vCPU \/ 2,000 MiB RAM/)
     assert.match(fixedHtml, /data-unavailable="true"/)
     assert.match(fixedHtml, />maxCpu</)
+  } finally {
+    queryClient.clear()
+  }
+})
+
+test('Template gallery shows the first 3 templates and offers a full-width Show all button', async () => {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const templates = [
+    ...['Alpha', 'Bravo', 'Charlie', 'Delta', 'Echo'].map((name, index) => ({
+      templateId: `tpl-${name.toLowerCase()}`,
+      status: 'READY',
+      public: true,
+      aliases: [],
+      kind: 'template',
+      source: 'platform',
+      name,
+      ...(index === 0 ? { isDefault: true } : {}),
+    })),
+    // Non-ready templates must never be counted or shown.
+    {
+      templateId: 'tpl-failed',
+      status: 'FAILED',
+      public: true,
+      aliases: [],
+      kind: 'template',
+      source: 'platform',
+      name: 'Failed',
+    },
+  ]
+  queryClient.setQueryData(queryKeys.templates.list({ kind: 'template' }), { templates })
+  try {
+    const html = await renderWithRouter(() =>
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(CreateSandboxView, {
+          projectId: `proj_${'a'.repeat(32)}`,
+          onClose: () => {},
+        }),
+      ),
+    )
+    const cards = [...html.matchAll(/data-template-card[^>]*>.*?value="([^"]+)"/gs)].map((match) => match[1])
+    assert.equal(cards.length, 3)
+    assert.equal(new Set(cards).size, 3)
+    assert.equal(cards.includes('tpl-alpha'), true)
+    const toggle = html.match(/<button[^>]*aria-expanded="false"[^>]*>Show all 5 templates/)
+    assert.ok(toggle, 'expected the Show all toggle with the ready-template count')
+    // Borderless (ghost) toggle: no resting background fill, only a hover tint.
+    const toggleClasses = toggle[0].match(/class="([^"]+)"/)?.[1] ?? ''
+    assert.equal(/(^|[ "'"'])bg-/.test(toggleClasses), false)
+    assert.match(toggleClasses, /justify-center/)
+    assert.match(toggleClasses, /hover:bg-surface-hover/)
+    assert.doesNotMatch(html, /aria-label="Search templates"/)
+    assert.doesNotMatch(html, /tpl-failed/)
   } finally {
     queryClient.clear()
   }

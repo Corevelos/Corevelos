@@ -43,10 +43,14 @@ export function useHostedService(id: string) {
   })
 }
 
-export function useHosting(projectId: string | null | undefined) {
+export function useHosting(
+  projectId: string | null | undefined,
+  options: { live?: boolean } = {},
+) {
   const userId = useConsoleSessionStore((state) => state.userId)
   const organizationId = useConsoleSessionStore((state) => state.organizationId)
   const role = useConsoleSessionStore((state) => state.role)
+  const live = options.live !== false
   return useQuery({
     queryKey: [...hostingKeys.all, projectId, userId, organizationId, role],
     enabled: Boolean(projectId),
@@ -54,9 +58,15 @@ export function useHosting(projectId: string | null | undefined) {
       apiRequest(HostingListSchema, { path: hostingPath, query: { projectId }, signal }),
     retry: false,
     staleTime: 5_000,
-    refetchInterval: (query) =>
-      query.state.data?.services.some(service => service.pendingSandboxId || service.latestDeployment?.status === 'queued' ||
-        service.latestDeployment?.status === 'deploying') ? 3_000 : 15_000,
+    // Background viewers stay quiet unless a binding or deployment is actually in flight.
+    refetchInterval: (query) => {
+      const busy = query.state.data?.services.some(service =>
+        service.pendingSandboxId || service.latestDeployment?.status === 'queued' ||
+        service.latestDeployment?.status === 'deploying')
+      if (busy) return 3_000
+      return live ? 15_000 : false
+    },
+    ...(live ? {} : { refetchOnWindowFocus: false as const }),
   })
 }
 

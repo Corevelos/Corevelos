@@ -1,5 +1,6 @@
 import {
   BulkKillSandboxesResponseSchema,
+  BulkSandboxActionResponseSchema,
   CodeLanguagesResponseSchema,
   CreateApiKeyResponseSchema,
   CreatePreviewTokenResponseSchema,
@@ -88,6 +89,7 @@ import {
   WebhookEndpointSchema,
   WriteFileResponseSchema,
   type BulkKillSandboxesBodyInput,
+  type BulkSandboxActionBodyInput,
   type CreateApiKeyBody,
   type CreateConversationBody,
   type CreatePreviewTokenBodyInput,
@@ -237,6 +239,14 @@ export const coreApi = {
     apiRequest(BulkKillSandboxesResponseSchema, {
       method: 'POST',
       path: `${SANDBOXES}/bulk-kill`,
+      body,
+      signal,
+    }),
+
+  bulkSandboxAction: (body: BulkSandboxActionBodyInput, signal?: AbortSignal) =>
+    apiRequest(BulkSandboxActionResponseSchema, {
+      method: 'POST',
+      path: `${SANDBOXES}/bulk`,
       body,
       signal,
     }),

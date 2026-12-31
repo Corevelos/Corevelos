@@ -68,8 +68,8 @@ export function ExistingAppAccess({ machine, projectId, publicTcpAvailable, onDo
         setup.mutate({ body: result.data, manualSetup: manual })
       }}>
       <div>
-        <h4 className="text-sm font-medium text-text-primary">Set up access for a running app</h4>
-        <p className="mt-1 text-xs leading-5 text-text-muted">Start your app on this machine and enter the port it listens on. Web apps get a public HTTPS URL by default.</p>
+        <h4 className="text-sm font-medium text-text-primary">Create an app URL</h4>
+        <p className="mt-1 text-xs leading-5 text-text-muted">Enter the port your app listens on. Web apps get a public HTTPS URL.</p>
       </div>
       <fieldset disabled={setup.isPending || Boolean(reserved)} className="space-y-4">
         <div className="grid gap-3 sm:grid-cols-2">
@@ -83,7 +83,7 @@ export function ExistingAppAccess({ machine, projectId, publicTcpAvailable, onDo
           </Field>
         </div>
         <details>
-          <summary className="w-fit cursor-pointer text-xs font-medium text-text-secondary">Advanced connection options</summary>
+          <summary className="w-fit cursor-pointer text-xs font-medium text-text-secondary">Advanced options</summary>
           <div className="mt-3 max-w-md space-y-3">
             <Field label="Who can connect?" hint={SERVICE_ACCESS[mode].description}>
               {control => <select {...control} className={networkSelectClass} value={mode}
@@ -95,7 +95,7 @@ export function ExistingAppAccess({ machine, projectId, publicTcpAvailable, onDo
             </Field>
             <label className="flex items-start gap-2 text-xs leading-5 text-text-secondary">
               <input type="checkbox" checked={manual} onChange={event => setManual(event.target.checked)} className="mt-1" />
-              Configure the connector manually. Automatic setup requires Python 3.11 or newer and outbound access from this machine.
+              Configure the connector manually. Automatic setup needs Python 3.11+ and outbound access from this machine.
             </label>
           </div>
         </details>

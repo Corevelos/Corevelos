@@ -22,7 +22,6 @@ import {
 export function RootDiskPicker({
   effectiveDiskMib,
   sizeDefaultDiskMib,
-  sizeName,
   baseDiskMib,
   isCustom,
   disabled,
@@ -90,28 +89,15 @@ export function RootDiskPicker({
     }
   }, [localError, onDraftErrorChange])
 
-  const currentLabel =
-    effectiveDiskMib !== undefined ? formatDiskMibLabel(effectiveDiskMib) : 'Template default'
-
   return (
     <div
       data-root-disk-picker
       className="mt-2.5 space-y-2 rounded-lg border border-border-subtle bg-secondary-bg px-3.5 py-2.5"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex min-w-0 items-center gap-2">
           <HardDrive className="size-3.5 shrink-0 text-text-muted" aria-hidden />
           <span className="text-xs font-medium text-text-primary">Root disk</span>
-          <span data-numeric className="font-mono text-xs font-medium tabular-nums text-text-secondary">
-            {currentLabel}
-          </span>
-          {!isCustom && sizeName && sizeDefaultDiskMib !== undefined ? (
-            <span className="text-xs text-text-faint">
-              · Included with {sizeName}
-            </span>
-          ) : isCustom ? (
-            <span className="text-xs text-tone-brand">· Custom</span>
-          ) : null}
         </div>
         {isCustom && sizeDefaultDiskMib !== undefined ? (
           <button
@@ -123,7 +109,7 @@ export function RootDiskPicker({
             }}
             className="cursor-pointer rounded-sm px-1.5 py-0.5 text-xs text-text-muted transition-colors hover:bg-surface-hover hover:text-text-primary disabled:opacity-50"
           >
-            Reset to {formatDiskMibLabel(sizeDefaultDiskMib)}
+            Reset
           </button>
         ) : null}
       </div>

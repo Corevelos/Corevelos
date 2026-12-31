@@ -330,7 +330,7 @@ export function EgressPolicyDialog({
     <Dialog open={open} onOpenChange={apply.isPending ? undefined : onOpenChange}>
       <DialogContent className="max-w-3xl">
         <DialogHeader>
-          <DialogTitle>Network access</DialogTitle>
+          <DialogTitle>Network settings</DialogTitle>
           <DialogDescription>
             Update internet access and request rules. Saving replaces the current policy, including any rules you remove.
           </DialogDescription>

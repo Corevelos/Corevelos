@@ -18,6 +18,8 @@ import {
   type ApiKeyInfo,
   type BulkKillSandboxesBodyInput,
   type BulkKillSandboxesResponse,
+  type BulkSandboxActionBodyInput,
+  type BulkSandboxActionResponse,
   type CodeLanguagesResponse,
   type CreateVelosCredentialBody,
   type EffectiveLimits,
@@ -200,6 +202,27 @@ export function useBulkKillSandboxes() {
       void queryClient.invalidateQueries({ queryKey: queryKeys.sandboxes.listAll })
       void queryClient.invalidateQueries({ queryKey: queryKeys.sandboxes.summary })
       void queryClient.invalidateQueries({ queryKey: queryKeys.sandboxes.groupsAll })
+    },
+  })
+}
+
+/**
+ * Apply one lifecycle action to an explicit selection of VMs.
+ *
+ * The server answers per-ID outcomes rather than throwing on a partial miss, so
+ * the callers can report exactly what succeeded and keep failed rows selected.
+ */
+export function useBulkSandboxAction() {
+  const queryClient = useQueryClient()
+  return useMutation<BulkSandboxActionResponse, unknown, BulkSandboxActionBodyInput>({
+    mutationFn: (body) => api.bulkSandboxAction(body),
+    onSuccess: (result) => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.sandboxes.listAll })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.sandboxes.summary })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.sandboxes.groupsAll })
+      for (const sandboxId of result.succeededIds) {
+        void queryClient.invalidateQueries({ queryKey: queryKeys.sandboxes.detail(sandboxId) })
+      }
     },
   })
 }
@@ -451,7 +474,17 @@ export function useResourceSeries(
     queryKey: [...queryKeys.sandboxes.metrics(sandboxId), source],
     queryFn: ({ signal }) => metricsTransport.sample(sandboxId, signal, source),
     enabled,
-    refetchInterval: enabled ? intervalMs : false,
+    // The first runtime reading has no CPU rate yet; poll faster briefly so the
+    // first complete reading arrives promptly, then settle into the normal cadence.
+    refetchInterval: (query) => {
+      if (!enabled) return false
+      const data = query.state.data
+      const warming =
+        data !== undefined &&
+        query.state.dataUpdateCount < 10 &&
+        (data.cpuPercent === null || data.memUsedMiB === undefined)
+      return warming ? Math.min(1_500, intervalMs) : intervalMs
+    },
     // Each sample is a moment, not a cacheable fact: never serve it a second time.
     staleTime: 0,
     gcTime: 0,
@@ -591,13 +624,14 @@ export function useSandboxLogs(
  */
 export function useNetworkPolicy(
   sandboxId: string,
-  options: { enabled?: boolean } = {},
+  options: { enabled?: boolean; refetchOnWindowFocus?: boolean } = {},
 ): UseQueryResult<SandboxNetworkState> {
   return useQuery({
     queryKey: queryKeys.sandboxes.network(sandboxId),
     queryFn: ({ signal }) => api.getNetworkPolicy(sandboxId, signal),
     enabled: options.enabled ?? true,
     staleTime: 30_000,
+    ...(options.refetchOnWindowFocus === undefined ? {} : { refetchOnWindowFocus: options.refetchOnWindowFocus }),
   })
 }
 

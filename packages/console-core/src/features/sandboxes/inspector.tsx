@@ -78,7 +78,7 @@ export function Inspector({ sandbox }: { sandbox: SandboxDetailDto }) {
           <InspectRow label="CPU">{cpu === undefined ? 'Not available' : `${cpu} ${cpu === 1 ? 'vCPU' : 'vCPUs'}`}</InspectRow>
           <InspectRow label="Memory">{sandbox.memoryMB === undefined ? 'Not available' : formatMiB(sandbox.memoryMB)}</InspectRow>
           {sandbox.diskSizeMB !== undefined && sandbox.diskSizeMB > 0 ? (
-            <InspectRow label="Disk capacity">{formatMiB(sandbox.diskSizeMB)}</InspectRow>
+            <InspectRow label="Root disk">{formatMiB(sandbox.diskSizeMB)} (temporary)</InspectRow>
           ) : null}
           {sandbox.configuredQos?.network ? <InspectRow label="Network ceilings">
             {[sandbox.configuredQos.network.bandwidthMbps === undefined ? null : `${sandbox.configuredQos.network.bandwidthMbps} Mbps`,

@@ -2,6 +2,7 @@ import { HostedHostnameSchema, HostedImageReferenceSchema } from '@corevelos/con
 import {
   Box,
   Boxes,
+  ChevronDown,
   ChevronRight,
   ExternalLink,
   GitBranch,
@@ -501,15 +502,14 @@ function GitHubRepositories({
         <div className="max-w-md">
           <h2 className="text-base font-semibold text-text-primary">Connect GitHub to import a repository</h2>
           <p className="mt-1 text-sm leading-relaxed text-text-muted">
-            Choose exactly which repositories Corevelos can read. You get private repos, automatic deploys on every push,
-            and preview URLs for pull requests.
+            Private repos, auto-deploy on push, and PR previews.
           </p>
         </div>
         <Button type="button" variant="primary" loading={connecting} onClick={onConnect}>
           <GitHubMark className="size-4" />
           Connect GitHub
         </Button>
-        <p className="text-xs text-text-faint">Read-only access to the repositories you select. Disconnect any time.</p>
+        <p className="text-xs text-text-faint">Read-only. Disconnect anytime.</p>
       </div>
     )
   }
@@ -709,7 +709,7 @@ function PublicRepository({
             <h2 className="text-sm font-semibold tracking-tight text-text-primary">Public Git URL</h2>
           </div>
           <p className="mt-1 text-xs leading-relaxed text-text-muted">
-            Built with Railpack or your Dockerfile — stack and web port are detected automatically.
+            Railpack or your Dockerfile. Stack and port are detected.
           </p>
         </div>
         {githubAppAvailable ? (
@@ -771,7 +771,7 @@ function PublicRepository({
 
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="text-xs text-text-faint">
-          Public repos deploy when you trigger them. Connect GitHub for private repos, push auto-deploys, and PR previews.
+          Public repos deploy on demand. Connect GitHub for private repos and push deploys.
         </p>
         <Button type="submit" variant="primary" loading={checking}>
           {checking ? 'Checking repository…' : 'Continue'}
@@ -876,8 +876,7 @@ function ContainerImageSource({
       <div>
         <h2 className="text-sm font-semibold tracking-tight text-text-primary">Container image</h2>
         <p className="mt-0.5 text-xs leading-relaxed text-text-muted">
-          Deploy from GHCR, Docker Hub, Google Artifact Registry, Quay, or any public HTTPS OCI registry. Tagged images
-          are automatically resolved to an immutable SHA-256 digest before deploy.
+          Any public OCI registry. Tags resolve to an immutable digest.
         </p>
       </div>
 
@@ -934,7 +933,7 @@ function ContainerImageSource({
             <p className="text-xs leading-relaxed text-text-muted">
               {parsedRegistry === 'ghcr.io'
                 ? 'For private GHCR packages, enter your GitHub username and a personal access token with read:packages scope. Reused when deploying this app.'
-                : `Used to look up the image digest${parsedRegistry ? ` on ${parsedRegistry}` : ''} and saved encrypted for this app when you deploy.`}
+                : `Used to look up the digest${parsedRegistry ? ` on ${parsedRegistry}` : ''}; saved encrypted for this app.`}
             </p>
             <div className="grid gap-3 sm:grid-cols-2">
               <Field label="Username">
@@ -1000,6 +999,7 @@ function CatalogAppSource({
   const catalog = useHostedCatalog()
   const [selectedId, setSelectedId] = useState(initialAppId ?? '')
   const [query, setQuery] = useState('')
+  const [expanded, setExpanded] = useState(false)
   const [error, setError] = useState<string>()
   const groupName = useId()
 
@@ -1021,7 +1021,20 @@ function CatalogAppSource({
   const selectedApp =
     (selectedId ? enabledApps.find((app) => app.id === selectedId) : undefined) ?? enabledApps[0]
   const searching = query.trim() !== ''
-  const showSearch = ordered.length > 6
+  const showSearch = ordered.length > 3 && (expanded || searching)
+  const canToggle = !searching && ordered.length > 3
+  let visible = filtered
+  if (!expanded && !searching && ordered.length > 3) {
+    visible = filtered.slice(0, 3)
+    // Keep the active choice visible even when the list collapses again.
+    if (
+      selectedApp &&
+      enabledApps.some((app) => app.id === selectedApp.id) &&
+      !visible.some((app) => app.id === selectedApp.id)
+    ) {
+      visible = [...visible.slice(0, 2), selectedApp]
+    }
+  }
 
   return (
     <form
@@ -1041,7 +1054,7 @@ function CatalogAppSource({
           Pre-configured apps
         </h2>
         <p className="mt-0.5 text-xs leading-relaxed text-text-muted">
-          Launch a ready-made app with its start command, port, health check, and storage pre-configured.
+          Ready to run.
         </p>
       </div>
 
@@ -1087,7 +1100,7 @@ function CatalogAppSource({
         </p>
       ) : (
         <div role="radiogroup" aria-label="Pre-configured apps" className="grid gap-2.5 sm:grid-cols-2">
-          {filtered.map((app) => {
+          {visible.map((app) => {
             const disabled = !app.enabled
             const checked = !disabled && selectedApp?.id === app.id
             const AccessIcon = app.access === 'private' ? LockKeyhole : Globe
@@ -1142,6 +1155,26 @@ function CatalogAppSource({
           })}
         </div>
       )}
+
+      {canToggle ? (
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          aria-expanded={expanded}
+          className="w-full justify-center text-text-muted hover:text-text-primary"
+          onClick={() => setExpanded((current) => !current)}
+        >
+          {expanded ? 'Show fewer apps' : `Show all ${ordered.length} apps`}
+          <ChevronDown
+            className={cn(
+              'size-3.5 transition-transform motion-safe:duration-150',
+              expanded && 'rotate-180',
+            )}
+            aria-hidden
+          />
+        </Button>
+      ) : null}
 
       {error ? (
         <p role="alert" className="text-xs text-state-error">{error}</p>

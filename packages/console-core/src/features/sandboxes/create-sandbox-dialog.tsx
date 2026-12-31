@@ -7,6 +7,7 @@ import { useConsoleFeatures, useConsoleSlots } from '../../runtime/console-conte
 import { ConsoleLink, useConsoleNavigate } from '../../runtime/console-link'
 import {
   ArrowLeft,
+  ChevronDown,
   ChevronRight,
   Globe,
   Infinity as InfinityIcon,
@@ -153,12 +154,12 @@ export function CreateSandboxView({
   initialPreset?: CreateSandboxInitialPreset
 }) {
   const formId = useId()
+  const summaryId = useId()
   const ids = {
     name: useId(),
     template: useId(),
     size: useId(),
     lifetime: useId(),
-    access: useId(),
     envs: useId(),
   }
   const navigate = useConsoleNavigate()
@@ -222,6 +223,7 @@ export function CreateSandboxView({
   const [probePath, setProbePath] = useState(initialPreset?.probePath ?? '')
   const [publicExposure, setPublicExposure] = useState(initialPreset?.publicExposure ?? false)
   const [advancedOpen, setAdvancedOpen] = useState(false)
+  const [summaryOpen, setSummaryOpen] = useState(false)
   const [errors, setErrors] = useState<Record<string, string>>({})
 
   const active = useActiveProject()
@@ -326,6 +328,7 @@ export function CreateSandboxView({
     setEnvsText('')
     setMounts([])
     setAdvancedOpen(false)
+    setSummaryOpen(false)
     setErrors({})
     resetCreate()
   }, [initialPreset, resetCreate, defaultTimeoutSeconds, maxTimeoutSeconds])
@@ -533,6 +536,7 @@ export function CreateSandboxView({
 
   const advancedErrors = ['envs', 'volumeMounts', 'probePort', 'probePath'].filter((field) => errors[field])
   const advancedSummary = [
+    publicExposure ? 'Public preview URL' : null,
     restartOption.summary,
     probeSummary ? `Health check ${probeSummary}` : null,
     environmentCount > 0 ? pluralize(environmentCount, 'variable') : null,
@@ -552,9 +556,9 @@ export function CreateSandboxView({
         Fixed size{templateBaseSpec ? ` · ${templateBaseSpec}` : ''}
       </span>
       <span className="text-text-muted">
-        {' '}— this template always runs at the size it was built with. To offer other sizes, rebuild it with{' '}
+        {' '}— fixed at build time. Rebuild with{' '}
         <code className="font-mono text-text-secondary">maxCpu</code> and{' '}
-        <code className="font-mono text-text-secondary">maxMemory</code>.
+        <code className="font-mono text-text-secondary">maxMemory</code> to offer more.
       </span>
     </>
   ) : (
@@ -562,7 +566,7 @@ export function CreateSandboxView({
       <span className="font-medium text-text-primary">
         Template default{templateBaseSpec ? ` · ${templateBaseSpec}` : ''}
       </span>
-      <span className="text-text-muted"> — uses the CPU and memory built into the template.</span>
+      <span className="text-text-muted"> — built into the template.</span>
     </>
   )
 
@@ -660,7 +664,6 @@ export function CreateSandboxView({
                 step={1}
                 labelledBy={ids.template}
                 title="What should it run?"
-                description="Pick a ready-made environment. You can install anything else once it’s running."
                 className="py-4"
               >
                 <TemplateGallery
@@ -681,7 +684,6 @@ export function CreateSandboxView({
                 step={2}
                 labelledBy={ids.size}
                 title="How much power does it need?"
-                description="CPU, memory, and root disk reserved for this machine."
                 className="py-4"
                 action={
                   sizing.known && sizing.supportsHotplug && effectiveSizeChoice !== 'template' ? (
@@ -749,7 +751,6 @@ export function CreateSandboxView({
                 step={3}
                 labelledBy={ids.lifetime}
                 title="How long should it run?"
-                description="Run until you stop it, or set an automatic time limit."
                 className="py-4"
               >
                 <div role="radiogroup" aria-label="VM duration mode" className="grid gap-2.5 sm:grid-cols-2">
@@ -945,33 +946,6 @@ export function CreateSandboxView({
                 ) : null}
               </FormSection>
 
-              <FormSection
-                step={4}
-                labelledBy={ids.access}
-                title="Who can reach it?"
-                description="Choose whether preview URLs stay private or open to anyone with the link."
-                className="py-4"
-              >
-                <div role="radiogroup" aria-label="Preview access" className="grid gap-2.5 sm:grid-cols-2">
-                  <ChoiceCard
-                    name={`${formId}-access`}
-                    value="restricted"
-                    checked={!publicExposure}
-                    onSelect={() => setPublicExposure(false)}
-                    icon={Lock}
-                    title="Private"
-                    badge={<Badge variant="brand">Recommended</Badge>}
-                  />
-                  <ChoiceCard
-                    name={`${formId}-access`}
-                    value="public"
-                    checked={publicExposure}
-                    onSelect={() => setPublicExposure(true)}
-                    icon={Globe}
-                    title="Public preview URL"
-                  />
-                </div>
-              </FormSection>
             </fieldset>
 
             {/* Advanced settings — expert controls, one click away */}
@@ -994,9 +968,7 @@ export function CreateSandboxView({
                     ) : null}
                   </span>
                   <span className="mt-0.5 block truncate text-xs text-text-muted">
-                    {advancedOpen
-                      ? 'Environment variables, storage, restarts and health checks'
-                      : advancedSummary.join(' · ')}
+                    {advancedOpen ? 'Access, env, storage, restarts, health' : advancedSummary.join(' · ')}
                   </span>
                 </span>
                 <ChevronRight
@@ -1011,12 +983,36 @@ export function CreateSandboxView({
               {advancedOpen ? (
                 <div className="divide-y divide-border-subtle border-t border-border-subtle">
                   <SettingRow
+                    title="Who can reach it?"
+                    description="Preview URLs stay private unless you make them public."
+                  >
+                    <div role="radiogroup" aria-label="Preview access" className="grid gap-2.5 sm:grid-cols-2">
+                      <ChoiceCard
+                        name={`${formId}-access`}
+                        value="restricted"
+                        checked={!publicExposure}
+                        onSelect={() => setPublicExposure(false)}
+                        icon={Lock}
+                        title="Private"
+                        badge={<Badge variant="brand">Recommended</Badge>}
+                      />
+                      <ChoiceCard
+                        name={`${formId}-access`}
+                        value="public"
+                        checked={publicExposure}
+                        onSelect={() => setPublicExposure(true)}
+                        icon={Globe}
+                        title="Public preview URL"
+                      />
+                    </div>
+                  </SettingRow>
+
+                  <SettingRow
                     title="Environment variables"
                     htmlFor={ids.envs}
                     description={
                       <>
-                        Available to commands in the machine. Paste a <span className="font-mono">.env</span> file;
-                        one <span className="font-mono">KEY=value</span> per line.
+                        Paste <span className="font-mono">KEY=value</span> lines.
                       </>
                     }
                   >
@@ -1065,7 +1061,7 @@ export function CreateSandboxView({
 
                   <SettingRow
                     title="Persistent storage"
-                    description="Machine disks are temporary. Attach a volume to keep files after the machine is deleted."
+                    description="Keep files after the machine is deleted."
                   >
                     <VolumeMountsField
                       mounts={mounts}
@@ -1077,7 +1073,7 @@ export function CreateSandboxView({
                     />
                   </SettingRow>
 
-                  <SettingRow title="Restart policy" description="What happens if the machine’s main process stops.">
+                  <SettingRow title="Restart policy" description="When the main process exits.">
                     <SegmentedControl
                       label="Restart policy"
                       value={restartPolicy}
@@ -1092,7 +1088,7 @@ export function CreateSandboxView({
 
                   <SettingRow
                     title="Health check"
-                    description="Restart the machine automatically when it stops responding."
+                    description="Restart if it stops responding."
                   >
                     {restartPolicy === 'Never' ? (
                       <p className="text-xs leading-relaxed text-text-muted">
@@ -1158,11 +1154,11 @@ export function CreateSandboxView({
             </fieldset>
           </div>
 
-          {/* Summary rail — what will be created, and the one button that does it */}
+          {/* Summary rail — cost and launch stay visible; details stay one click away */}
           <aside aria-label="Launch summary" className="space-y-3 lg:sticky lg:top-4">
-            <div className="rounded-xl border border-border-default bg-secondary-bg">
-              <div className="border-b border-border-subtle px-3.5 py-3">
-                <div className="flex items-center justify-between gap-2">
+            <div className="rounded-xl border border-border-default bg-surface-base">
+              <div className="flex items-center justify-between gap-2 px-3.5 py-2.5">
+                <div className="flex min-w-0 items-center gap-2">
                   <h2 className="text-sm font-semibold text-text-primary">Summary</h2>
                   <span
                     role="status"
@@ -1181,41 +1177,61 @@ export function CreateSandboxView({
                     {liveIssues.length === 0 ? 'Ready to create' : `${pluralize(liveIssues.length, 'item')} to fix`}
                   </span>
                 </div>
-
-                <div className="mt-2.5 flex items-center gap-2.5">
-                  <TemplateIconTile
-                    id={templateCard?.iconId ?? 'image'}
-                    size="sm"
-                    tone={templateCard?.tag === 'Snapshot' ? 'snapshot' : 'image'}
+                <button
+                  type="button"
+                  aria-expanded={summaryOpen}
+                  aria-controls={summaryId}
+                  onClick={() => setSummaryOpen((open) => !open)}
+                  className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-xs font-medium text-text-muted transition-colors hover:bg-surface-hover hover:text-text-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
+                >
+                  {summaryOpen ? 'Hide details' : 'Show details'}
+                  <ChevronDown
+                    className={cn(
+                      'size-3.5 motion-safe:transition-transform motion-safe:duration-150',
+                      summaryOpen && 'rotate-180',
+                    )}
+                    aria-hidden
                   />
-                  <div className="min-w-0">
-                    <p className="truncate text-sm font-medium leading-tight text-text-primary" title={templateSummary}>
-                      {templateSummary}
-                    </p>
-                    <p data-numeric className="mt-0.5 truncate text-xs leading-tight text-text-muted">
-                      {selectedSize
-                        ? `${selectedSize.name} · ${formatFullSizeSpec(selectedSize, effectiveDiskMib)}`
-                        : `Template default${templateBaseSpec ? ` · ${templateBaseSpec}` : ''}`}
-                    </p>
-                  </div>
-                </div>
+                </button>
               </div>
 
-              <dl className="space-y-1.5 px-3.5 py-2.5 text-xs">
-                {summaryRows.map(({ label, value, mono }) => (
-                  <div key={label} className="flex items-baseline justify-between gap-3 leading-snug">
-                    <dt className="shrink-0 text-text-muted">{label}</dt>
-                    <dd
-                      className={cn(
-                        'min-w-0 text-right text-text-primary [overflow-wrap:anywhere]',
-                        mono && 'font-mono',
-                      )}
-                    >
-                      {value}
-                    </dd>
+              {summaryOpen ? (
+                <div id={summaryId} className="border-t border-border-subtle">
+                  <div className="flex items-center gap-2.5 px-3.5 py-2.5">
+                    <TemplateIconTile
+                      id={templateCard?.iconId ?? 'image'}
+                      size="sm"
+                      tone={templateCard?.tag === 'Snapshot' ? 'snapshot' : 'image'}
+                    />
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-medium leading-tight text-text-primary" title={templateSummary}>
+                        {templateSummary}
+                      </p>
+                      <p data-numeric className="mt-0.5 truncate text-xs leading-tight text-text-muted">
+                        {selectedSize
+                          ? `${selectedSize.name} · ${formatFullSizeSpec(selectedSize, effectiveDiskMib)}`
+                          : `Template default${templateBaseSpec ? ` · ${templateBaseSpec}` : ''}`}
+                      </p>
+                    </div>
                   </div>
-                ))}
-              </dl>
+
+                  <dl className="space-y-1.5 border-t border-border-subtle px-3.5 py-2.5 text-xs">
+                    {summaryRows.map(({ label, value, mono }) => (
+                      <div key={label} className="flex items-baseline justify-between gap-3 leading-snug">
+                        <dt className="shrink-0 text-text-muted">{label}</dt>
+                        <dd
+                          className={cn(
+                            'min-w-0 text-right text-text-primary [overflow-wrap:anywhere]',
+                            mono && 'font-mono',
+                          )}
+                        >
+                          {value}
+                        </dd>
+                      </div>
+                    ))}
+                  </dl>
+                </div>
+              ) : null}
 
               {slots.createVmCostSummary?.({
                 cpuMilli: effectiveCpuMilli,
@@ -1251,19 +1267,6 @@ export function CreateSandboxView({
                       ? 'Retry'
                       : 'Create VM'}
                 </Button>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="xs"
-                  className="w-full justify-center text-text-muted hover:text-text-primary"
-                  disabled={pending}
-                  onClick={onClose}
-                >
-                  Cancel
-                </Button>
-                <p className="text-center text-[0.7rem] leading-snug text-text-faint">
-                  Access, restarts, and health checks are fixed after boot.
-                </p>
               </div>
             </div>
 

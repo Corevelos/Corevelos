@@ -1,15 +1,12 @@
-import { useQueryClient } from '@tanstack/react-query'
+import { useIsFetching, useQueryClient } from '@tanstack/react-query'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import {
   ChevronDown,
   ChevronRight,
   CircleAlert,
   Download,
-  File,
-  FileQuestionMark,
   FilePlus2,
-  Folder,
-  FolderOpen,
+  FileQuestionMark,
   FolderPlus,
   Link2,
   MoreHorizontal,
@@ -50,9 +47,8 @@ import { buildRows, reachableDirectories, type Row } from '../../lib/file-tree'
 import { basename, formatAbsolute, formatBytes, formatRelative, joinPath } from '../../lib/format'
 import { cn } from '../../lib/utils'
 
-import { workspaceToolbarClassName } from './workspace-styles'
-
 import { TransferStrip, useFileTransfers } from './file-transfers'
+import { fileVisual, folderVisual, type FileVisual } from './file-visuals'
 import { NameDialog, type NameRequest } from './name-dialog'
 
 /**
@@ -76,16 +72,18 @@ import { NameDialog, type NameRequest } from './name-dialog'
  * make a click on it fail. Sizes, modes and owners come from the listing route.
  */
 
-const ROW_HEIGHT = 28
-const INDENT_REM = 0.75
+const ROW_HEIGHT = 30
+const INDENT_REM = 0.8
 
 /** Row kinds the tree renders that are not entries: a directory's own state. */
 
-function entryIcon(entry: FileEntry, open: boolean) {
-  if (entry.type === 'dir') return open ? FolderOpen : Folder
-  if (entry.type === 'symlink') return Link2
-  if (entry.type === undefined) return FileQuestionMark
-  return File
+function entryVisual(entry: FileEntry, open: boolean): FileVisual {
+  if (entry.type === 'dir') return folderVisual(open)
+  if (entry.type === 'symlink') return { Icon: Link2, className: 'text-text-muted' }
+  if (entry.type === undefined) {
+    return { Icon: FileQuestionMark, className: 'text-tone-warning' }
+  }
+  return fileVisual(entry.name)
 }
 
 /**
@@ -123,6 +121,7 @@ export function FileExplorer({
   onClearSelection?: () => void
 }) {
   const queryClient = useQueryClient()
+  const refreshing = useIsFetching({ queryKey: queryKeys.sandboxes.directoryAll(sandboxId) }) > 0
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set([root]))
   const [activeIndex, setActiveIndex] = useState(0)
   const [nameRequest, setNameRequest] = useState<NameRequest | null>(null)
@@ -397,101 +396,112 @@ export function FileExplorer({
   }
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
-      <div className={cn(workspaceToolbarClassName, 'flex-nowrap gap-1 px-3')}>
-        <Tooltip content={root}>
-          <span className="min-w-0 flex-1 truncate font-mono text-xs text-text-secondary">{root}</span>
-        </Tooltip>
-        <Tooltip content={`Upload into ${targetDirectory} · ${ceiling}`}>
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            aria-label="Upload files"
-            className={toolbarControlClassName}
-            onClick={() => {
-              uploadTargetDirRef.current = targetDirectory
-              pickerRef.current?.click()
-            }}
-          >
-            <Upload aria-hidden />
-          </Button>
-        </Tooltip>
-        <input
-          ref={pickerRef}
-          type="file"
-          multiple
-          className="hidden"
-          // The value is cleared so picking the same file twice in a row still fires
-          // a change event, which is the whole reason a retry-by-repicking works.
-          onChange={(event) => {
-            sendFiles(event.target.files, uploadTargetDirRef.current)
-            event.target.value = ''
-          }}
-        />
-        <Tooltip content={`New folder in ${targetDirectory}`}>
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            aria-label="New folder"
-            className={toolbarControlClassName}
-            onClick={() =>
-              setNameRequest({
-                kind: 'directory',
-                parent: targetDirectory,
-                initial: '',
-                siblings: siblingsOf(targetDirectory),
-              })
-            }
-          >
-            <FolderPlus aria-hidden />
-          </Button>
-        </Tooltip>
-        <Tooltip content={`New file in ${targetDirectory}`}>
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            aria-label="New file"
-            className={toolbarControlClassName}
-            onClick={() =>
-              setNameRequest({
-                kind: 'file',
-                parent: targetDirectory,
-                initial: '',
-                siblings: siblingsOf(targetDirectory),
-              })
-            }
-          >
-            <FilePlus2 aria-hidden />
-          </Button>
-        </Tooltip>
-        <Tooltip content="Collapse all">
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            aria-label="Collapse all"
-            className={toolbarControlClassName}
-            disabled={expanded.size <= 1}
-            onClick={() => setExpanded(new Set([root]))}
-          >
-            <UnfoldVertical aria-hidden />
-          </Button>
-        </Tooltip>
-        <Tooltip content="Re-list every open directory">
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            aria-label="Refresh"
-            className={toolbarControlClassName}
-            onClick={() => {
-              void queryClient.invalidateQueries({
-                queryKey: queryKeys.sandboxes.directoryAll(sandboxId),
-              })
-            }}
-          >
-            <RefreshCw aria-hidden />
-          </Button>
-        </Tooltip>
+    <div className="flex h-full min-h-0 flex-col bg-surface-base">
+      <div className="shrink-0 border-b border-border-subtle bg-secondary-bg px-2.5 py-2">
+        <div className="flex items-center gap-2">
+          <div className="min-w-0 flex-1">
+            <p className="text-xs font-semibold text-text-primary">Files</p>
+            <Tooltip content={root}>
+              <p className="mt-0.5 truncate font-mono text-[11px] leading-4 text-text-muted">
+                {root}
+              </p>
+            </Tooltip>
+          </div>
+          <div className="flex shrink-0 items-center gap-0.5">
+            <Tooltip content={`New file in ${targetDirectory}`}>
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                aria-label="New file"
+                className={toolbarControlClassName}
+                onClick={() =>
+                  setNameRequest({
+                    kind: 'file',
+                    parent: targetDirectory,
+                    initial: '',
+                    siblings: siblingsOf(targetDirectory),
+                  })
+                }
+              >
+                <FilePlus2 aria-hidden />
+              </Button>
+            </Tooltip>
+            <Tooltip content={`New folder in ${targetDirectory}`}>
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                aria-label="New folder"
+                className={toolbarControlClassName}
+                onClick={() =>
+                  setNameRequest({
+                    kind: 'directory',
+                    parent: targetDirectory,
+                    initial: '',
+                    siblings: siblingsOf(targetDirectory),
+                  })
+                }
+              >
+                <FolderPlus aria-hidden />
+              </Button>
+            </Tooltip>
+            <Tooltip content={`Upload into ${targetDirectory} · ${ceiling}`}>
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                aria-label="Upload files"
+                className={toolbarControlClassName}
+                onClick={() => {
+                  uploadTargetDirRef.current = targetDirectory
+                  pickerRef.current?.click()
+                }}
+              >
+                <Upload aria-hidden />
+              </Button>
+            </Tooltip>
+            <span className="mx-1 h-4 w-px bg-border-subtle" aria-hidden />
+            <Tooltip content="Collapse all folders">
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                aria-label="Collapse all"
+                className={toolbarControlClassName}
+                disabled={expanded.size <= 1}
+                onClick={() => setExpanded(new Set([root]))}
+              >
+                <UnfoldVertical aria-hidden />
+              </Button>
+            </Tooltip>
+            <Tooltip content="Refresh files">
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                aria-label="Refresh"
+                aria-busy={refreshing || undefined}
+                className={toolbarControlClassName}
+                onClick={() => {
+                  void queryClient.invalidateQueries({
+                    queryKey: queryKeys.sandboxes.directoryAll(sandboxId),
+                  })
+                }}
+              >
+                <RefreshCw className={cn(refreshing && 'animate-spin')} aria-hidden />
+              </Button>
+            </Tooltip>
+          </div>
+        </div>
       </div>
+      <input
+        ref={pickerRef}
+        type="file"
+        multiple
+        className="hidden"
+        // The value is cleared so picking the same file twice in a row still fires
+        // a change event, which is the whole reason a retry-by-repicking works.
+        onChange={(event) => {
+          sendFiles(event.target.files, uploadTargetDirRef.current)
+          event.target.value = ''
+        }}
+      />
 
       <div
         className="relative min-h-0 flex-1"
@@ -507,7 +517,7 @@ export function FileExplorer({
         aria-activedescendant={active < 0 ? undefined : rowId(active)}
         tabIndex={0}
         onKeyDown={onKeyDown}
-        className="h-full overflow-auto py-1"
+        className="group/tree h-full overflow-auto py-1.5 outline-none"
       >
         <div
           role="presentation"
@@ -526,7 +536,7 @@ export function FileExplorer({
               height: `${String(ROW_HEIGHT)}px`,
               transform: `translateY(${String(item.start)}px)`,
             }
-            const indent = { paddingLeft: `${String(0.25 + row.depth * INDENT_REM)}rem` }
+            const indent = { paddingLeft: `${String(0.5 + row.depth * INDENT_REM)}rem` }
 
             if (row.kind !== 'entry') {
               return (
@@ -538,20 +548,20 @@ export function FileExplorer({
                   aria-disabled
                   style={style}
                   className={cn(
-                    'flex items-center gap-1.5 pr-2 text-xs',
-                    isActive && 'bg-surface-active',
+                    'flex items-center gap-1.5 pr-2 text-[13px]',
+                    isActive && 'group-focus-visible/tree:bg-surface-active',
                   )}
                 >
                   <span style={indent} className="flex min-w-0 items-center gap-1.5">
                     {row.kind === 'pending' ? (
-                      <span className="ml-4 h-2 w-24 animate-pulse rounded-xs bg-surface-active" />
+                      <span className="ml-5 h-2 w-24 animate-pulse rounded-xs bg-surface-active" />
                     ) : row.kind === 'empty' ? (
-                      <span className="ml-4 text-text-faint italic">empty</span>
+                      <span className="ml-5 text-xs text-text-faint italic">Empty</span>
                     ) : (
                       <>
-                        <CircleAlert className="ml-4 size-3 shrink-0 text-state-error" aria-hidden />
+                        <CircleAlert className="ml-5 size-3.5 shrink-0 text-state-error" aria-hidden />
                         <Tooltip content={row.hint}>
-                          <span className="truncate text-state-error">{row.title}</span>
+                          <span className="truncate text-xs text-state-error">{row.title}</span>
                         </Tooltip>
                       </>
                     )}
@@ -563,7 +573,8 @@ export function FileExplorer({
             const isDir = row.entry.type === 'dir'
             const isOpen = expanded.has(row.path)
             const isSelected = row.path === selectedPath
-            const Icon = entryIcon(row.entry, isOpen)
+            const visual = entryVisual(row.entry, isOpen)
+            const Icon = visual.Icon
             const Chevron = isOpen ? ChevronDown : ChevronRight
 
             return (
@@ -586,33 +597,24 @@ export function FileExplorer({
                   setDropDirectory(isDir ? row.path : row.parent)
                 }}
                 className={cn(
-                  'group flex cursor-default items-center gap-1 pr-1 text-xs',
+                  'group flex cursor-default items-center gap-1.5 pr-1.5 text-[13px] transition-colors',
                   'hover:bg-surface-hover',
-                  isSelected && 'bg-surface-selected text-text-primary',
+                  isSelected && 'bg-surface-selected font-medium text-text-primary',
                   isActive && !isSelected && 'bg-surface-active',
-                  isActive && 'ring-1 ring-inset ring-border-strong',
+                  isActive &&
+                    'group-focus-visible/tree:ring-1 group-focus-visible/tree:ring-border-strong group-focus-visible/tree:ring-inset',
                 )}
               >
-                <span style={indent} className="flex min-w-0 flex-1 items-center gap-1">
+                <span style={indent} className="flex min-w-0 flex-1 items-center gap-1.5">
                   {isDir ? (
-                    <Chevron className="size-3 shrink-0 text-text-faint" aria-hidden />
+                    <Chevron className="size-3.5 shrink-0 text-text-muted" aria-hidden />
                   ) : (
-                    <span className="size-3 shrink-0" aria-hidden />
+                    <span className="size-3.5 shrink-0" aria-hidden />
                   )}
-                  <Icon
-                    className={cn(
-                      'size-3.5 shrink-0',
-                      isDir ? 'text-brand-500' : 'text-text-faint',
-                      row.entry.type === undefined && 'text-tone-warning',
-                    )}
-                    aria-hidden
-                  />
+                  <Icon className={cn('size-4 shrink-0', visual.className)} aria-hidden />
                   <Tooltip content={entryTitle(row.entry, row.path)}>
-                    <span className="truncate font-mono">{row.entry.name}</span>
+                    <span className="truncate">{row.entry.name}</span>
                   </Tooltip>
-                  {row.entry.type === 'symlink' && (
-                    <span className="shrink-0 text-text-faint">{'->'}</span>
-                  )}
                 </span>
 
                 <DropdownMenu>
@@ -621,8 +623,9 @@ export function FileExplorer({
                       variant="ghost"
                       size="icon-xs"
                       tabIndex={-1}
+                      data-selected={isSelected || undefined}
                       aria-label={`Actions for ${row.entry.name}`}
-                      className="opacity-0 group-hover:opacity-100 data-[state=open]:opacity-100 focus-visible:opacity-100"
+                      className="ml-0.5 shrink-0 opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100 data-[selected=true]:opacity-100 data-[state=open]:opacity-100 [@media(pointer:coarse)]:opacity-100"
                       onClick={(event) => {
                         event.stopPropagation()
                         setActiveIndex(item.index)
@@ -705,12 +708,13 @@ export function FileExplorer({
           // and can claim the drop for their own directory.
           <div
             role="presentation"
-            className="pointer-events-none absolute inset-1 flex items-center justify-center rounded-xs border-2 border-dashed border-border-brand bg-surface-overlay/80 p-2 text-center"
+            className="pointer-events-none absolute inset-2 flex flex-col items-center justify-center gap-1 rounded-lg border-2 border-dashed border-border-brand bg-surface-overlay/90 p-3 text-center"
           >
-            <span className="text-xs text-text-primary">
-              Drop to upload into <span className="font-mono">{dropTarget}</span>
-              <span className="block text-text-faint">{ceiling}</span>
+            <span className="text-sm font-medium text-text-primary">Drop to upload</span>
+            <span className="max-w-full truncate font-mono text-xs text-text-secondary">
+              {dropTarget}
             </span>
+            <span className="text-[11px] text-text-faint">{ceiling}</span>
           </div>
         )}
       </div>
@@ -798,7 +802,7 @@ function StatStrip({
 }) {
   if (path === null) {
     return (
-      <div className="flex h-8 shrink-0 items-center border-t border-border-default px-2 text-xs text-text-faint">
+      <div className="flex h-9 shrink-0 items-center border-t border-border-subtle bg-secondary-bg px-2.5 text-[11px] text-text-faint">
         Select an entry to see its details.
       </div>
     )
@@ -807,41 +811,59 @@ function StatStrip({
   if (error !== null && error !== undefined) {
     const { title } = describeError(error)
     return (
-      <div className="flex h-8 shrink-0 items-center gap-1.5 border-t border-border-default px-2 text-xs text-state-error">
+      <div className="flex h-9 shrink-0 items-center gap-1.5 border-t border-border-subtle bg-secondary-bg px-2.5 text-[11px] text-state-error">
         <CircleAlert className="size-3 shrink-0" aria-hidden />
         <span className="truncate">{title}</span>
       </div>
     )
   }
 
-  const facts: [string, string][] = []
-  if (entry !== undefined) {
-    if (entry.type === 'file') facts.push(['size', formatBytes(entry.size)])
-    facts.push(['mode', entry.permissions])
-    facts.push(['owner', `${entry.owner}:${entry.group}`])
-    const relative = formatRelative(entry.modifiedTime)
-    if (relative !== null) facts.push(['modified', relative])
-    if (entry.symlinkTarget !== undefined) facts.push(['target', entry.symlinkTarget])
-  }
+  const relative = entry === undefined || entry.modifiedTime === undefined
+    ? null
+    : formatRelative(entry.modifiedTime)
+  const facts = entry === undefined
+    ? []
+    : [entry.permissions, `${entry.owner}:${entry.group}`, relative].filter(
+        (part): part is string => part !== null,
+      )
+  const kindLabel =
+    entry === undefined
+      ? null
+      : entry.type === 'file'
+        ? formatBytes(entry.size)
+        : entry.type === 'dir'
+          ? 'Folder'
+          : entry.type === 'symlink'
+            ? 'Symlink'
+            : 'Unknown'
 
   return (
-    <div className="flex h-8 shrink-0 items-center gap-3 overflow-hidden border-t border-border-default px-2 text-xs">
-      <Tooltip content={path}>
-        <span className="min-w-0 shrink truncate font-mono text-text-primary">{basename(path)}</span>
-      </Tooltip>
+    <div className="flex min-h-11 shrink-0 flex-col justify-center gap-0.5 border-t border-border-subtle bg-secondary-bg px-2.5 py-1.5 text-[11px]">
+      <div className="flex min-w-0 items-center justify-between gap-2">
+        <Tooltip content={path}>
+          <span className="min-w-0 truncate font-mono text-text-primary">{basename(path)}</span>
+        </Tooltip>
+        {kindLabel === null ? (
+          <span className="h-2 w-12 shrink-0 animate-pulse rounded-xs bg-surface-active" />
+        ) : (
+          <span className="shrink-0 font-mono text-text-muted">{kindLabel}</span>
+        )}
+      </div>
       {entry === undefined ? (
         <span className="h-2 w-32 animate-pulse rounded-xs bg-surface-active" />
       ) : (
-        <dl className="flex min-w-0 items-center gap-3 text-text-secondary">
-          {facts.map(([label, value]) => (
-            <div key={label} className="flex min-w-0 items-center gap-1">
-              <dt className="text-text-faint">{label}</dt>
-              <Tooltip content={label === 'modified' ? formatAbsolute(entry.modifiedTime) : undefined}>
-                <dd className="truncate font-mono">{value}</dd>
-              </Tooltip>
-            </div>
-          ))}
-        </dl>
+        <Tooltip
+          content={
+            entry.modifiedTime === undefined
+              ? undefined
+              : `Modified ${formatAbsolute(entry.modifiedTime)}`
+          }
+        >
+          <p className="truncate font-mono text-text-faint">
+            {facts.join(' · ')}
+            {entry.symlinkTarget === undefined ? '' : ` · → ${entry.symlinkTarget}`}
+          </p>
+        </Tooltip>
       )}
     </div>
   )

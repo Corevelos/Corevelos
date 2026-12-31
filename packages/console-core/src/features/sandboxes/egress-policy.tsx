@@ -1,30 +1,14 @@
-import type { EgressRuleView, SandboxNetworkState } from '@corevelos/contract'
-import { ChevronDown } from 'lucide-react'
+import type { SandboxNetworkState } from '@corevelos/contract'
 import { useState } from 'react'
 
 import { Alert } from '../../components/ui/alert'
-import { Badge } from '../../components/ui/badge'
 import { Button } from '../../components/ui/button'
-import { toolbarControlClassName } from '../../components/ui/control-styles'
 import { Skeleton } from '../../components/ui/skeleton'
 import { EgressPolicyDialog } from './egress-policy-dialog'
 import { describeError } from '../../lib/api/errors'
 import { useNetworkPolicy } from '../../lib/api/core-hooks'
-import { formatAbsolute } from '../../lib/format'
 
 import { InspectRow, InspectSection } from './inspect-layout'
-
-function describeMatch(rule: EgressRuleView): string {
-  const target = rule.match.host ?? rule.match.sni
-  return [
-    rule.match.method?.join(', '),
-    target,
-    rule.match.host && rule.match.sni && rule.match.sni !== rule.match.host ? `TLS hostname ${rule.match.sni}` : undefined,
-    rule.match.path,
-    rule.match.scheme?.toUpperCase(),
-    rule.match.port === undefined ? undefined : `Port ${rule.match.port}`,
-  ].filter(Boolean).join(' · ') || 'All requests'
-}
 
 function Destinations({ label, targets }: { label: string; targets: readonly string[] | undefined }) {
   if (!targets?.length) return null
@@ -37,7 +21,7 @@ function Destinations({ label, targets }: { label: string; targets: readonly str
   )
 }
 
-/** Last saved settings, without claiming an unavailable policy is unrestricted. */
+/** Compact network policy summary, without claiming an unavailable policy is unrestricted. */
 export function NetworkPolicySummary({ state }: { state: SandboxNetworkState }) {
   if (!state.known) return <p className="text-sm text-text-muted">Network settings aren’t available for this machine.</p>
   const policy = state.policy
@@ -45,72 +29,67 @@ export function NetworkPolicySummary({ state }: { state: SandboxNetworkState }) 
   const hasCredentials = rules.some(rule => rule.action.inject?.length)
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex flex-col gap-3">
       <dl className="divide-y divide-border-subtle">
         <InspectRow label="Internet access">
           {policy?.allowInternetAccess === undefined ? 'Template default' : policy.allowInternetAccess ? 'Allowed' : 'Restricted'}
         </InspectRow>
-        <InspectRow label="Public access">
-          {policy?.allowPublicTraffic === undefined ? 'Template default' : policy.allowPublicTraffic ? 'Allowed without a token' : 'Access token required'}
+        <InspectRow label="Public traffic">
+          {policy?.allowPublicTraffic === undefined ? 'Template default' : policy.allowPublicTraffic ? 'Allowed' : 'Access token required'}
         </InspectRow>
         <Destinations label="Allowed destinations" targets={policy?.allowOut} />
         <Destinations label="Blocked destinations" targets={policy?.denyOut} />
-      </dl>
-
-      {rules.length === 0 && policy?.maskRequestHost === undefined ? null : (
-        <details className="group rounded-lg border border-border-default">
-          <summary className="flex cursor-pointer list-none items-center justify-between gap-2 rounded-lg px-3 py-2.5 text-xs font-medium text-text-secondary transition-colors hover:bg-secondary-bg-hover [&::-webkit-details-marker]:hidden">
-            <span>Request rules{rules.length ? ` (${rules.length})` : ''}</span>
-            <ChevronDown className="size-3.5 shrink-0 transition-transform group-open:rotate-180" aria-hidden />
-          </summary>
-          <div className="space-y-3 border-t border-border-subtle p-3">
-            {policy?.maskRequestHost === undefined ? null : (
-              <dl><InspectRow label="Request hostname"><span className="font-mono text-xs break-all">{policy.maskRequestHost}</span></InspectRow></dl>
-            )}
-            <ul className="space-y-2">
+        {rules.length ? (
+          <InspectRow label="Request rules">
+            <ul className="flex flex-wrap gap-1.5">
               {rules.map(rule => (
-                <li key={rule.name} className="rounded-lg border border-border-default p-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-sm font-medium break-all text-text-primary">{rule.name}</span>
-                    <Badge variant={rule.action.allow ? 'running' : 'error'}>{rule.action.allow ? 'Allow' : 'Block'}</Badge>
-                  </div>
-                  <p className="mt-1.5 font-mono text-xs break-all text-text-muted">{describeMatch(rule)}</p>
-                  {rule.action.inject?.length ? (
-                    <p className="mt-2 text-xs break-words text-text-muted">Credentials attached: {rule.action.inject.map(inject => inject.header).join(', ')}</p>
-                  ) : null}
-                  {rule.action.audit === 'full' && rule.action.inject?.length ? (
-                    <p className="mt-2 text-xs text-tone-warning">Full request logging is enabled. Treat these logs as sensitive.</p>
-                  ) : null}
+                <li
+                  key={rule.name}
+                  className="inline-flex max-w-full items-center gap-1.5 rounded-md bg-surface-base px-2 py-0.5 text-xs ring-1 ring-border-subtle ring-inset"
+                >
+                  <span className="truncate text-text-secondary">{rule.name}</span>
+                  <span className={rule.action.allow ? 'text-state-running' : 'text-state-error'}>
+                    {rule.action.allow ? 'Allow' : 'Block'}
+                  </span>
                 </li>
               ))}
             </ul>
-            {hasCredentials ? <p className="text-xs text-text-muted">Credential values are hidden. Use trusted destinations that don’t echo request headers.</p> : null}
-          </div>
-        </details>
-      )}
-      {state.appliedAt === undefined ? null : <p className="text-xs text-text-muted">Last saved {formatAbsolute(state.appliedAt)}</p>}
+          </InspectRow>
+        ) : null}
+      </dl>
+      {hasCredentials ? <p className="text-xs leading-5 text-text-muted">Injected credential headers are hidden.</p> : null}
     </div>
   )
 }
 
 export function EgressPolicy({ sandboxId }: { sandboxId: string }) {
-  const query = useNetworkPolicy(sandboxId)
+  const query = useNetworkPolicy(sandboxId, { refetchOnWindowFocus: false })
   const [editing, setEditing] = useState(false)
   const state = query.data
+  const unavailable = query.isError && state === undefined
 
   return (
-    <InspectSection title="Network access" action={query.isError ? (
-      <Button variant="ghost" size="xs" className={toolbarControlClassName} onClick={() => void query.refetch()}>Retry</Button>
+    <InspectSection title="Network" action={unavailable ? (
+      <Button variant="secondary" size="sm" onClick={() => void query.refetch()}>Retry</Button>
     ) : (
-      <Button variant="ghost" size="xs" className={toolbarControlClassName} disabled={query.isPending} onClick={() => setEditing(true)}>
-        {state?.known ? 'Edit settings' : 'Configure'}
+      <Button variant="secondary" size="sm" disabled={query.isPending && state === undefined} onClick={() => setEditing(true)}>
+        Configure network
       </Button>
     )}>
-      {query.isError ? (
+      {unavailable ? (
         <Alert variant="warn" title="Couldn’t load network settings">{describeError(query.error).title}</Alert>
+      ) : state !== undefined ? (
+        <NetworkPolicySummary state={state} />
       ) : query.isPending ? (
-        <Skeleton className="h-16 w-full" />
-      ) : state === undefined ? null : <NetworkPolicySummary state={state} />}
+        <div className="space-y-2.5" role="status" aria-label="Loading network settings">
+          {[0, 1].map((row) => (
+            <div key={row} className="grid gap-1 sm:grid-cols-[8.5rem_minmax(0,1fr)] sm:gap-4">
+              <Skeleton className="h-4 w-20" />
+              <Skeleton className="h-4 w-24" />
+            </div>
+          ))}
+        </div>
+      ) : null}
       <EgressPolicyDialog sandboxId={sandboxId} open={editing} onOpenChange={setEditing} current={state} />
     </InspectSection>
   )

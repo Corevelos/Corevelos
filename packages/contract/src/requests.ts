@@ -24,6 +24,7 @@ import {
   GuestPathSchema,
   MetadataSchema,
   RunCodeLanguageSchema,
+  SandboxIdParamsSchema,
   SandboxStateSchema,
 } from './primitives.js'
 
@@ -637,6 +638,32 @@ export const BulkKillSandboxesBodySchema = z
       .max(1000)
       .default(500)
       .describe('Maximum number of matching sandboxes to terminate in one call.'),
+  })
+  .strict()
+
+/** Maximum number of sandboxes one selection-based bulk action may target. */
+export const BULK_SANDBOX_ACTION_MAX_IDS = 200
+
+/** Lifecycle operations that make sense across an explicit selection of VMs. */
+export const BulkSandboxActionSchema = z.enum(['pause', 'resume', 'delete'])
+
+export const BulkSandboxActionBodySchema = z
+  .object({
+    action: BulkSandboxActionSchema.describe('Lifecycle operation to apply to every listed sandbox.'),
+    sandboxIds: z
+      .array(SandboxIdParamsSchema.shape.sandboxId)
+      .min(1)
+      .max(
+        BULK_SANDBOX_ACTION_MAX_IDS,
+        `A bulk action may target at most ${BULK_SANDBOX_ACTION_MAX_IDS} sandboxes.`,
+      )
+      .refine((ids) => new Set(ids).size === ids.length, {
+        message: 'sandboxIds must not contain duplicates.',
+      })
+      .describe('Explicit sandbox IDs to act on. Each sandbox is attempted once; failures are reported per ID.'),
+    projectId: ProjectIdSchema.optional().describe(
+      'Optional project scope. Sandboxes outside this project are reported as not found.',
+    ),
   })
   .strict()
 

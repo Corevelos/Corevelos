@@ -241,7 +241,7 @@
   --surface-sunken: oklch(0.112 0.01 178);
   --surface-base: oklch(0.14 0.011 178);
   --secondary-bg: oklch(0.147 0.014 184);
-  --secondary-bg-hover: oklch(0.18 0.023 184);
+  --secondary-bg-hover: oklch(0.195 0.006 178);
   --surface-raised: oklch(0.176 0.012 178);
   --surface-overlay: oklch(0.206 0.013 178);
   /* Controls and menus match the page canvas, not the sidebar or terminal. */
@@ -313,7 +313,7 @@
   --surface-sunken: var(--color-ink-100);
   --surface-base: var(--color-ink-50);
   --secondary-bg: var(--surface-base);
-  --secondary-bg-hover: oklch(0.955 0.012 184);
+  --secondary-bg-hover: oklch(0.95 0.004 178);
   --surface-raised: oklch(1 0 0);
   --surface-overlay: oklch(1 0 0);
   --surface-control: var(--surface-base);

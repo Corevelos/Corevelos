@@ -111,7 +111,7 @@ export const WorkspaceSearchSchema = z.object({
       'snapshots',
       'inspect',
     ])
-    .transform(tab => tab === 'logs' ? 'terminal' as const : tab === 'networking' ? 'overview' as const : tab)
+    .transform(tab => tab === 'logs' ? 'terminal' as const : tab === 'networking' || tab === 'inspect' ? 'overview' as const : tab)
     .default('terminal'),
   file: z.string().min(1).max(4096).optional(),
   service: HostedServiceIdSchema.optional().catch(undefined),

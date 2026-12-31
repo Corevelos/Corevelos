@@ -52,6 +52,7 @@ import { formatDuration, truncateId } from '../../lib/format'
 
 import { isEffectiveUnlimited, Lifetime } from './sandbox-state'
 import { ResizeSandboxDialog } from './resize-sandbox-dialog'
+import { SnapshotContentsSelect } from './snapshot-contents-select'
 
 /**
  * Every lifecycle operation on one sandbox, in one menu.
@@ -734,12 +735,16 @@ function SnapshotDialog({
         </DialogHeader>
 
         <Field label="Contents" hint="Filesystem-only snapshots cannot roll back a running machine.">
-          {(control) => <select {...control} value={mode}
-            onChange={(event) => setMode(event.target.value as 'full' | 'fs-only')}
-            className="rounded-md border border-border-subtle bg-surface px-3 py-2 text-sm">
-            <option value="full">Memory and filesystem</option>
-            <option value="fs-only">Filesystem only</option>
-          </select>}
+          {(control) => (
+            <SnapshotContentsSelect
+              id={control.id}
+              aria-describedby={control['aria-describedby']}
+              aria-invalid={control['aria-invalid']}
+              value={mode}
+              onValueChange={setMode}
+              className="h-9 text-sm"
+            />
+          )}
         </Field>
         <Field label="Name" error={nameError} hint="Optional. A label to recognise it by in the catalogue.">
           {(control) => (

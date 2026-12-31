@@ -15,7 +15,8 @@ import { summarizeTemplateDescription } from '../../../lib/vm-creation'
 import { TemplateIconTile } from '../../templates/template-icons'
 import { choiceCardClassName } from './form-primitives'
 
-const COLLAPSED_COUNT = 9
+/** Show one clean row first; the rest stay one click away. */
+const COLLAPSED_COUNT = 3
 
 export interface TemplateCardModel {
   id: string
@@ -212,16 +213,20 @@ export function TemplateGallery({
 
   const searching = query.trim() !== ''
   let visible = ready
-  if (!expanded && !searching && ready.length > COLLAPSED_COUNT) {
+  if (!expanded && !searching && totalReady > COLLAPSED_COUNT) {
     visible = ready.slice(0, COLLAPSED_COUNT)
-    // Never hide the active choice behind "Show all".
-    if (selected && !visible.some((template) => template.templateId === selected.templateId)) {
+    // Never hide the active choice behind "Show all" — only swap in a selectable card.
+    if (
+      selected &&
+      ready.some((template) => template.templateId === selected.templateId) &&
+      !visible.some((template) => template.templateId === selected.templateId)
+    ) {
       visible = [...visible.slice(0, COLLAPSED_COUNT - 1), selected]
     }
   }
-  const hiddenCount = ready.length - visible.length
-  const showSearch = totalReady > COLLAPSED_COUNT
-  const showCollapseToggle = expanded && !searching && ready.length > COLLAPSED_COUNT
+  // Search is only useful once the full list is out; keep the collapsed view calm.
+  const showSearch = totalReady > COLLAPSED_COUNT && (expanded || searching)
+  const canToggle = !searching && totalReady > COLLAPSED_COUNT
 
   return (
     <div className="space-y-3">
@@ -318,26 +323,24 @@ export function TemplateGallery({
         </div>
       )}
 
-      {hiddenCount > 0 || showCollapseToggle ? (
-        <div className="flex flex-wrap items-center">
-          {hiddenCount > 0 ? (
-            <Button
-              type="button"
-              size="xs"
-              variant="ghost"
-              className="-ml-2.5"
-              onClick={() => setExpanded(true)}
-            >
-              <ChevronDown className="size-3.5" aria-hidden />
-              Show all {ready.length} templates
-            </Button>
-          ) : (
-            <Button type="button" size="xs" variant="ghost" className="-ml-2.5" onClick={() => setExpanded(false)}>
-              <ChevronDown className="size-3.5 rotate-180" aria-hidden />
-              Show fewer
-            </Button>
-          )}
-        </div>
+      {canToggle ? (
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          aria-expanded={expanded}
+          className="w-full justify-center text-text-muted hover:text-text-primary"
+          onClick={() => setExpanded((current) => !current)}
+        >
+          {expanded ? 'Show fewer templates' : `Show all ${totalReady} templates`}
+          <ChevronDown
+            className={cn(
+              'size-3.5 transition-transform motion-safe:duration-150',
+              expanded && 'rotate-180',
+            )}
+            aria-hidden
+          />
+        </Button>
       ) : null}
 
       {error ? (

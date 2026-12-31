@@ -6,6 +6,6 @@ export const workspaceToolbarClassName =
 export const workspaceFieldClassName =
   'rounded-lg border border-border-default bg-secondary-bg ring-0 hover:ring-0 aria-invalid:border-danger-500'
 
-/** Selects share field geometry; only non-text controls receive the teal highlight. */
+/** Selects share field geometry; only non-text controls receive the elevated hover fill. */
 export const workspaceSelectClassName =
   `${workspaceFieldClassName} hover:bg-secondary-bg-hover data-[state=open]:bg-secondary-bg-hover`

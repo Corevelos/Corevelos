@@ -1,5 +1,5 @@
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { Eye, EyeOff, ExternalLink, Globe, KeyRound, Lock } from 'lucide-react'
+import { ChevronDown, ExternalLink, Eye, EyeOff, Globe, KeyRound, Lock } from 'lucide-react'
 import { useEffect, useState } from 'react'
 
 import { Alert } from '../../components/ui/alert'
@@ -9,6 +9,7 @@ import { CopyButton } from '../../components/ui/copy-button'
 import { Field } from '../../components/ui/field'
 import { Input } from '../../components/ui/input'
 import { Skeleton } from '../../components/ui/skeleton'
+import { Tooltip } from '../../components/ui/tooltip'
 import { coreApi as api } from '../../lib/api/core-endpoints'
 import { describeError } from '../../lib/api/errors'
 import { usePreviewUrls } from '../../lib/api/core-hooks'
@@ -30,13 +31,19 @@ import {
  * validly shows as not-a-URL rather than as a hostname the proxy would parse into
  * some other sandbox.
  *
+ * The layout stays deliberately quiet: one card for port/path and the resulting URL,
+ * one card for the token when the sandbox is restricted, and a collapsed disclosure
+ * for the optional direct TCP endpoint. Explanations live next to the control they
+ * describe and stay to one line wherever possible.
+ *
  * Exposure is chosen at create and cannot change, so the panel states it rather than
  * offering a toggle that would look like one. The two exposures behave differently
  * in one way an operator must not discover by surprise: a *public* sandbox's preview
  * opens in a browser tab, while a *restricted* one answers 403 to any request that
  * does not carry the traffic token in a header — and a browser navigation cannot
- * carry headers. For restricted sandboxes the panel offers the curl command with the
- * real token embedded for the clipboard, and shows it masked on screen.
+ * carry headers. For restricted sandboxes the panel offers a signed browser link
+ * and the curl command with the real token embedded for the clipboard, showing the
+ * token masked on screen.
  */
 
 /** What the port field opens on: the common dev-server port, not envd's own 49983. */
@@ -44,14 +51,14 @@ const DEFAULT_PORT_TEXT = '3000'
 
 function ExposureBadge({ exposure }: { exposure: 'public' | 'restricted' }) {
   return exposure === 'public' ? (
-    <Badge variant="running">
+    <Badge variant="running" size="md">
       <Globe aria-hidden />
-      public
+      Public
     </Badge>
   ) : (
-    <Badge variant="info">
+    <Badge variant="info" size="md">
       <Lock aria-hidden />
-      restricted · token-gated
+      Restricted
     </Badge>
   )
 }
@@ -66,25 +73,49 @@ function TcpPortMapping({ sandboxId, port }: { sandboxId: string; port: number }
   })
 
   return (
-    <div className="space-y-2 rounded-md border border-border-subtle p-2.5">
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-xs font-medium text-text-secondary">Direct TCP mapping</span>
-        <Button variant="secondary" size="xs" disabled={mapping.isFetching} onClick={() => void mapping.refetch()}>
-          {mapping.isFetching ? 'Looking up…' : mapping.data ? 'Refresh mapping' : 'Look up mapping'}
-        </Button>
-      </div>
-      <p className="text-xs text-text-muted">
-        The template must expose port {port}. TCP clients need application-level authentication. The address may change after resume.
-      </p>
-      {mapping.isError ? (
-        <p className="text-xs text-tone-warning" role="status">{describeError(mapping.error).title}</p>
-      ) : mapping.data && !mapping.isFetching ? (
-        <div className="flex items-center gap-2">
-          <code className="min-w-0 flex-1 break-all font-mono text-xs">{mapping.data.endpoint}</code>
-          <CopyButton value={mapping.data.endpoint} label="TCP endpoint" />
+    <details className="group rounded-xl border border-border-subtle">
+      <summary className="flex cursor-pointer list-none items-center gap-2 rounded-xl px-4 py-3 text-sm font-medium text-text-secondary transition-colors select-none hover:bg-surface-hover hover:text-text-primary [&::-webkit-details-marker]:hidden">
+        <span>Direct TCP endpoint</span>
+        <span className="text-xs font-normal text-text-faint">For non-HTTP clients</span>
+        <ChevronDown
+          className="ml-auto size-4 shrink-0 text-text-faint transition-transform group-open:rotate-180"
+          aria-hidden
+        />
+      </summary>
+
+      <div className="flex flex-col gap-3 border-t border-border-subtle p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="min-w-0 flex-1 text-xs text-text-muted">
+            Requires port {port} exposed by the template. The address can change after a resume.
+          </p>
+          <Button
+            variant="secondary"
+            size="xs"
+            disabled={mapping.isFetching}
+            onClick={() => void mapping.refetch()}
+          >
+            {mapping.isFetching
+              ? 'Looking up…'
+              : mapping.data
+                ? 'Refresh endpoint'
+                : 'Look up endpoint'}
+          </Button>
         </div>
-      ) : null}
-    </div>
+
+        {mapping.isError ? (
+          <p className="text-xs text-tone-warning" role="status">
+            {describeError(mapping.error).title}
+          </p>
+        ) : mapping.data && !mapping.isFetching ? (
+          <div className="flex min-w-0 items-center gap-1.5 rounded-lg border border-border-subtle bg-surface-base px-2.5 py-1.5">
+            <code className="min-w-0 flex-1 font-mono text-xs break-all text-text-primary">
+              {mapping.data.endpoint}
+            </code>
+            <CopyButton value={mapping.data.endpoint} label="TCP endpoint" />
+          </div>
+        ) : null}
+      </div>
+    </details>
   )
 }
 
@@ -128,10 +159,17 @@ export function PreviewPanel({ sandboxId, paused }: { sandboxId: string; paused:
 
   if (query.isPending) {
     return (
-      <div className="flex flex-col gap-3 p-4">
-        <Skeleton className="h-5 w-40" />
-        <Skeleton className="h-9 w-full" />
-        <Skeleton className="h-16 w-full" />
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        <div className="mx-auto flex w-full max-w-3xl flex-col gap-4 p-4 sm:p-5">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex flex-col gap-2">
+              <Skeleton className="h-5 w-24" />
+              <Skeleton className="h-4 w-56" />
+            </div>
+            <Skeleton className="h-6 w-20 rounded-full" />
+          </div>
+          <Skeleton className="h-44 w-full rounded-xl" />
+        </div>
       </div>
     )
   }
@@ -139,10 +177,12 @@ export function PreviewPanel({ sandboxId, paused }: { sandboxId: string; paused:
   if (query.isError) {
     const { title, hint } = describeError(query.error)
     return (
-      <div className="p-4">
-        <Alert variant="danger" title={title}>
-          {hint}
-        </Alert>
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        <div className="mx-auto w-full max-w-3xl p-4 sm:p-5">
+          <Alert variant="danger" title={title}>
+            {hint}
+          </Alert>
+        </div>
       </div>
     )
   }
@@ -164,154 +204,191 @@ export function PreviewPanel({ sandboxId, paused }: { sandboxId: string; paused:
         : `curl -H ${shellSingleQuote(`${previewTokenHeaderName()}: ${token}`)} ${shellSingleQuote(url)}`
 
   return (
-    <div className="flex max-w-2xl flex-col gap-4 overflow-y-auto p-4">
-      <div className="flex flex-wrap items-center gap-2">
-        <ExposureBadge exposure={info.exposure} />
-        <span className="text-xs text-text-muted">
-          chosen at create — no route changes a machine&rsquo;s exposure afterwards
-        </span>
-      </div>
+    <div className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">
+      <div className="mx-auto flex w-full max-w-3xl flex-col gap-4 p-4 sm:p-5">
+        <header className="flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0">
+            <h2 className="text-base font-semibold text-text-primary">Preview</h2>
+            <p className="mt-0.5 text-sm text-text-muted">Open any port your app is listening on.</p>
+          </div>
+          <Tooltip content="Exposure is fixed when the machine is created.">
+            <span className="inline-flex">
+              <ExposureBadge exposure={info.exposure} />
+            </span>
+          </Tooltip>
+        </header>
 
-      <div className="flex flex-wrap items-center gap-2">
-        <Field
-          label="Port"
-          hint="Any port the guest listens on is reachable — the proxy routes by hostname."
-          error={portText.trim() !== '' && port === undefined ? 'A port is 1–65535.' : undefined}
-          required
-        >
-          {(control) => (
-            <Input
-              {...control}
-              value={portText}
-              onChange={(event) => setPortText(event.target.value)}
-              inputMode="numeric"
-              placeholder="3000"
-              spellCheck={false}
-              autoComplete="off"
-              className="w-24"
-            />
-          )}
-        </Field>
+        {paused ? (
+          <Alert variant="warn" title="Machine is paused">
+            Preview won&rsquo;t respond until it resumes &mdash; unless wake-on-traffic is on.
+          </Alert>
+        ) : null}
 
-        <Field
-          label="Path (optional)"
-          hint="Appended as typed. Leave empty for the root."
-          className="min-w-48 flex-1"
-        >
-          {(control) => (
-            <Input
-              {...control}
-              value={pathText}
-              onChange={(event) => setPathText(event.target.value)}
-              placeholder="/index.html"
-              spellCheck={false}
-              autoComplete="off"
-            />
-          )}
-        </Field>
-      </div>
+        {restricted && token === undefined ? (
+          <Alert variant="warn" title="No access token found">
+            This machine requires a token, but none is stored here. Requests without one get 403.
+          </Alert>
+        ) : null}
 
-      {url === null ? null : (
-        <div className="flex flex-col gap-1.5 rounded-md border border-border-subtle p-2.5">
-          <span className="text-xs text-text-faint">Preview URL</span>
-          <div className="flex min-w-0 items-center gap-1.5">
-            <code className="min-w-0 flex-1 truncate font-mono text-xs text-text-primary">
-              {url}
-            </code>
-            <CopyButton value={url} label="preview URL" />
-            {restricted ? (
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                disabled={port === undefined || openSigned.isPending}
-                onClick={() => port !== undefined && openSigned.mutate(port)}
-                title="Mint a short-lived signed preview URL scoped to this port and open it in a new tab."
+        <section className="rounded-xl border border-border-default bg-secondary-bg">
+          <div className="flex flex-col gap-4 p-4 sm:p-5">
+            <div className="grid gap-3 sm:grid-cols-[9rem_minmax(0,1fr)]">
+              <Field
+                label="Port"
+                error={portText.trim() !== '' && port === undefined ? 'Use 1–65535.' : undefined}
+                required
               >
-                <ExternalLink aria-hidden />
-                {openSigned.isPending ? 'Opening…' : 'Open signed'}
-              </Button>
+                {(control) => (
+                  <Input
+                    {...control}
+                    value={portText}
+                    onChange={(event) => setPortText(event.target.value)}
+                    inputMode="numeric"
+                    placeholder="3000"
+                    spellCheck={false}
+                    autoComplete="off"
+                    className="font-mono"
+                  />
+                )}
+              </Field>
+
+              <Field label="Path (optional)">
+                {(control) => (
+                  <Input
+                    {...control}
+                    value={pathText}
+                    onChange={(event) => setPathText(event.target.value)}
+                    placeholder="/index.html"
+                    spellCheck={false}
+                    autoComplete="off"
+                    className="font-mono"
+                  />
+                )}
+              </Field>
+            </div>
+
+            {url === null ? (
+              <div className="rounded-lg border border-dashed border-border-subtle px-3 py-3 text-xs text-text-faint">
+                Enter a valid port to build the preview URL.
+              </div>
             ) : (
-              <Button variant="secondary" size="sm" asChild>
-                <a href={url} target="_blank" rel="noreferrer">
-                  <ExternalLink aria-hidden />
-                  Open
-                </a>
-              </Button>
+              <div className="flex flex-col gap-2">
+                <div className="flex flex-col gap-2 rounded-lg border border-border-subtle bg-surface-base p-2 sm:flex-row sm:items-center">
+                  <div className="flex min-w-0 flex-1 items-center gap-1.5 px-1">
+                    {scheme === 'https' ? (
+                      <Lock className="size-3.5 shrink-0 text-text-faint" aria-hidden />
+                    ) : (
+                      <Globe className="size-3.5 shrink-0 text-text-faint" aria-hidden />
+                    )}
+                    <code className="min-w-0 flex-1 font-mono text-xs break-all text-text-primary sm:text-sm" title={url}>
+                      {url}
+                    </code>
+                    <CopyButton value={url} label="preview URL" />
+                  </div>
+
+                  {restricted ? (
+                    <Button
+                      type="button"
+                      variant="primary"
+                      size="sm"
+                      className="w-full sm:w-auto"
+                      disabled={port === undefined || openSigned.isPending}
+                      loading={openSigned.isPending}
+                      onClick={() => port !== undefined && openSigned.mutate(port)}
+                    >
+                      {openSigned.isPending ? null : <ExternalLink aria-hidden />}
+                      {openSigned.isPending ? 'Opening…' : 'Open signed'}
+                    </Button>
+                  ) : (
+                    <Button variant="primary" size="sm" className="w-full sm:w-auto" asChild>
+                      <a href={url} target="_blank" rel="noreferrer">
+                        <ExternalLink aria-hidden />
+                        Open
+                      </a>
+                    </Button>
+                  )}
+                </div>
+
+                {restricted ? (
+                  <p className="px-1 text-xs text-text-faint">
+                    Opens a 30-minute signed link in a new tab.
+                  </p>
+                ) : null}
+
+                {signedError ? (
+                  <p className="px-1 text-xs text-state-error" role="alert">
+                    {signedError}
+                  </p>
+                ) : null}
+              </div>
             )}
           </div>
-          {signedError ? <p className="text-xs text-state-error" role="alert">{signedError}</p> : null}
-        </div>
-      )}
+        </section>
 
-      {!restricted && !paused && port !== undefined ? <TcpPortMapping sandboxId={sandboxId} port={port} /> : null}
-
-      {restricted && token !== undefined ? (
-        <div className="flex flex-col gap-2 rounded-md border border-border-subtle p-2.5">
-          <div className="flex items-center gap-1.5">
-            <KeyRound className="size-3.5 text-text-faint" aria-hidden />
-            <span className="text-xs font-medium text-text-secondary">Traffic token</span>
-            <span className="text-xs text-text-faint">
-              every request must carry it as the{' '}
-              <span className="font-mono">{previewTokenHeaderName()}</span> header
-            </span>
-          </div>
-
-          <div className="flex min-w-0 items-center gap-1.5">
-            <code className="min-w-0 flex-1 truncate font-mono text-xs text-text-primary">
-              {tokenRevealed ? token : '•'.repeat(24)}
-            </code>
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              aria-label={tokenRevealed ? 'Hide the traffic token' : 'Reveal the traffic token'}
-              onClick={() => setTokenRevealed((previous) => !previous)}
-            >
-              {tokenRevealed ? <EyeOff /> : <Eye />}
-            </Button>
-            <CopyButton value={token} label="traffic token" />
-          </div>
-
-          {curl === null ? null : (
-            <div className="flex min-w-0 items-center gap-1.5">
-              <code className="min-w-0 flex-1 truncate font-mono text-xs text-text-secondary">
-                curl -H &apos;{previewTokenHeaderName()}: …&apos; {shellSingleQuote(url!)}
-              </code>
-              <CopyButton value={curl} label="curl command with the token" />
+        {restricted && token !== undefined ? (
+          <section className="flex flex-col gap-3 rounded-xl border border-border-default bg-secondary-bg p-4 sm:p-5">
+            <div className="flex items-start gap-2.5">
+              <span
+                className="flex size-7 shrink-0 items-center justify-center rounded-md border border-border-subtle bg-surface-base text-text-muted"
+                aria-hidden
+              >
+                <KeyRound className="size-3.5" />
+              </span>
+              <div className="min-w-0">
+                <h3 className="text-sm font-medium text-text-primary">Access token</h3>
+                <p className="mt-0.5 text-xs text-text-muted">
+                  Send it as the{' '}
+                  <code className="font-mono break-all text-text-secondary">
+                    {previewTokenHeaderName()}
+                  </code>{' '}
+                  header.
+                </p>
+              </div>
             </div>
-          )}
 
-          <p className="text-xs text-text-faint">
-            The clipboard copy carries the real token; the line above masks it. Anyone holding
-            this token can reach every port of this machine until it is reclaimed.
-          </p>
-        </div>
-      ) : null}
+            <div className="overflow-hidden rounded-lg border border-border-subtle bg-surface-base">
+              <div className="grid grid-cols-[3.25rem_minmax(0,1fr)] items-center gap-2 px-3 py-2">
+                <span className="text-xs text-text-faint">Token</span>
+                <div className="flex min-w-0 items-center gap-1">
+                  <code className="min-w-0 flex-1 font-mono text-xs break-all text-text-primary">
+                    {tokenRevealed ? token : '•'.repeat(24)}
+                  </code>
+                  <Button
+                    variant="ghost"
+                    size="icon-xs"
+                    aria-label={tokenRevealed ? 'Hide the traffic token' : 'Reveal the traffic token'}
+                    title={tokenRevealed ? 'Hide token' : 'Reveal token'}
+                    onClick={() => setTokenRevealed((previous) => !previous)}
+                  >
+                    {tokenRevealed ? <EyeOff /> : <Eye />}
+                  </Button>
+                  <CopyButton value={token} label="traffic token" />
+                </div>
+              </div>
 
-      {restricted && token === undefined ? (
-        <Alert variant="warn" title="No token is held for this machine">
-          It was created restricted, but this control plane has no exposure record of it —
-          pre-dating the feature or created elsewhere. Its ports answer 403 to requests
-          carrying no token, and there is no token here to copy.
-        </Alert>
-      ) : null}
+              {curl === null ? null : (
+                <div className="grid grid-cols-[3.25rem_minmax(0,1fr)] items-center gap-2 border-t border-border-subtle px-3 py-2">
+                  <span className="text-xs text-text-faint">cURL</span>
+                  <div className="flex min-w-0 items-center gap-1">
+                    <code className="min-w-0 flex-1 font-mono text-xs break-all text-text-secondary">
+                      curl -H &apos;{previewTokenHeaderName()}: …&apos; {shellSingleQuote(url!)}
+                    </code>
+                    <CopyButton value={curl} label="curl command with the token" />
+                  </div>
+                </div>
+              )}
+            </div>
 
-      {paused ? (
-        <Alert variant="warn" title="This machine is paused">
-          A paused machine answers nothing on any port. Inbound traffic wakes it only if it was
-          created with wake-on-traffic — otherwise resume it first.
-        </Alert>
-      ) : null}
+            <p className="text-xs text-text-faint">
+              Copied text includes the real token. It grants access to every port on this machine.
+            </p>
+          </section>
+        ) : null}
 
-      <p className="text-xs text-text-faint">
-        Every field above comes from{' '}
-        <span className="font-mono">GET /api/v1/sandboxes/{'{id}'}/preview-urls</span> and the
-        builder rule{' '}
-        <span className="font-mono">{`${scheme}://{port}-{sandboxId}.{domain}{path}`}</span> — here{' '}
-        <span className="font-mono">domain</span> is{' '}
-        <span className="font-mono">{info.domain}</span>
-        {pathText.trim() === '' ? '' : ` and the path is ${normalizePreviewPath(pathText)}`}.
-      </p>
+        {!restricted && !paused && port !== undefined ? (
+          <TcpPortMapping sandboxId={sandboxId} port={port} />
+        ) : null}
+      </div>
     </div>
   )
 }

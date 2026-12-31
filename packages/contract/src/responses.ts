@@ -12,6 +12,7 @@ import { z } from 'zod'
 import { SandboxStateSchema } from './primitives.js'
 import { SandboxExposureSchema } from './primitives.js'
 import { RunCodeLanguageSchema } from './primitives.js'
+import { BulkSandboxActionSchema } from './requests.js'
 
 /** A volume attached to a sandbox at a guest path. */
 export const VolumeMountSchema = z.object({
@@ -216,6 +217,30 @@ export const BulkKillSandboxesResponseSchema = z.object({
   sandboxIds: z.array(z.string()),
   failed: z.array(BulkKillFailureSchema),
   dryRun: z.boolean(),
+})
+
+export const BulkSandboxActionFailureSchema = z.object({
+  sandboxId: z.string(),
+  code: z.string(),
+  message: z.string(),
+})
+
+/**
+ * Per-ID outcome of a selection-based bulk lifecycle action.
+ *
+ * Every requested ID ends up in exactly one of `succeededIds` or `failed`, so a
+ * client can keep the failed rows selected for retry without guessing which ones
+ * the server actually touched.
+ */
+export const BulkSandboxActionResponseSchema = z.object({
+  action: BulkSandboxActionSchema,
+  /** Unique IDs sent by the caller. */
+  requested: z.number().int().nonnegative(),
+  /** Requested IDs that resolved to an accessible sandbox. */
+  matched: z.number().int().nonnegative(),
+  succeeded: z.number().int().nonnegative(),
+  succeededIds: z.array(z.string()),
+  failed: z.array(BulkSandboxActionFailureSchema),
 })
 
 export const SandboxQuotaSummaryResponseSchema = z.object({

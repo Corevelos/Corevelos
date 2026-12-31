@@ -4,6 +4,7 @@ import { Boxes, ChevronRight, Cpu, MemoryStick, Server } from 'lucide-react'
 import { Fragment, useState } from 'react'
 
 import { Button } from '../../components/ui/button'
+import { Checkbox } from '../../components/ui/checkbox'
 import { Tooltip } from '../../components/ui/tooltip'
 import { QuietStatus } from '../networking/status-dot'
 import { formatAbsolute, formatRelative, truncateId } from '../../lib/format'
@@ -21,24 +22,59 @@ const desktopCell = cn(cellClass, 'hidden lg:table-cell')
 const rowClass = 'border-t border-border-subtle hover:bg-surface-hover focus-within:bg-surface-hover'
 const iconClass = 'flex size-8 shrink-0 items-center justify-center rounded-md border border-border-subtle bg-surface-base text-text-secondary'
 
+export interface FleetSelection {
+  selectedIds: ReadonlySet<string>
+  onToggle: (sandboxId: string, selected: boolean) => void
+  onToggleAll: (selected: boolean) => void
+}
+
 export function FleetTable({
   entries,
   search,
   workspace,
   projectNames,
   appsAvailable,
+  selection,
 }: {
   entries: readonly InventoryEntry[]
   search: FleetSearch
   workspace: boolean
   projectNames: ReadonlyMap<string, string>
   appsAvailable: boolean
+  /** Opt-in row selection for bulk actions; omitted callers keep the read-only table. */
+  selection?: FleetSelection
 }) {
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
+  const selectableIds = entries.flatMap(entry =>
+    entry.kind === 'machine' && entry.machine !== undefined ? [entry.id] : [],
+  )
+  const selectedCount = selection
+    ? selectableIds.reduce((count, id) => count + (selection.selectedIds.has(id) ? 1 : 0), 0)
+    : 0
+  const allSelected = selectableIds.length > 0 && selectedCount === selectableIds.length
+  const someSelected = selectedCount > 0 && !allSelected
+  const hasSelectionColumn = selection !== undefined
+  const selectAllLabel = allSelected
+    ? 'Clear selection on this page'
+    : `Select all ${selectableIds.length} machine${selectableIds.length === 1 ? '' : 's'} on this page`
+
   return (
     <table className="w-full table-fixed text-xs" aria-label={workspace ? 'Machines across projects' : 'Machines and applications'}>
       <thead className="bg-surface-base/60">
         <tr>
+          {selection ? (
+            <th scope="col" className="w-9 px-2 pl-3 sm:pl-4">
+              {selectableIds.length > 0 ? (
+                <Checkbox
+                  checked={allSelected}
+                  indeterminate={someSelected}
+                  aria-label={selectAllLabel}
+                  title={selectAllLabel}
+                  onChange={event => selection.onToggleAll(event.target.checked)}
+                />
+              ) : null}
+            </th>
+          ) : null}
           <th scope="col" className={headerClass}>Name</th>
           <th scope="col" className={cn(headerClass, 'w-28 lg:w-36')}>Status</th>
           <th scope="col" className={cn(headerClass, 'hidden w-1/4 lg:table-cell')}>Address / template</th>
@@ -49,13 +85,21 @@ export function FleetTable({
       <tbody>
         {entries.map(entry => {
           if (entry.kind === 'application') {
-            return <ApplicationRow key={`app:${entry.app.id}`} app={entry.app} search={search} />
+            return (
+              <ApplicationRow
+                key={`app:${entry.app.id}`}
+                app={entry.app}
+                search={search}
+                hasSelectionColumn={hasSelectionColumn}
+              />
+            )
           }
           const hasApps = entry.apps.length > 0
           const open = hasApps && (expanded[entry.id] ?? entry.expandForSearch)
           const project = workspace && entry.machine?.projectId
             ? projectNames.get(entry.machine.projectId)
             : undefined
+          const selected = selection?.selectedIds.has(entry.id) ?? false
           return (
             <Fragment key={`machine:${entry.id}`}>
               <MachineRow
@@ -64,6 +108,8 @@ export function FleetTable({
                 appsAvailable={appsAvailable}
                 open={open}
                 onToggle={() => setExpanded(previous => ({ ...previous, [entry.id]: !open }))}
+                selection={selection}
+                selected={selected}
               />
               {open ? entry.apps.map(({ app, role }) => (
                 <ApplicationRow
@@ -72,6 +118,7 @@ export function FleetTable({
                   role={role}
                   nested
                   search={search}
+                  hasSelectionColumn={hasSelectionColumn}
                 />
               )) : null}
             </Fragment>
@@ -88,12 +135,16 @@ function MachineRow({
   appsAvailable,
   open,
   onToggle,
+  selection,
+  selected,
 }: {
   entry: MachineInventoryEntry
   project?: string
   appsAvailable: boolean
   open: boolean
   onToggle: () => void
+  selection?: FleetSelection
+  selected: boolean
 }) {
   const machine = entry.machine
   const name = machine?.metadata.name?.trim()
@@ -109,7 +160,18 @@ function MachineRow({
   }
   const meta = metaParts.join(' · ')
   return (
-    <tr className={rowClass}>
+    <tr className={cn(rowClass, selected && 'bg-surface-selected hover:bg-surface-selected')}>
+      {selection ? (
+        <td className="w-9 px-2 pl-3 sm:pl-4">
+          {machine ? (
+            <Checkbox
+              checked={selected}
+              aria-label={`${selected ? 'Deselect' : 'Select'} ${displayName}`}
+              onChange={event => selection.onToggle(entry.id, event.target.checked)}
+            />
+          ) : null}
+        </td>
+      ) : null}
       <td className={cellClass}>
         <div className="flex min-w-0 items-center gap-2">
           <Button
@@ -173,11 +235,13 @@ function ApplicationRow({
   role,
   nested = false,
   search,
+  hasSelectionColumn,
 }: {
   app: HostedService
   role?: MachineAppRole
   nested?: boolean
   search: FleetSearch
+  hasSelectionColumn: boolean
 }) {
   const status = applicationStatus(app)
   const target = {
@@ -192,6 +256,7 @@ function ApplicationRow({
   const detail = app.port != null ? `Port ${app.port}` : '—'
   return (
     <tr className={cn(rowClass, nested && 'bg-surface-base/40')}>
+      {hasSelectionColumn ? <td className="w-9 px-2 pl-3 sm:pl-4" /> : null}
       <td className={cellClass}>
         <div className={cn('flex min-w-0 items-center gap-2', nested && 'pl-6 ml-3 border-l border-border-default pl-3 sm:ml-8')}>
           {!nested ? (

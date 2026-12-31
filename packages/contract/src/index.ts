@@ -113,7 +113,10 @@ import {
 } from './pty.js'
 import {
   AttachSandboxVolumeBodySchema,
+  BULK_SANDBOX_ACTION_MAX_IDS,
   BulkKillSandboxesBodySchema,
+  BulkSandboxActionBodySchema,
+  BulkSandboxActionSchema,
   CreatePreviewTokenBodySchema,
   createRequestSchemas,
   CreateSandboxTokenBodySchema,
@@ -152,6 +155,8 @@ import {
 import {
   BulkKillFailureSchema,
   BulkKillSandboxesResponseSchema,
+  BulkSandboxActionFailureSchema,
+  BulkSandboxActionResponseSchema,
   CreatePreviewTokenResponseSchema,
   CreateSandboxResponseSchema,
   CreateSandboxTokenResponseSchema,
@@ -477,6 +482,11 @@ export type BulkKillSandboxesBody = z.infer<typeof BulkKillSandboxesBodySchema>
 export type BulkKillSandboxesBodyInput = z.input<typeof BulkKillSandboxesBodySchema>
 export type BulkKillFailure = z.infer<typeof BulkKillFailureSchema>
 export type BulkKillSandboxesResponse = z.infer<typeof BulkKillSandboxesResponseSchema>
+export type BulkSandboxAction = z.infer<typeof BulkSandboxActionSchema>
+export type BulkSandboxActionBody = z.infer<typeof BulkSandboxActionBodySchema>
+export type BulkSandboxActionBodyInput = z.input<typeof BulkSandboxActionBodySchema>
+export type BulkSandboxActionFailure = z.infer<typeof BulkSandboxActionFailureSchema>
+export type BulkSandboxActionResponse = z.infer<typeof BulkSandboxActionResponseSchema>
 export type SandboxQuotaSummaryResponse = z.infer<typeof SandboxQuotaSummaryResponseSchema>
 export type ListSandboxGroupsQuery = z.infer<typeof ListSandboxGroupsQuerySchema>
 export type ListSandboxGroupsQueryInput = z.input<typeof ListSandboxGroupsQuerySchema>

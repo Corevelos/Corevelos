@@ -16,8 +16,8 @@ import {
   ArrowLeft,
   Box,
   Check,
+  ChevronDown,
   ChevronRight,
-  CircleDashed,
   ExternalLink,
   FolderTree,
   GitBranch,
@@ -263,7 +263,7 @@ export function DeployApplicationView(props: DeployApplicationViewProps) {
                         : 'Want a pre-configured app instead?'}
                     </p>
                     <p className="mt-0.5 text-xs text-text-muted">
-                      Launch a ready-made app with start command, port, and storage pre-configured.
+                      Start from a ready-made app instead.
                     </p>
                   </div>
                   <Button
@@ -458,6 +458,7 @@ function ConfigureDeployment({
   onChangeSource: () => void
 }) {
   const formId = useId()
+  const summaryId = useId()
   const ids = { name: useId(), access: useId(), size: useId(), env: useId(), build: useId() }
   const slots = useConsoleSlots()
   const formRef = useRef<HTMLFormElement>(null)
@@ -526,6 +527,7 @@ function ConfigureDeployment({
   )
   // Templates have no default process, so their required start command must be visible.
   const [advancedOpen, setAdvancedOpen] = useState(kind === 'template')
+  const [summaryOpen, setSummaryOpen] = useState(false)
   const [error, setError] = useState('')
 
   const templateDetail = useTemplate(kind === 'template' ? reference : null, {
@@ -1018,7 +1020,6 @@ function ConfigureDeployment({
                 step={1}
                 labelledBy={ids.access}
                 title="Name and access"
-                description="Choose an app name and how people or services reach it."
                 className="py-4"
               >
                 <div className="space-y-3.5">
@@ -1064,7 +1065,6 @@ function ConfigureDeployment({
                 step={2}
                 labelledBy={ids.size}
                 title="How much power does it need?"
-                description="CPU, memory, and root disk reserved for running your app."
                 className="py-4"
                 action={
                   sizing.known && sizing.supportsHotplug && effectiveSizeChoice !== 'template' ? (
@@ -1111,14 +1111,14 @@ function ConfigureDeployment({
                         <span className="font-medium text-text-primary">
                           Fixed size{templateBaseSpec ? ` · ${templateBaseSpec}` : ''}
                         </span>{' '}
-                        — this template always runs at the size it was built with.
+                        — fixed at build time.
                       </>
                     ) : (
                       <>
                         <span className="font-medium text-text-primary">
                           Template default{templateBaseSpec ? ` · ${templateBaseSpec}` : ''}
                         </span>{' '}
-                        — uses the CPU, memory, and disk built into the runtime template.
+                        — built into the runtime template.
                       </>
                     )}
                   </p>
@@ -1144,8 +1144,8 @@ function ConfigureDeployment({
                   !environmentAvailable
                     ? 'Encrypted environment storage is not enabled on this deployment.'
                     : service
-                      ? 'This app already has an environment. Change it from the app’s Environment tab.'
-                      : 'Available during the build and when your app runs.'
+                      ? 'Change these in the app’s Environment tab.'
+                      : undefined
                 }
               >
                 {!environmentAvailable ? (
@@ -1176,7 +1176,7 @@ function ConfigureDeployment({
                 <span className="min-w-0 flex-1">
                   <span className="block text-sm font-semibold tracking-tight text-text-primary">Build and runtime settings</span>
                   <span className="mt-0.5 block truncate text-xs text-text-muted">
-                    {advancedOpen ? 'Root directory, builder, commands, port, health check and Git automation' : advancedSummary.join(' · ') || 'Defaults'}
+                    {advancedOpen ? 'Root, builder, commands, port and automation' : advancedSummary.join(' · ') || 'Defaults'}
                   </span>
                 </span>
                 <ChevronRight
@@ -1191,7 +1191,7 @@ function ConfigureDeployment({
                     <>
                       <SettingRow
                         title="Root directory"
-                        description="The folder that contains your app. Leave empty for the repository root. JS/TS monorepo workspace apps automatically build from the workspace root."
+                        description="Folder containing your app. Empty for repo root."
                       >
                         <div className="relative max-w-sm">
                           <FolderTree className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-text-faint" aria-hidden />
@@ -1230,7 +1230,7 @@ function ConfigureDeployment({
 
                       <SettingRow
                         title="Builder"
-                        description="Auto uses your Dockerfile if there is one, otherwise Railpack detects the language and framework."
+                        description="Auto uses your Dockerfile if present; otherwise Railpack."
                       >
                         <SegmentedControl label="Builder" value={builder} options={BUILDER_OPTIONS} onChange={setBuilder} />
                         {builder !== 'railpack' ? (
@@ -1288,7 +1288,7 @@ function ConfigureDeployment({
 
                   <SettingRow
                     title="Start command"
-                    description={kind === 'template' ? 'Required for templates: the program to run and its arguments.' : 'Override how your app starts. Runs directly, not through a shell.'}
+                    description={kind === 'template' ? 'Required for templates: program and arguments.' : 'Runs directly, not through a shell.'}
                   >
                     <Field
                       label="Start command"
@@ -1321,7 +1321,7 @@ function ConfigureDeployment({
                   </SettingRow>
 
                   {mode !== 'worker' ? (
-                    <SettingRow title="Port" description="The port your app listens on, bound to 0.0.0.0.">
+                    <SettingRow title="Port" description="Bound to 0.0.0.0.">
                       {canAutoPort ? (
                         <SegmentedControl
                           label="Port detection"
@@ -1368,7 +1368,7 @@ function ConfigureDeployment({
                   ) : null}
 
                   {mode === 'https' ? (
-                    <SettingRow title="Health check path" description="We send GET requests here and only switch traffic once it responds.">
+                    <SettingRow title="Health check path" description="Traffic switches once this responds.">
                       <Input
                         aria-label="Health check path"
                         value={readiness}
@@ -1384,7 +1384,7 @@ function ConfigureDeployment({
                   {kind === 'github' ? (
                     <SettingRow
                       title="Git automation"
-                      description={automationAvailable ? 'Keep the app in sync with the repository.' : connected ? 'Unavailable when deploying a fixed commit.' : 'Connect GitHub to deploy on push and preview pull requests.'}
+                      description={automationAvailable ? 'Deploy and previews from Git.' : connected ? 'Unavailable for a fixed commit.' : 'Connect GitHub to deploy on push and preview pull requests.'}
                     >
                       <div className="space-y-3">
                         <label className="flex items-center justify-between gap-3">
@@ -1399,14 +1399,14 @@ function ConfigureDeployment({
                         <label className="flex items-center justify-between gap-3">
                           <span className="min-w-0">
                             <span className="block text-sm text-text-primary">Preview pull requests</span>
-                            <span className="block text-xs text-text-muted">Each pull request gets its own temporary URL, removed when it closes.</span>
+                            <span className="block text-xs text-text-muted">Each PR gets a temporary URL while open.</span>
                           </span>
                           <Switch checked={automationAvailable && prPreviews} disabled={!automationAvailable} onCheckedChange={setPrPreviews} />
                         </label>
                         <label className="flex items-center justify-between gap-3">
                           <span className="min-w-0">
                             <span className="block text-sm text-text-primary">Wait for GitHub checks</span>
-                            <span className="block text-xs text-text-muted">Hold each push and PR preview deployment until that commit's GitHub checks pass. Failed checks skip the deployment.</span>
+                            <span className="block text-xs text-text-muted">Wait for GitHub checks before deploying. Failures skip the deploy.</span>
                           </span>
                           <Switch
                             checked={automationAvailable && waitForCi}
@@ -1418,7 +1418,7 @@ function ConfigureDeployment({
                         <label className="flex items-center justify-between gap-3">
                           <span className="min-w-0">
                             <span className="block text-sm text-text-primary">Cancel in-progress deployments</span>
-                            <span className="block text-xs text-text-muted">A newer push cancels a deploying release instead of queuing behind it.</span>
+                            <span className="block text-xs text-text-muted">A newer push cancels the one in progress.</span>
                           </span>
                           <Switch
                             checked={automationAvailable && cancelInProgress}
@@ -1440,7 +1440,7 @@ function ConfigureDeployment({
                               autoComplete="off"
                               className="h-9 font-mono text-xs"
                             />
-                            <span className="block text-xs text-text-muted">Only deploy when a changed file matches one of these repository-relative globs. Comma-separated; leave empty for every push.</span>
+                            <span className="block text-xs text-text-muted">Comma-separated globs. Empty deploys every push.</span>
                           </label>
                           <label className="block space-y-1">
                             <span className="block text-sm text-text-primary">Ignored paths</span>
@@ -1454,7 +1454,7 @@ function ConfigureDeployment({
                               autoComplete="off"
                               className="h-9 font-mono text-xs"
                             />
-                            <span className="block text-xs text-text-muted">Never deploy for changes matching these globs; ignored paths win over build paths.</span>
+                            <span className="block text-xs text-text-muted">Skip deploys matching these globs.</span>
                           </label>
                         </div>
                       </div>
@@ -1472,8 +1472,8 @@ function ConfigureDeployment({
                 </p>
                 <p className="mt-0.5 text-xs text-text-muted">
                   {kind === 'github'
-                    ? `Where built images are stored (${registry}). Saved encrypted for this app only.`
-                    : `Only needed if ${registry} requires sign-in. Saved encrypted for this app only.`}
+                    ? `Built images go to ${registry}. Stored encrypted for this app.`
+                    : `Only if ${registry} requires sign-in. Stored encrypted.`}
                 </p>
                 <div className="mt-3 grid max-w-xl gap-3 sm:grid-cols-2">
                   <Field label="Username">
@@ -1489,54 +1489,74 @@ function ConfigureDeployment({
             ) : null}
           </div>
 
-          {/* Summary rail */}
+          {/* Summary rail — cost and deploy stay visible; details stay one click away */}
           <aside aria-label="Deployment summary" className="space-y-3 lg:sticky lg:top-4">
-            <div className="rounded-xl border border-border-default bg-secondary-bg">
-              <div className="flex items-center justify-between gap-2 border-b border-border-subtle px-3.5 py-2.5">
-                <h2 className="text-sm font-semibold text-text-primary">What happens next</h2>
-                <span
-                  role="status"
-                  className={cn('inline-flex items-center gap-1.5 text-xs font-medium', issues.length === 0 ? 'text-state-running' : 'text-tone-warning')}
+            <div className="rounded-xl border border-border-default bg-surface-base">
+              <div className="flex items-center justify-between gap-2 px-3.5 py-2.5">
+                <div className="flex min-w-0 items-center gap-2">
+                  <h2 className="text-sm font-semibold text-text-primary">What happens next</h2>
+                  <span
+                    role="status"
+                    className={cn('inline-flex items-center gap-1.5 text-xs font-medium', issues.length === 0 ? 'text-state-running' : 'text-tone-warning')}
+                  >
+                    <span aria-hidden className={cn('size-1.5 rounded-full', issues.length === 0 ? 'bg-state-running' : 'bg-warn-500')} />
+                    {issues.length === 0 ? 'Ready to deploy' : `Check ${issues.join(', ')}`}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  aria-expanded={summaryOpen}
+                  aria-controls={summaryId}
+                  onClick={() => setSummaryOpen((open) => !open)}
+                  className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-xs font-medium text-text-muted transition-colors hover:bg-surface-hover hover:text-text-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
                 >
-                  <span aria-hidden className={cn('size-1.5 rounded-full', issues.length === 0 ? 'bg-state-running' : 'bg-warn-500')} />
-                  {issues.length === 0 ? 'Ready to deploy' : `Check ${issues.join(', ')}`}
-                </span>
+                  {summaryOpen ? 'Hide details' : 'Show details'}
+                  <ChevronDown
+                    className={cn('size-3.5 motion-safe:transition-transform motion-safe:duration-150', summaryOpen && 'rotate-180')}
+                    aria-hidden
+                  />
+                </button>
               </div>
-              <ol className="space-y-0 px-3.5 py-2.5">
-                {steps.map((step, index) => (
-                  <li key={step.label} className="relative flex gap-2.5 pb-2.5 last:pb-0">
-                    {index < steps.length - 1 ? <span aria-hidden className="absolute top-5 bottom-0 left-[0.625rem] w-px bg-border-default" /> : null}
-                    <span aria-hidden className="relative flex size-5 shrink-0 items-center justify-center rounded-full bg-surface-base ring-1 ring-border-default ring-inset">
-                      <step.icon className="size-3 text-text-secondary" />
-                    </span>
-                    <span className="min-w-0">
-                      <span className="block text-xs font-medium leading-tight text-text-primary">{step.label}</span>
-                      <span className="mt-0.5 block text-[0.72rem] leading-snug break-words text-text-muted">{step.detail}</span>
-                    </span>
-                  </li>
-                ))}
-              </ol>
 
-              <dl className="space-y-1.5 border-t border-border-subtle px-3.5 py-2.5 text-xs">
-                {[
-                  { label: 'App', value: service?.name ?? (name.trim() || '—'), mono: true },
-                  ...(projectName ? [{ label: 'Project', value: projectName }] : []),
-                  {
-                    label: 'Machine',
-                    value: selectedSize
-                      ? `${selectedSize.name} · ${formatFullSizeSpec(selectedSize, effectiveDiskMib)}`
-                      : `Template default${templateBaseSpec ? ` · ${templateBaseSpec}` : ''}${effectiveDiskMib !== undefined && effectiveDiskMib !== sizing.baseDiskMib ? ` · ${formatDiskMibLabel(effectiveDiskMib)} disk` : ''}`,
-                  },
-                  { label: 'Access', value: SERVICE_ACCESS[mode].label },
-                  ...(!service ? [{ label: 'Environment', value: environment.length ? `${environment.length} ${environment.length === 1 ? 'variable' : 'variables'}` : 'None' }] : []),
-                  ...(kind === 'github' ? [{ label: 'Updates', value: automationAvailable ? `${autoDeploy ? 'On every push' : 'Manual'}${prPreviews ? ' · PR previews' : ''}` : 'Manual' }] : []),
-                ].map((row) => (
-                  <div key={row.label} className="flex items-baseline justify-between gap-3 leading-snug">
-                    <dt className="shrink-0 text-text-muted">{row.label}</dt>
-                    <dd className={cn('min-w-0 text-right text-text-primary [overflow-wrap:anywhere]', row.mono && 'font-mono')}>{row.value}</dd>
-                  </div>
-                ))}
-              </dl>
+              {summaryOpen ? (
+                <div id={summaryId} className="border-t border-border-subtle">
+                  <ol className="space-y-0 px-3.5 py-2.5">
+                    {steps.map((step, index) => (
+                      <li key={step.label} className="relative flex gap-2.5 pb-2.5 last:pb-0">
+                        {index < steps.length - 1 ? <span aria-hidden className="absolute top-5 bottom-0 left-[0.625rem] w-px bg-border-default" /> : null}
+                        <span aria-hidden className="relative flex size-5 shrink-0 items-center justify-center rounded-full bg-surface-base ring-1 ring-border-default ring-inset">
+                          <step.icon className="size-3 text-text-secondary" />
+                        </span>
+                        <span className="min-w-0">
+                          <span className="block text-xs font-medium leading-tight text-text-primary">{step.label}</span>
+                          <span className="mt-0.5 block text-[0.72rem] leading-snug break-words text-text-muted">{step.detail}</span>
+                        </span>
+                      </li>
+                    ))}
+                  </ol>
+
+                  <dl className="space-y-1.5 border-t border-border-subtle px-3.5 py-2.5 text-xs">
+                    {[
+                      { label: 'App', value: service?.name ?? (name.trim() || '—'), mono: true },
+                      ...(projectName ? [{ label: 'Project', value: projectName }] : []),
+                      {
+                        label: 'Machine',
+                        value: selectedSize
+                          ? `${selectedSize.name} · ${formatFullSizeSpec(selectedSize, effectiveDiskMib)}`
+                          : `Template default${templateBaseSpec ? ` · ${templateBaseSpec}` : ''}${effectiveDiskMib !== undefined && effectiveDiskMib !== sizing.baseDiskMib ? ` · ${formatDiskMibLabel(effectiveDiskMib)} disk` : ''}`,
+                      },
+                      { label: 'Access', value: SERVICE_ACCESS[mode].label },
+                      ...(!service ? [{ label: 'Environment', value: environment.length ? `${environment.length} ${environment.length === 1 ? 'variable' : 'variables'}` : 'None' }] : []),
+                      ...(kind === 'github' ? [{ label: 'Updates', value: automationAvailable ? `${autoDeploy ? 'On every push' : 'Manual'}${prPreviews ? ' · PR previews' : ''}` : 'Manual' }] : []),
+                    ].map((row) => (
+                      <div key={row.label} className="flex items-baseline justify-between gap-3 leading-snug">
+                        <dt className="shrink-0 text-text-muted">{row.label}</dt>
+                        <dd className={cn('min-w-0 text-right text-text-primary [overflow-wrap:anywhere]', row.mono && 'font-mono')}>{row.value}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                </div>
+              ) : null}
 
               {slots.deployAppCostSummary?.({
                 cpuMilli: effectiveCpuMilli,
@@ -1559,20 +1579,18 @@ function ConfigureDeployment({
                 <Button type="submit" variant="primary" size="md" className="w-full justify-center" loading={busy}>
                   {busy ? 'Deploying…' : 'Deploy'}
                 </Button>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="xs"
-                  className="w-full justify-center text-text-muted hover:text-text-primary"
-                  disabled={busy}
-                  onClick={() => onClose(service ? undefined : created.current)}
-                >
-                  {!service && created.current ? 'Open app' : 'Cancel'}
-                </Button>
-                <p className="flex items-center justify-center gap-1.5 text-[0.7rem] leading-snug text-text-faint">
-                  <CircleDashed className="size-3 shrink-0" aria-hidden />
-                  Watch builds live and roll back anytime.
-                </p>
+                {!service && created.current ? (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    className="w-full justify-center text-text-muted hover:text-text-primary"
+                    disabled={busy}
+                    onClick={() => onClose(created.current)}
+                  >
+                    Open app
+                  </Button>
+                ) : null}
               </div>
             </div>
 

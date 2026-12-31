@@ -13,7 +13,11 @@ import { renderToStaticMarkup } from 'react-dom/server'
 
 import { HostedServiceSchema, type HostedService, type SandboxDto } from '@corevelos/contract'
 import { TooltipProvider } from '@corevelos/console-core/components/ui/tooltip'
-import { FleetTable } from '@corevelos/console-core/features/sandboxes/fleet-table'
+import {
+  BulkMachineActions,
+  summarizeBulkSelection,
+} from '@corevelos/console-core/features/sandboxes/bulk-machine-actions'
+import { FleetTable, type FleetSelection } from '@corevelos/console-core/features/sandboxes/fleet-table'
 import { FleetSearchSchema, type FleetSearch } from '@corevelos/console-core/lib/core-url-state'
 import {
   buildMachineInventory,
@@ -244,10 +248,12 @@ async function renderFleetTable({
   entries,
   appsAvailable = true,
   workspace = false,
+  selection,
 }: {
   entries: readonly InventoryEntry[]
   appsAvailable?: boolean
   workspace?: boolean
+  selection?: FleetSelection
 }): Promise<string> {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: Infinity, staleTime: Infinity } },
@@ -259,6 +265,7 @@ async function renderFleetTable({
       workspace,
       projectNames: new Map([[projectId, 'Payments']]),
       appsAvailable,
+      selection,
     }),
   })
   const routes = ['/machines', '/machines/$sandboxId', '/billing', '/templates', '/volumes'].map(
@@ -336,5 +343,118 @@ describe('FleetTable machine-first rows', () => {
     assert.match(html, /Empty box/)
     assert.doesNotMatch(html, /No apps/)
     assert.doesNotMatch(html, /aria-label="Show apps on Empty box"/)
+  })
+})
+
+describe('FleetTable bulk selection', () => {
+  const running = machine('machine-run', 'Build box')
+  const paused: SandboxDto = { ...machine('machine-paused', 'Paused box'), state: 'paused' }
+  const loose = app(9, { name: 'loose-app' })
+  const entries: InventoryEntry[] = [
+    {
+      kind: 'machine',
+      id: running.sandboxId,
+      machine: running,
+      apps: [],
+      expandForSearch: false,
+    },
+    {
+      kind: 'machine',
+      id: paused.sandboxId,
+      machine: paused,
+      apps: [],
+      expandForSearch: false,
+    },
+    { kind: 'application', app: loose },
+  ]
+  const noopSelection = (selectedIds: ReadonlySet<string>): FleetSelection => ({
+    selectedIds,
+    onToggle: () => {},
+    onToggleAll: () => {},
+  })
+
+  it('offers a header select-all and row checkboxes for machines only', async () => {
+    const html = await renderFleetTable({ entries, selection: noopSelection(new Set()) })
+    assert.match(html, /aria-label="Select all 2 machines on this page"/)
+    assert.match(html, /aria-label="Select Build box"/)
+    assert.match(html, /aria-label="Select Paused box"/)
+    assert.doesNotMatch(html, /aria-label="Select loose-app"/)
+    assert.equal((html.match(/type="checkbox"/g) ?? []).length, 3)
+    assert.match(html, /data-state="unchecked"/)
+  })
+
+  it('marks a partial selection indeterminate and highlights the selected row', async () => {
+    const html = await renderFleetTable({ entries, selection: noopSelection(new Set([running.sandboxId])) })
+    assert.match(html, /aria-label="Select all 2 machines on this page"/)
+    assert.match(html, /data-state="indeterminate"/)
+    assert.match(html, /aria-label="Deselect Build box"/)
+    assert.match(html, /aria-label="Select Paused box"/)
+    assert.match(html, /<tr class="[^"]*bg-surface-selected/)
+  })
+
+  it('turns the header checkbox into a clear action when every machine is selected', async () => {
+    const html = await renderFleetTable({
+      entries,
+      selection: noopSelection(new Set([running.sandboxId, paused.sandboxId])),
+    })
+    assert.match(html, /aria-label="Clear selection on this page"/)
+    assert.match(html, /aria-label="Deselect Build box"/)
+    assert.match(html, /aria-label="Deselect Paused box"/)
+    assert.equal((html.match(/data-state="checked"/g) ?? []).length, 3)
+  })
+})
+
+describe('bulk machine actions', () => {
+  const running = machine('machine-run', 'Build box')
+  const paused: SandboxDto = { ...machine('machine-paused', 'Paused box'), state: 'paused' }
+  const pausing: SandboxDto = { ...machine('machine-pausing', 'Pausing box'), state: 'pausing' }
+
+  function renderActions(machines: readonly SandboxDto[]): string {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity, staleTime: Infinity } },
+    })
+    const html = renderToStaticMarkup(
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(
+          TooltipProvider,
+          null,
+          createElement(BulkMachineActions, {
+            selectedMachines: machines,
+            onRemoveSelection: () => {},
+            onClearSelection: () => {},
+          }),
+        ),
+      ),
+    )
+    queryClient.clear()
+    return html
+  }
+
+  it('splits a mixed selection into state-appropriate targets', () => {
+    assert.deepEqual(summarizeBulkSelection([running, paused, pausing]), {
+      pauseIds: [running.sandboxId],
+      resumeIds: [paused.sandboxId],
+      deleteIds: [running.sandboxId, paused.sandboxId, pausing.sandboxId],
+    })
+  })
+
+  it('shows applicable counts for pause, resume, and delete in the toolbar', () => {
+    const html = renderActions([running, paused])
+    assert.match(html, /role="toolbar"[^>]*aria-label="Bulk machine actions"/)
+    assert.match(html, /2 selected/)
+    assert.match(html, /aria-label="Pause 1 machine"/)
+    assert.match(html, /aria-label="Resume 1 machine"/)
+    assert.match(html, /Pause \(1\)/)
+    assert.match(html, /Resume \(1\)/)
+    assert.match(html, /Delete \(2\)/)
+  })
+
+  it('disables pause when no selected machine is running and explains why', () => {
+    const html = renderActions([paused])
+    assert.match(html, /aria-label="Pause \(Only running machines can be paused\.\)"/)
+    assert.match(html, /<button[^>]*disabled=""[^>]*>(?:(?!<\/button>)[\s\S])*Pause \(0\)/)
+    assert.match(html, /aria-label="Resume 1 machine"/)
   })
 })

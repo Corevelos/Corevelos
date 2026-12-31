@@ -285,7 +285,7 @@ test('Configure step shows source, plain-language access, env editor, collapsed 
   assert.match(html, /aria-label="Machine size"/)
   assert.match(html, />Small</)
   assert.match(html, />2X-Large</)
-  assert.match(html, /Small · 1 vCPU · 2 GB · 10 GB disk/)
+  assert.doesNotMatch(html, /Small · 1 vCPU · 2 GB · 10 GB disk/)
   assert.match(html, /data-root-disk-picker/)
   assert.doesNotMatch(html, /Ephemeral root disk is 6 GB/)
 
@@ -293,7 +293,7 @@ test('Configure step shows source, plain-language access, env editor, collapsed 
   assert.match(html, /value="storefront"/)
   assert.match(html, />Public web URL</)
   assert.match(html, />Most apps</)
-  assert.match(html, /Choose an app name and how people or services reach it\./)
+  assert.doesNotMatch(html, /Choose an app name and how people or services reach it\./)
   assert.doesNotMatch(html, /Thin-provisioned/)
   assert.doesNotMatch(html, /Web apps, APIs and WebSockets with a stable HTTPS address\.<\/span>/)
   // Env editor empty state with paste tip, secrets explained.
@@ -302,9 +302,13 @@ test('Configure step shows source, plain-language access, env editor, collapsed 
   // Advanced settings are collapsed with a readable summary.
   assert.match(html, /aria-expanded="false"/)
   assert.match(html, /Port auto-detected · Health check \//)
-  // The rail explains the pipeline before anything is created.
-  for (const step of ['Clone', 'Build', 'Start &amp; check', 'Go live']) assert.match(html, new RegExp(`>${step}<`))
-  assert.match(html, />acme\/storefront@main</)
+  // The rail stays calm by default: only status, cost and Deploy; pipeline details expand on demand.
+  assert.match(html, /aria-expanded="false"[^>]*aria-controls="[^"]+"[^>]*>Show details/)
+  assert.doesNotMatch(html, /Hide details/)
+  assert.doesNotMatch(html, />Clone</)
+  assert.doesNotMatch(html, />Go live</)
+  assert.doesNotMatch(html, /acme\/storefront@main/)
+  assert.doesNotMatch(html, /Watch builds live and roll back anytime\./)
   assert.match(html, />Ready to deploy</)
   assert.match(html, /<button[^>]*type="submit"[^>]*>Deploy<\/button>/)
   assert.doesNotMatch(html, /⌘↵/)
@@ -365,12 +369,13 @@ test('Configure step for a container image skips build steps, auto-detects HTTPS
   assert.match(html, />Container image/)
   assert.match(html, /pinned from/)
   assert.match(html, />ghcr\.io\/acme\/api:v1\.2</)
-  assert.match(html, />Pull image</)
+  assert.doesNotMatch(html, />Pull image</)
   assert.doesNotMatch(html, />Clone</)
   assert.match(html, /Port auto-detected · Health check \//)
   assert.match(html, />Ready to deploy</)
+  assert.match(html, />Show details/)
   assert.match(html, />Private registry credentials</)
-  assert.match(html, /Only needed if ghcr.io requires sign-in/)
+  assert.match(html, /Only if ghcr\.io requires sign-in/)
   assert.match(html, /value="api"/)
   assert.match(html, /value="octocat"/)
 })
@@ -425,6 +430,37 @@ test('Deploy App respects runtimeTemplateBounds and Catalog Apps enforce minimum
   assert.match(catalogHtml, /Medium · 2 vCPU · 4 GB · 20 GB disk/)
   assert.match(catalogHtml, /data-root-disk-picker/)
   assert.equal((catalogHtml.match(/data-unavailable="true"/g) ?? []).length, 1)
+})
+
+test('Apps source tab shows only the first 3 apps and a clear Show all button when more exist', async () => {
+  const apps: CatalogApp[] = ['alpha', 'bravo', 'charlie', 'delta'].map((id) => ({
+    id,
+    name: id[0]!.toUpperCase() + id.slice(1),
+    description: `App ${id}.`,
+    version: '1.0.0',
+    access: 'https',
+    port: 3000,
+    enabled: true,
+    defaultAdminUsername: 'admin',
+    usernameVariable: 'ADMIN_USER',
+  }))
+  const html = await render(
+    {
+      githubAppAvailable: true,
+      initialPreset: { id: 'apps', defaultSource: 'apps' },
+    },
+    (queryClient) => {
+      queryClient.setQueryData(hostedCatalogQueryKey, apps)
+    },
+  )
+  assert.equal((html.match(/data-catalog-app-card=/g) ?? []).length, 3)
+  assert.match(html, /data-catalog-app-card="alpha"/)
+  assert.match(html, /data-catalog-app-card="bravo"/)
+  assert.match(html, /data-catalog-app-card="charlie"/)
+  assert.doesNotMatch(html, /data-catalog-app-card="delta"/)
+  assert.match(html, /aria-expanded="false"[^>]*>Show all 4 apps/s)
+  assert.match(html, /justify-center[^>]*>Show all 4 apps/s)
+  assert.doesNotMatch(html, /aria-label="Search apps"/)
 })
 
 test('Apps source tab renders live pre-configured catalog apps and launches DeployCatalogView in step 2', async () => {

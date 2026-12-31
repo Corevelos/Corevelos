@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
+  ChevronDown,
   Download,
   Fingerprint,
   KeyRound,
@@ -136,10 +137,10 @@ function SshHostKeyGuidance({
   if (hostKey === undefined || hostKey.length === 0) {
     return (
       <p className={cn('text-xs leading-relaxed text-text-muted', className)}>
-        This response did not include a host key. Use{' '}
-        <code className="font-mono text-text-secondary">StrictHostKeyChecking=accept-new</code> with a
+        Connect with{' '}
+        <code className="font-mono text-text-secondary">StrictHostKeyChecking=accept-new</code> and a
         persistent <code className="font-mono text-text-secondary">known_hosts</code> file so later
-        host-key changes are still rejected.
+        host-key changes are rejected.
       </p>
     )
   }
@@ -147,17 +148,56 @@ function SshHostKeyGuidance({
   return (
     <div className={cn('space-y-1.5', className)}>
       <p className="text-xs leading-relaxed text-text-muted">
-        Pin this sandbox&apos;s host key in{' '}
-        <code className="font-mono text-text-secondary">known_hosts</code> before connecting (for example
-        with <code className="font-mono text-text-secondary">StrictHostKeyChecking=yes</code>). The guest
-        host key is rotated from the template snapshot to a unique per-sandbox key on the first SSH grant.
+        Pin this host key in <code className="font-mono text-text-secondary">known_hosts</code> and
+        connect with <code className="font-mono text-text-secondary">StrictHostKeyChecking=yes</code>.
+        The guest host key is rotated from the template snapshot to a unique per-sandbox key on the
+        first SSH grant.
       </p>
-      <div className="flex items-center gap-2 rounded-md bg-surface-base px-3 py-2 ring-1 ring-border-subtle">
+      <div className="flex min-w-0 items-center gap-2 rounded-md bg-surface-base px-3 py-2 ring-1 ring-border-subtle">
         <code className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap font-mono text-xs text-text-primary">
           {line}
         </code>
-        <CopyButton value={line} label="known_hosts line" />
+        <CopyButton value={line} label="known_hosts line" variant="secondary" size="xs" className="shrink-0">
+          Copy
+        </CopyButton>
       </div>
+    </div>
+  )
+}
+
+/** One labelled, copyable command line inside a code well. */
+function CommandRow({
+  label,
+  value,
+  copyLabel,
+  emphasis = false,
+  className,
+}: {
+  label: string
+  value: string
+  copyLabel: string
+  emphasis?: boolean
+  className?: string
+}) {
+  return (
+    <div
+      className={cn(
+        'grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 px-3 py-2.5 sm:grid-cols-[6.5rem_minmax(0,1fr)_auto]',
+        className,
+      )}
+    >
+      <span className="col-span-2 text-xs text-text-faint sm:col-span-1">{label}</span>
+      <code
+        className={cn(
+          'min-w-0 overflow-x-auto whitespace-nowrap font-mono',
+          emphasis ? 'text-xs text-text-primary sm:text-sm' : 'text-xs text-text-secondary',
+        )}
+      >
+        {value}
+      </code>
+      <CopyButton value={value} label={copyLabel} variant="secondary" size="xs" className="shrink-0">
+        Copy
+      </CopyButton>
     </div>
   )
 }
@@ -193,26 +233,21 @@ export function SshTokenCreatedAlert({
 }) {
   return (
     <Alert variant="warn" title="Save the one-time private key now">
-      <p>
-        This is the only time the one-time private key is shown. It authorizes the{' '}
-        <span className="font-mono text-text-primary">{token.username}</span> account on the guest until{' '}
-        {tokenLifetime(token)}; its injected public key lives in{' '}
-        <code className="font-mono">{sshAuthorizedKeysPath(token.username)}</code>. Revoking the token
-        removes that key and terminates active SSH sessions. The recommended one-shot path is the CLI
-        command below, which mints a key, connects through CubeProxy, and revokes it when the session ends.
+      <p className="text-xs leading-relaxed">
+        This is the only time the one-time private key is shown. It signs in as{' '}
+        <span className="font-mono text-text-primary">{token.username}</span> until{' '}
+        {tokenLifetime(token)}. Revoking the token removes that key and terminates active SSH
+        sessions.
       </p>
-      <div className="mt-2 flex items-center gap-2 rounded-md bg-surface-base px-3 py-2 ring-1 ring-border-subtle">
-        <code className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap font-mono text-xs text-text-primary">
-          {token.command}
-        </code>
-        <CopyButton value={token.command} label="SSH command" />
+      <div className="mt-2 overflow-hidden rounded-lg border border-border-subtle bg-surface-base">
+        <CommandRow label="SSH command" value={token.command} copyLabel="SSH command" emphasis />
       </div>
-      <p className="mt-2 text-xs leading-relaxed text-text-muted">
+      <p className="mt-2.5 text-xs text-text-muted">
         Endpoint <span className="font-mono">{token.host}</span> · port {token.port} · ProxyCommand{' '}
         <code className="font-mono">{token.proxyCommand}</code>
       </p>
-      <SshHostKeyGuidance sandboxId={sandboxId} hostKey={token.hostKey} className="mt-2" />
-      <div className="mt-2 flex flex-wrap items-center gap-2">
+      <SshHostKeyGuidance sandboxId={sandboxId} hostKey={token.hostKey} className="mt-2.5" />
+      <div className="mt-3 flex flex-wrap items-center gap-2">
         <Button
           size="xs"
           variant="outline"
@@ -241,32 +276,33 @@ export function SshKeyCreatedAlert({
 }) {
   return (
     <Alert variant="info" title="Public key authorized">
-      <p>
-        Use your matching private key with the command below. The guest account is{' '}
-        <span className="font-mono text-text-primary">{created.username}</span> and the key is stored in{' '}
+      <p className="text-xs leading-relaxed">
+        Use your matching private key with the command below. The key is authorized for{' '}
+        <span className="font-mono text-text-primary">{created.username}</span> at{' '}
         <code className="font-mono">{sshAuthorizedKeysPath(created.username)}</code>; revoking the key
-        removes it and terminates active SSH sessions. The ProxyCommand tunnels to the guest sshd over
-        WebSocket at <span className="font-mono">{created.host}</span> (port {created.port}).
+        removes it and terminates active SSH sessions.
       </p>
-      <div className="mt-2 flex items-center gap-2 rounded-md bg-surface-base px-3 py-2 ring-1 ring-border-subtle">
-        <code className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap font-mono text-xs text-text-primary">
-          {created.command}
-        </code>
-        <CopyButton value={created.command} label="SSH command" />
-      </div>
-      <div className="mt-2 flex items-center gap-2 rounded-md bg-surface-base px-3 py-2 ring-1 ring-border-subtle">
-        <code className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap font-mono text-xs text-text-primary">
-          {created.proxyCommand}
-        </code>
-        <CopyButton value={created.proxyCommand} label="ProxyCommand" />
+      <div className="mt-2 overflow-hidden rounded-lg border border-border-subtle bg-surface-base">
+        <CommandRow
+          label="SSH command"
+          value={created.command}
+          copyLabel="SSH command"
+          emphasis
+        />
+        <CommandRow
+          label="ProxyCommand"
+          value={created.proxyCommand}
+          copyLabel="ProxyCommand"
+          className="border-t border-border-subtle"
+        />
       </div>
       <SshHostKeyGuidance
         sandboxId={created.record.sandboxId}
         hostKey={created.hostKey}
-        className="mt-2"
+        className="mt-2.5"
       />
       {onDismiss === undefined ? null : (
-        <div className="mt-2">
+        <div className="mt-3">
           <Button size="xs" variant="ghost" onClick={onDismiss}>
             Dismiss
           </Button>
@@ -287,6 +323,11 @@ export function SshKeyCreatedAlert({
  * (`corevelos sandbox ssh <sandboxId>`). The one-time private key exists only
  * in the response rendered immediately after minting; the list endpoints never
  * return it again.
+ *
+ * The layout keeps the task first: connect (endpoint and command), then the two
+ * ways to authenticate (tokens and public keys), then the monitoring snapshot.
+ * Reference material — account notes and sshd hardening — sits behind a
+ * disclosure so the page reads as a workflow rather than documentation.
  */
 export function SshAccessPanel({
   sandboxId,
@@ -434,6 +475,7 @@ export function SshAccessPanel({
   const accountIsRoot = accountName === 'root'
   const authorizedKeysPath = accountName === undefined ? null : sshAuthorizedKeysPath(accountName)
   const shownAuditEvents = audit.data === undefined ? [] : shownSshAuditEvents(audit.data)
+  const hasAccount = accountName !== undefined && authorizedKeysPath !== null
 
   const submitToken = () => {
     const label = tokenLabel.trim()
@@ -453,44 +495,58 @@ export function SshAccessPanel({
   }
 
   return (
-    <div className="mx-auto flex w-full max-w-5xl flex-col gap-4">
-      <Alert variant="info" title="SSH over WebSocket to the guest sshd" icon={<ShieldCheck className="size-4" />}>
-        <p>
-          Connect with standard SSH, SCP, SFTP, and local port forwarding. The Corevelos CLI tunnels SSH over
-          a WebSocket to the sandbox's sshd through CubeProxy, authenticating with a short-lived one-time
-          key or an OpenSSH public key you authorize below. The guest itself has no Linux password login.
-          The sandbox must use an SSH-ready template (for example
-          <code className="mx-1 font-mono">corevelos-base</code>,{' '}
-          <code className="mx-1 font-mono">corevelos-docker</code>, or{' '}
-          <code className="mx-1 font-mono">corevelos-rlvr-code</code>) that exposes the WebSocket sshd
-          bridge.
-        </p>
-        {sshAccess !== undefined && sshAccessUrl !== null ? (
-          <div className="space-y-2 pt-1">
-            <p>
-              Endpoint <span className="font-mono text-text-primary">{sshAccessUrl}</span> · public port{' '}
-              {sshAccess.publicPort} · username{' '}
-              <span className="font-mono text-text-primary">{sshAccess.username}</span>
-            </p>
-            <div className="flex items-center gap-2 rounded-md bg-surface-base px-3 py-2 ring-1 ring-border-subtle">
-              <code className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap font-mono text-xs text-text-primary">
-                corevelos sandbox ssh {sandboxId}
-              </code>
-              <CopyButton value={`corevelos sandbox ssh ${sandboxId}`} label="SSH command" />
+    <div className="mx-auto flex w-full max-w-4xl flex-col gap-4">
+      <section
+        aria-label="SSH connect"
+        className="rounded-xl border border-border-default bg-secondary-bg"
+      >
+        <div className="flex flex-col gap-4 p-4 sm:p-5">
+          <div className="flex items-start gap-3">
+            <span
+              className="flex size-9 shrink-0 items-center justify-center rounded-lg border border-border-subtle bg-surface-base text-text-muted"
+              aria-hidden
+            >
+              <Terminal className="size-4" />
+            </span>
+            <div className="min-w-0">
+              <h2 className="text-base font-semibold text-text-primary">Connect over SSH</h2>
+              <p className="mt-0.5 text-sm text-text-muted">
+                SSH over WebSocket to the guest sshd &mdash; standard SSH, SCP, SFTP, and port
+                forwarding.
+              </p>
             </div>
-            <p className="text-xs leading-relaxed text-text-muted">
-              ProxyCommand helper:{' '}
-              <code className="font-mono text-text-secondary">{sshAccess.proxyCommand}</code>
-            </p>
           </div>
-        ) : null}
-      </Alert>
+
+          {sshAccess !== undefined && sshAccessUrl !== null ? (
+            <div className="flex flex-col gap-2.5">
+              <p className="text-xs break-words text-text-muted">
+                Endpoint <span className="font-mono text-text-primary">{sshAccessUrl}</span> · public
+                port {sshAccess.publicPort} · username{' '}
+                <span className="font-mono text-text-primary">{sshAccess.username}</span>
+              </p>
+              <div className="overflow-hidden rounded-lg border border-border-subtle bg-surface-base">
+                <CommandRow
+                  label="Quick connect"
+                  value={`corevelos sandbox ssh ${sandboxId}`}
+                  copyLabel="SSH command"
+                  emphasis
+                />
+                <CommandRow
+                  label="ProxyCommand"
+                  value={sshAccess.proxyCommand}
+                  copyLabel="ProxyCommand"
+                  className="border-t border-border-subtle"
+                />
+              </div>
+            </div>
+          ) : null}
+        </div>
+      </section>
 
       {sshUnavailable ? (
         <Alert variant="warn" title="SSH access is not enabled">
-          This deployment does not advertise direct SSH-over-WebSocket access (
-          <code className="font-mono">sshAccess</code>). An operator must enable SSH access on the control
-          plane and configure an SSH-ready template before tokens or keys can be used.
+          This deployment does not advertise SSH-over-WebSocket access. Tokens and public keys stay
+          disabled until an operator enables it.
         </Alert>
       ) : null}
 
@@ -503,286 +559,23 @@ export function SshAccessPanel({
       ) : null}
 
       <section
-        aria-label="SSH access and audit"
-        className="rounded-lg border border-border-default bg-surface-base"
+        aria-label="SSH tokens"
+        className="rounded-xl border border-border-default bg-secondary-bg"
       >
-        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border-subtle px-4 py-3.5">
-          <div className="min-w-0 space-y-1">
-            <h2 className="flex items-center gap-2 text-sm font-semibold text-text-primary">
-              <ShieldCheck className="size-4 text-text-muted" aria-hidden />
-              SSH access &amp; audit
-            </h2>
-            <p className="text-xs leading-relaxed text-text-muted">
-              Guest account and sshd hardening, plus a read-only snapshot of active sessions and recent
-              authentication events from the guest auth log.
-            </p>
-          </div>
-          <Button
-            size="xs"
-            variant="outline"
-            disabled={!auditEnabled}
-            loading={auditEnabled && audit.isFetching}
-            onClick={invalidateAudit}
-          >
-            <RefreshCw />
-            Refresh
-          </Button>
-        </div>
-
-        <div className="space-y-4 p-4">
-          {accountName !== undefined && authorizedKeysPath !== null ? (
-            <div className="space-y-3 rounded-md border border-border-subtle p-3">
-              <h3 className="text-sm font-medium text-text-primary">Account &amp; endpoint</h3>
-              <dl className="grid gap-x-6 gap-y-2 text-xs sm:grid-cols-2">
-                <div className="min-w-0 space-y-0.5">
-                  <dt className="text-text-muted">Guest SSH account</dt>
-                  <dd className="flex flex-wrap items-center gap-2">
-                    <span className="font-mono text-text-primary">{accountName}</span>
-                    <Badge variant={accountIsRoot ? 'neutral' : 'info'}>
-                      {accountIsRoot ? 'root · key-only' : 'non-root · passwordless sudo'}
-                    </Badge>
-                  </dd>
-                </div>
-                <div className="min-w-0 space-y-0.5">
-                  <dt className="text-text-muted">Authorized keys path</dt>
-                  <dd className="break-all font-mono text-text-secondary">{authorizedKeysPath}</dd>
-                </div>
-                {sshAccessUrl === null ? null : (
-                  <div className="min-w-0 space-y-0.5 sm:col-span-2">
-                    <dt className="text-text-muted">WebSocket SSH endpoint</dt>
-                    <dd className="break-all font-mono text-text-secondary">{sshAccessUrl}</dd>
-                  </div>
-                )}
-              </dl>
-              <p className="text-xs leading-relaxed text-text-muted">
-                {accountIsRoot ? (
-                  <>
-                    You sign in to the guest as{' '}
-                    <span className="font-mono text-text-primary">root</span> in root key-only mode. The
-                    managed cloud instead provisions the non-root{' '}
-                    <span className="font-mono text-text-primary">corevelos</span> account with
-                    passwordless sudo and root key login disabled.
-                  </>
-                ) : (
-                  <>
-                    You sign in to the guest as the non-root{' '}
-                    <span className="font-mono text-text-primary">{accountName}</span> account. The control
-                    plane provisions this Linux user on the first SSH grant with passwordless sudo and
-                    disables root SSH login in the guest.
-                  </>
-                )}
-              </p>
-              <div className="space-y-1">
-                <h4 className="text-xs font-medium text-text-primary">Hardening</h4>
-                <ul className="list-disc space-y-1 pl-4 text-xs leading-relaxed text-text-muted marker:text-text-faint">
-                  <li>
-                    Key-only authentication: no guest Linux password login and no PAM authentication.
-                  </li>
-                  {accountIsRoot ? (
-                    <>
-                      <li>
-                        Root key-only mode:{' '}
-                        <code className="font-mono">PermitRootLogin prohibit-password</code> accepts
-                        authorized keys only.
-                      </li>
-                      <li>
-                        sshd rate limits (<code className="font-mono">MaxAuthTries 3</code>,{' '}
-                        <code className="font-mono">LoginGraceTime 20</code>, and{' '}
-                        <code className="font-mono">MaxStartups 10:30:60</code>) apply in non-root mode.
-                      </li>
-                    </>
-                  ) : (
-                    <>
-                      <li>
-                        Root login is disabled in the guest sshd (
-                        <code className="font-mono">PermitRootLogin no</code>).
-                      </li>
-                      <li>
-                        sshd applies <code className="font-mono">MaxAuthTries 3</code>,{' '}
-                        <code className="font-mono">LoginGraceTime 20</code>, and{' '}
-                        <code className="font-mono">MaxStartups 10:30:60</code> where the image leaves them
-                        unset.
-                      </li>
-                    </>
-                  )}
-                  <li>
-                    Host identity: the first SSH grant rotates the guest to a unique per-sandbox host key.
-                    Pin a grant&apos;s <code className="font-mono">hostKey</code> in{' '}
-                    <code className="font-mono">known_hosts</code> as{' '}
-                    <code className="font-mono">{'<sandboxId> <hostKey>'}</code>.
-                  </li>
-                </ul>
-              </div>
-            </div>
-          ) : null}
-
-          <div className="space-y-3 rounded-md border border-border-subtle p-3">
-            <div className="space-y-1">
-              <h3 className="text-sm font-medium text-text-primary">Authentication audit</h3>
-              <p className="text-xs leading-relaxed text-text-muted">
-                Read-only snapshot of active guest sshd sessions and authentication events from the guest
-                sshd auth log tail.
+        <header className="flex flex-wrap items-start justify-between gap-3 border-b border-border-subtle px-4 py-3.5 sm:px-5">
+          <div className="flex min-w-0 items-start gap-2.5">
+            <span
+              className="flex size-8 shrink-0 items-center justify-center rounded-md border border-border-subtle bg-surface-base text-text-muted"
+              aria-hidden
+            >
+              <Terminal className="size-4" />
+            </span>
+            <div className="min-w-0">
+              <h2 className="text-sm font-semibold text-text-primary">SSH tokens</h2>
+              <p className="mt-0.5 text-xs text-text-muted">
+                Short-lived one-time keys for CLI or CI access.
               </p>
             </div>
-
-            {sshUnavailable ? (
-              <Alert variant="neutral" title="SSH audit unavailable" icon={null}>
-                Direct SSH-over-WebSocket access is not enabled on this deployment, so there is no guest
-                SSH account or audit snapshot to show.
-              </Alert>
-            ) : paused ? (
-              <Alert variant="warn" title="Audit unavailable while paused" icon={null}>
-                Resume this machine to read active SSH sessions and recent authentication events.
-              </Alert>
-            ) : sshAccess === undefined ? (
-              tokens.isPending || keys.isPending ? (
-                <SshAuditSkeleton />
-              ) : (
-                <Alert variant="neutral" title="SSH audit unavailable" icon={null}>
-                  The guest SSH access metadata could not be read for this sandbox, so the audit snapshot
-                  is unavailable.
-                </Alert>
-              )
-            ) : audit.isPending ? (
-              <SshAuditSkeleton />
-            ) : audit.isError ? (
-              <ErrorAlert error={audit.error} title="Could not load SSH audit" />
-            ) : (
-              <>
-                <dl className="grid gap-2 sm:grid-cols-3">
-                  <div className="rounded-md border border-border-subtle bg-surface-base p-3">
-                    <dt className="text-xs text-text-muted">Active sessions</dt>
-                    <dd className="mt-0.5 text-lg font-semibold tabular-nums text-text-primary">
-                      {audit.data.activeSessions}
-                    </dd>
-                  </div>
-                  <div className="rounded-md border border-border-subtle bg-surface-base p-3">
-                    <dt className="text-xs text-text-muted">Accepted logins</dt>
-                    <dd className="mt-0.5 text-lg font-semibold tabular-nums text-text-primary">
-                      {audit.data.accepted}
-                    </dd>
-                  </div>
-                  <div className="rounded-md border border-border-subtle bg-surface-base p-3">
-                    <dt className="text-xs text-text-muted">Failed logins</dt>
-                    <dd className="mt-0.5 text-lg font-semibold tabular-nums text-text-primary">
-                      {audit.data.failed}
-                    </dd>
-                  </div>
-                </dl>
-
-                <div className="flex flex-wrap items-center gap-2 text-xs leading-relaxed text-text-muted">
-                  <Badge variant={audit.data.alert.triggered ? 'error' : 'running'}>
-                    {audit.data.alert.triggered
-                      ? 'Failed-login alert triggered'
-                      : 'Failed-login alert normal'}
-                  </Badge>
-                  <span>
-                    {audit.data.alert.triggered
-                      ? `${audit.data.failed} failed login${audit.data.failed === 1 ? '' : 's'} reached the alert threshold of ${audit.data.alert.threshold}.`
-                      : `Below the failed-login alert threshold of ${audit.data.alert.threshold}.`}
-                  </span>
-                </div>
-
-                <p className="text-xs leading-relaxed text-text-muted">
-                  Checked {formatTime(audit.data.checkedAt)}. Audit reads are recorded in the control-plane
-                  audit log.
-                </p>
-
-                {audit.data.logAvailable ? null : (
-                  <Alert variant="warn" title="Guest sshd auth log unavailable" icon={null}>
-                    Accepted, failed, and recent events could not be read from the guest auth log; the
-                    active session count is still reported. Verify{' '}
-                    <code className="font-mono">sshd</code> auth logging in the guest image.
-                  </Alert>
-                )}
-
-                <div className="space-y-2">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h4 className="text-xs font-medium text-text-primary">Recent authentication events</h4>
-                    {audit.data.recent.length > 0 ? (
-                      <span className="text-xs text-text-muted">
-                        {audit.data.recent.length > SHOWN_SSH_AUDIT_EVENTS
-                          ? `Latest ${SHOWN_SSH_AUDIT_EVENTS} of ${audit.data.recent.length} events`
-                          : `${audit.data.recent.length} event${audit.data.recent.length === 1 ? '' : 's'} in the log tail`}
-                      </span>
-                    ) : null}
-                  </div>
-                  {audit.data.recent.length === 0 ? (
-                    <EmptyState
-                      icon={ShieldCheck}
-                      title="No SSH authentication events recorded yet"
-                      description="Accepted and failed guest sshd logins appear here after the next SSH attempt."
-                      className="py-6"
-                    />
-                  ) : (
-                    <ul
-                      aria-label="Recent SSH authentication events"
-                      className="divide-y divide-border-subtle"
-                    >
-                      {shownAuditEvents.map((event, index) => (
-                        <li
-                          key={`${event.event}-${event.user ?? 'unknown'}-${event.source ?? 'unknown'}-${index}`}
-                          className="flex flex-col gap-1 py-2 first:pt-0 last:pb-0"
-                        >
-                          <div className="flex flex-wrap items-center gap-2">
-                            <Badge variant={event.event === 'accepted' ? 'running' : 'error'}>
-                              {event.event === 'accepted' ? 'Accepted' : 'Failed'}
-                            </Badge>
-                            <span className="font-mono text-xs text-text-primary">
-                              {event.user ?? 'unknown user'}
-                            </span>
-                            {event.source === null ? null : (
-                              <span className="text-xs text-text-muted">
-                                from <span className="font-mono">{event.source}</span>
-                              </span>
-                            )}
-                          </div>
-                          {event.fingerprint === null && event.reason === null ? null : (
-                            <p className="break-all text-xs leading-relaxed text-text-muted">
-                              {event.fingerprint === null ? null : (
-                                <>
-                                  Key{' '}
-                                  <span className="font-mono text-text-secondary">{event.fingerprint}</span>
-                                </>
-                              )}
-                              {event.fingerprint !== null && event.reason !== null ? ' · ' : null}
-                              {event.reason === null ? null : (
-                                <>
-                                  Reason{' '}
-                                  <span className="font-mono text-text-secondary">{event.reason}</span>
-                                </>
-                              )}
-                            </p>
-                          )}
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                </div>
-              </>
-            )}
-          </div>
-        </div>
-      </section>
-
-      <section
-        aria-label="SSH access tokens"
-        className="rounded-lg border border-border-default bg-surface-base"
-      >
-        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border-subtle px-4 py-3.5">
-          <div className="min-w-0 space-y-1">
-            <h2 className="flex items-center gap-2 text-sm font-semibold text-text-primary">
-              <Terminal className="size-4 text-text-muted" aria-hidden />
-              SSH tokens
-            </h2>
-            <p className="text-xs leading-relaxed text-text-muted">
-              Short-lived access grants. Minting a token returns a one-time OpenSSH private key that the
-              control plane adds to the guest's authorized_keys for the grant's lifetime; the private key is
-              shown only once. Prefer{' '}
-              <code className="font-mono">corevelos sandbox ssh {sandboxId}</code>, which mints, uses, and
-              revokes its own key. Expiry blocks new logins but leaves open sessions running; revoking a
-              grant removes its key and terminates active SSH sessions.
-            </p>
           </div>
           <Button
             size="xs"
@@ -793,9 +586,9 @@ export function SshAccessPanel({
             <Trash2 />
             Revoke all
           </Button>
-        </div>
+        </header>
 
-        <div className="space-y-4 p-4">
+        <div className="flex flex-col gap-4 p-4 sm:p-5">
           {tokenError !== null ? <ErrorAlert failure={tokenError} /> : null}
 
           {mintedToken !== null ? (
@@ -807,13 +600,13 @@ export function SshAccessPanel({
           ) : null}
 
           <form
-            className="flex flex-col gap-3 rounded-md border border-border-subtle p-3 sm:flex-row sm:items-end"
+            className="flex flex-col gap-3 rounded-lg border border-border-subtle bg-surface-base p-3 sm:flex-row sm:items-end"
             onSubmit={(event) => {
               event.preventDefault()
               if (!mintToken.isPending) submitToken()
             }}
           >
-            <Field className="min-w-0 flex-1" label="Label (optional)" hint="Only shown in this console.">
+            <Field className="min-w-0 flex-1" label="Label (optional)">
               {(control) => (
                 <Input
                   {...control}
@@ -843,10 +636,11 @@ export function SshAccessPanel({
             <Button
               type="submit"
               variant="primary"
+              className="w-full sm:w-auto"
               loading={mintToken.isPending}
               disabled={sshUnavailable}
             >
-              <Plus />
+              {mintToken.isPending ? null : <Plus />}
               Mint token
             </Button>
           </form>
@@ -862,15 +656,15 @@ export function SshAccessPanel({
             <EmptyState
               icon={Terminal}
               title="No SSH tokens yet"
-              description="Mint a short-lived token to issue a one-time private key grant for SSH access."
-              className="py-8"
+              description="Mint a token to get a one-time private key."
+              className="py-6"
             />
           ) : (
-            <ul className="divide-y divide-border-subtle">
+            <ul className="divide-y divide-border-subtle overflow-hidden rounded-lg border border-border-subtle bg-surface-base">
               {tokenItems.map((item) => (
                 <li
                   key={item.id}
-                  className="flex flex-col gap-3 py-3 first:pt-0 last:pb-0 sm:flex-row sm:items-center sm:justify-between"
+                  className="flex flex-col gap-2.5 px-3 py-3 sm:flex-row sm:items-center sm:justify-between"
                 >
                   <div className="min-w-0 space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
@@ -879,44 +673,52 @@ export function SshAccessPanel({
                       </span>
                       <GrantStatus record={item} />
                     </div>
-                    <p className="text-xs leading-relaxed text-text-muted">
-                      Created {formatTime(item.createdAt)} · Expires {formatTime(item.expiresAt)} · Last used{' '}
-                      {formatTime(item.lastUsedAt)}
+                    <p className="text-[11px] leading-relaxed text-text-muted">
+                      Created {formatTime(item.createdAt)} · Expires {formatTime(item.expiresAt)} · Last
+                      used {formatTime(item.lastUsedAt)}
                     </p>
                   </div>
                   <Button
                     size="xs"
-                    variant="outline"
+                    variant="ghost"
+                    className="self-start text-text-muted hover:text-state-error sm:self-auto"
                     disabled={revokeToken.isPending && revokeToken.variables === item.id}
                     loading={revokeToken.isPending && revokeToken.variables === item.id}
                     onClick={() => revokeToken.mutate(item.id)}
                   >
-                    <Trash2 />
+                    {revokeToken.isPending && revokeToken.variables === item.id ? null : <Trash2 />}
                     Revoke
                   </Button>
                 </li>
               ))}
             </ul>
           )}
+
+          <p className="text-xs text-text-faint">
+            Expiry blocks new logins but leaves open sessions running; revoking a grant removes its
+            key and terminates active SSH sessions.
+          </p>
         </div>
       </section>
 
       <section
         aria-label="SSH public keys"
-        className="rounded-lg border border-border-default bg-surface-base"
+        className="rounded-xl border border-border-default bg-secondary-bg"
       >
-        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border-subtle px-4 py-3.5">
-          <div className="min-w-0 space-y-1">
-            <h2 className="flex items-center gap-2 text-sm font-semibold text-text-primary">
-              <KeyRound className="size-4 text-text-muted" aria-hidden />
-              SSH public keys
-            </h2>
-            <p className="text-xs leading-relaxed text-text-muted">
-              Authorize your own OpenSSH public keys for this sandbox. The control plane adds them to the
-              guest's authorized_keys; connect with your matching private key using the ProxyCommand below.
-              Private keys never leave your machine. Expiry blocks new logins but leaves open sessions
-              running; revoking a key removes it and terminates active SSH sessions.
-            </p>
+        <header className="flex flex-wrap items-start justify-between gap-3 border-b border-border-subtle px-4 py-3.5 sm:px-5">
+          <div className="flex min-w-0 items-start gap-2.5">
+            <span
+              className="flex size-8 shrink-0 items-center justify-center rounded-md border border-border-subtle bg-surface-base text-text-muted"
+              aria-hidden
+            >
+              <KeyRound className="size-4" />
+            </span>
+            <div className="min-w-0">
+              <h2 className="text-sm font-semibold text-text-primary">SSH public keys</h2>
+              <p className="mt-0.5 text-xs text-text-muted">
+                Bring your own key and connect with your matching private key.
+              </p>
+            </div>
           </div>
           <Button
             size="xs"
@@ -927,9 +729,9 @@ export function SshAccessPanel({
             <Trash2 />
             Revoke all
           </Button>
-        </div>
+        </header>
 
-        <div className="space-y-4 p-4">
+        <div className="flex flex-col gap-4 p-4 sm:p-5">
           {keyError !== null ? <ErrorAlert failure={keyError} /> : null}
 
           {createdKey !== null ? (
@@ -937,14 +739,14 @@ export function SshAccessPanel({
           ) : null}
 
           <form
-            className="space-y-3 rounded-md border border-border-subtle p-3"
+            className="flex flex-col gap-3 rounded-lg border border-border-subtle bg-surface-base p-3"
             onSubmit={(event) => {
               event.preventDefault()
               if (!authorizeKey.isPending) submitKey()
             }}
           >
             <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_10rem]">
-              <Field label="Label (optional)" hint="Only shown in this console.">
+              <Field label="Label (optional)">
                 {(control) => (
                   <Input
                     {...control}
@@ -975,7 +777,7 @@ export function SshAccessPanel({
             <Field
               required
               label="OpenSSH public key"
-              hint="Paste a public key line such as ssh-ed25519 AAAA… Do not paste a private key."
+              hint="Public key line only — never paste a private key."
             >
               {(control) => (
                 <Textarea
@@ -991,10 +793,11 @@ export function SshAccessPanel({
             <Button
               type="submit"
               variant="primary"
+              className="w-full sm:w-auto"
               loading={authorizeKey.isPending}
               disabled={sshUnavailable}
             >
-              <Plus />
+              {authorizeKey.isPending ? null : <Plus />}
               Authorize key
             </Button>
           </form>
@@ -1010,15 +813,15 @@ export function SshAccessPanel({
             <EmptyState
               icon={Fingerprint}
               title="No SSH public keys authorized"
-              description="Add an OpenSSH public key above to sign in over WebSocket with your own private key."
-              className="py-8"
+              description="Add a public key to sign in with your own private key."
+              className="py-6"
             />
           ) : (
-            <ul className="divide-y divide-border-subtle">
+            <ul className="divide-y divide-border-subtle overflow-hidden rounded-lg border border-border-subtle bg-surface-base">
               {keyItems.map((item) => (
                 <li
                   key={item.id}
-                  className="flex flex-col gap-3 py-3 first:pt-0 last:pb-0 sm:flex-row sm:items-center sm:justify-between"
+                  className="flex flex-col gap-2.5 px-3 py-3 sm:flex-row sm:items-center sm:justify-between"
                 >
                   <div className="min-w-0 space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
@@ -1027,26 +830,309 @@ export function SshAccessPanel({
                       </span>
                       <GrantStatus record={item} />
                     </div>
-                    <p className="break-all font-mono text-xs text-text-secondary">{item.fingerprint}</p>
-                    <p className="text-xs leading-relaxed text-text-muted">
-                      Added {formatTime(item.createdAt)} · Expires {formatTime(item.expiresAt)} · Last used{' '}
-                      {formatTime(item.lastUsedAt)}
+                    <p className="font-mono text-[11px] break-all text-text-secondary">
+                      {item.fingerprint}
+                    </p>
+                    <p className="text-[11px] leading-relaxed text-text-muted">
+                      Added {formatTime(item.createdAt)} · Expires {formatTime(item.expiresAt)} · Last
+                      used {formatTime(item.lastUsedAt)}
                     </p>
                   </div>
                   <Button
                     size="xs"
-                    variant="outline"
+                    variant="ghost"
+                    className="self-start text-text-muted hover:text-state-error sm:self-auto"
                     disabled={revokeKey.isPending && revokeKey.variables === item.id}
                     loading={revokeKey.isPending && revokeKey.variables === item.id}
                     onClick={() => revokeKey.mutate(item.id)}
                   >
-                    <Trash2 />
+                    {revokeKey.isPending && revokeKey.variables === item.id ? null : <Trash2 />}
                     Revoke
                   </Button>
                 </li>
               ))}
             </ul>
           )}
+
+          <p className="text-xs text-text-faint">
+            Expiry blocks new logins but leaves open sessions running; revoking a key removes it and
+            terminates active SSH sessions.
+          </p>
+        </div>
+      </section>
+
+      <section
+        aria-label="SSH access and audit"
+        className="rounded-xl border border-border-default bg-secondary-bg"
+      >
+        <header className="flex flex-wrap items-start justify-between gap-3 border-b border-border-subtle px-4 py-3.5 sm:px-5">
+          <div className="flex min-w-0 items-start gap-2.5">
+            <span
+              className="flex size-8 shrink-0 items-center justify-center rounded-md border border-border-subtle bg-surface-base text-text-muted"
+              aria-hidden
+            >
+              <ShieldCheck className="size-4" />
+            </span>
+            <div className="min-w-0">
+              <h2 className="text-sm font-semibold text-text-primary">SSH access &amp; audit</h2>
+              <p className="mt-0.5 text-xs text-text-muted">
+                Guest account, hardening, and recent sshd logins.
+              </p>
+            </div>
+          </div>
+          <Button
+            size="xs"
+            variant="outline"
+            disabled={!auditEnabled}
+            loading={auditEnabled && audit.isFetching}
+            onClick={invalidateAudit}
+          >
+            {auditEnabled && audit.isFetching ? null : <RefreshCw />}
+            Refresh
+          </Button>
+        </header>
+
+        <div className="flex flex-col gap-4 p-4 sm:p-5">
+          {hasAccount ? (
+            <div className="flex flex-col gap-3">
+              <dl className="grid gap-3 rounded-lg border border-border-subtle bg-surface-base p-3 sm:grid-cols-2">
+                <div className="min-w-0 space-y-1">
+                  <dt className="text-xs text-text-faint">Guest SSH account</dt>
+                  <dd className="flex flex-wrap items-center gap-2">
+                    <span className="font-mono text-sm text-text-primary">{accountName}</span>
+                    <Badge variant={accountIsRoot ? 'neutral' : 'info'}>
+                      {accountIsRoot ? 'root · key-only' : 'non-root · passwordless sudo'}
+                    </Badge>
+                  </dd>
+                </div>
+                <div className="min-w-0 space-y-1">
+                  <dt className="text-xs text-text-faint">Authorized keys path</dt>
+                  <dd className="font-mono text-xs break-all text-text-secondary">
+                    {authorizedKeysPath}
+                  </dd>
+                </div>
+              </dl>
+
+              <details className="group rounded-lg border border-border-subtle bg-surface-base">
+                <summary className="flex cursor-pointer list-none items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium text-text-secondary transition-colors select-none hover:text-text-primary [&::-webkit-details-marker]:hidden">
+                  Account &amp; hardening details
+                  <ChevronDown
+                    className="ml-auto size-3.5 shrink-0 text-text-faint transition-transform group-open:rotate-180"
+                    aria-hidden
+                  />
+                </summary>
+                <div className="flex flex-col gap-3 border-t border-border-subtle px-3 py-3">
+                  <p className="text-xs leading-relaxed text-text-muted">
+                    {accountIsRoot ? (
+                      <>
+                        You sign in to the guest as{' '}
+                        <span className="font-mono text-text-primary">root</span> in root key-only mode.
+                        The managed cloud instead provisions the non-root{' '}
+                        <span className="font-mono text-text-primary">corevelos</span> account with
+                        passwordless sudo and root key login disabled.
+                      </>
+                    ) : (
+                      <>
+                        You sign in to the guest as the non-root{' '}
+                        <span className="font-mono text-text-primary">{accountName}</span> account. The
+                        control plane provisions this Linux user on the first SSH grant with passwordless
+                        sudo and disables root SSH login in the guest.
+                      </>
+                    )}
+                  </p>
+                  <div className="space-y-1">
+                    <h4 className="text-xs font-medium text-text-primary">Hardening</h4>
+                    <ul className="list-disc space-y-1 pl-4 text-xs leading-relaxed text-text-muted marker:text-text-faint">
+                      <li>
+                        Key-only authentication: no guest Linux password login and no PAM authentication.
+                      </li>
+                      {accountIsRoot ? (
+                        <>
+                          <li>
+                            Root key-only mode:{' '}
+                            <code className="font-mono">PermitRootLogin prohibit-password</code> accepts
+                            authorized keys only.
+                          </li>
+                          <li>
+                            sshd rate limits (<code className="font-mono">MaxAuthTries 3</code>,{' '}
+                            <code className="font-mono">LoginGraceTime 20</code>, and{' '}
+                            <code className="font-mono">MaxStartups 10:30:60</code>) apply in non-root
+                            mode.
+                          </li>
+                        </>
+                      ) : (
+                        <>
+                          <li>
+                            Root login is disabled in the guest sshd (
+                            <code className="font-mono">PermitRootLogin no</code>).
+                          </li>
+                          <li>
+                            sshd applies <code className="font-mono">MaxAuthTries 3</code>,{' '}
+                            <code className="font-mono">LoginGraceTime 20</code>, and{' '}
+                            <code className="font-mono">MaxStartups 10:30:60</code> where the image leaves
+                            them unset.
+                          </li>
+                        </>
+                      )}
+                      <li>
+                        Host identity: the first SSH grant rotates the guest to a unique per-sandbox host
+                        key. Pin a grant&apos;s <code className="font-mono">hostKey</code> in{' '}
+                        <code className="font-mono">known_hosts</code> as{' '}
+                        <code className="font-mono">{'<sandboxId> <hostKey>'}</code>.
+                      </li>
+                    </ul>
+                  </div>
+                </div>
+              </details>
+            </div>
+          ) : null}
+
+          <div
+            className={cn(
+              'flex flex-col gap-3',
+              hasAccount && 'border-t border-border-subtle pt-4',
+            )}
+          >
+            <h3 className="text-sm font-medium text-text-primary">Authentication audit</h3>
+
+            {sshUnavailable ? (
+              <Alert variant="neutral" title="SSH audit unavailable" icon={null}>
+                SSH-over-WebSocket access is not enabled on this deployment.
+              </Alert>
+            ) : paused ? (
+              <Alert variant="warn" title="Audit unavailable while paused" icon={null}>
+                Resume this machine to read active SSH sessions and recent authentication events.
+              </Alert>
+            ) : sshAccess === undefined ? (
+              tokens.isPending || keys.isPending ? (
+                <SshAuditSkeleton />
+              ) : (
+                <Alert variant="neutral" title="SSH audit unavailable" icon={null}>
+                  Guest SSH access metadata could not be read for this sandbox.
+                </Alert>
+              )
+            ) : audit.isPending ? (
+              <SshAuditSkeleton />
+            ) : audit.isError ? (
+              <ErrorAlert error={audit.error} title="Could not load SSH audit" />
+            ) : (
+              <>
+                <dl className="grid gap-2 sm:grid-cols-3">
+                  <div className="rounded-lg border border-border-subtle bg-surface-base p-3">
+                    <dt className="text-xs text-text-faint">Active sessions</dt>
+                    <dd className="mt-0.5 text-lg font-semibold tabular-nums text-text-primary">
+                      {audit.data.activeSessions}
+                    </dd>
+                  </div>
+                  <div className="rounded-lg border border-border-subtle bg-surface-base p-3">
+                    <dt className="text-xs text-text-faint">Accepted logins</dt>
+                    <dd className="mt-0.5 text-lg font-semibold tabular-nums text-text-primary">
+                      {audit.data.accepted}
+                    </dd>
+                  </div>
+                  <div className="rounded-lg border border-border-subtle bg-surface-base p-3">
+                    <dt className="text-xs text-text-faint">Failed logins</dt>
+                    <dd className="mt-0.5 text-lg font-semibold tabular-nums text-text-primary">
+                      {audit.data.failed}
+                    </dd>
+                  </div>
+                </dl>
+
+                <div className="flex flex-wrap items-center gap-2 text-xs leading-relaxed text-text-muted">
+                  <Badge variant={audit.data.alert.triggered ? 'error' : 'running'}>
+                    {audit.data.alert.triggered
+                      ? 'Failed-login alert triggered'
+                      : 'Failed-login alert normal'}
+                  </Badge>
+                  <span>
+                    {audit.data.alert.triggered
+                      ? `${audit.data.failed} failed login${audit.data.failed === 1 ? '' : 's'} reached the alert threshold of ${audit.data.alert.threshold}.`
+                      : `Below the failed-login alert threshold of ${audit.data.alert.threshold}.`}
+                  </span>
+                </div>
+
+                <p className="text-xs text-text-muted">Checked {formatTime(audit.data.checkedAt)}.</p>
+
+                {audit.data.logAvailable ? null : (
+                  <Alert variant="warn" title="Guest sshd auth log unavailable" icon={null}>
+                    Accepted, failed, and recent events could not be read from the guest auth log; the
+                    active session count is still reported. Verify{' '}
+                    <code className="font-mono">sshd</code> auth logging in the guest image.
+                  </Alert>
+                )}
+
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h4 className="text-xs font-medium text-text-primary">
+                      Recent authentication events
+                    </h4>
+                    {audit.data.recent.length > 0 ? (
+                      <span className="text-xs text-text-muted">
+                        {audit.data.recent.length > SHOWN_SSH_AUDIT_EVENTS
+                          ? `Latest ${SHOWN_SSH_AUDIT_EVENTS} of ${audit.data.recent.length} events`
+                          : `${audit.data.recent.length} event${audit.data.recent.length === 1 ? '' : 's'} in the log tail`}
+                      </span>
+                    ) : null}
+                  </div>
+                  {audit.data.recent.length === 0 ? (
+                    <EmptyState
+                      icon={ShieldCheck}
+                      title="No SSH authentication events recorded yet"
+                      description="Accepted and failed sshd logins appear here after the next SSH attempt."
+                      className="py-5"
+                    />
+                  ) : (
+                    <ul
+                      aria-label="Recent SSH authentication events"
+                      className="divide-y divide-border-subtle overflow-hidden rounded-lg border border-border-subtle bg-surface-base"
+                    >
+                      {shownAuditEvents.map((event, index) => (
+                        <li
+                          key={`${event.event}-${event.user ?? 'unknown'}-${event.source ?? 'unknown'}-${index}`}
+                          className="flex flex-col gap-1 px-3 py-2.5"
+                        >
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Badge variant={event.event === 'accepted' ? 'running' : 'error'}>
+                              {event.event === 'accepted' ? 'Accepted' : 'Failed'}
+                            </Badge>
+                            <span className="font-mono text-xs text-text-primary">
+                              {event.user ?? 'unknown user'}
+                            </span>
+                            {event.source === null ? null : (
+                              <span className="text-xs text-text-muted">
+                                from <span className="font-mono">{event.source}</span>
+                              </span>
+                            )}
+                          </div>
+                          {event.fingerprint === null && event.reason === null ? null : (
+                            <p className="text-xs leading-relaxed break-all text-text-muted">
+                              {event.fingerprint === null ? null : (
+                                <>
+                                  Key{' '}
+                                  <span className="font-mono text-text-secondary">
+                                    {event.fingerprint}
+                                  </span>
+                                </>
+                              )}
+                              {event.fingerprint !== null && event.reason !== null ? ' · ' : null}
+                              {event.reason === null ? null : (
+                                <>
+                                  Reason{' '}
+                                  <span className="font-mono text-text-secondary">
+                                    {event.reason}
+                                  </span>
+                                </>
+                              )}
+                            </p>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              </>
+            )}
+          </div>
         </div>
       </section>
 

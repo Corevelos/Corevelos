@@ -1,6 +1,6 @@
 import type { ExecutionResult, RunCodeLanguage, RunCodeResponse } from '@corevelos/contract'
 import Editor, { type OnMount } from '@monaco-editor/react'
-import { CirclePlay, Download, Eraser, RefreshCw, ShieldAlert, TriangleAlert } from 'lucide-react'
+import { Download, Eraser, RefreshCw, ShieldAlert, TriangleAlert } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 
 import { Alert } from '../../components/ui/alert'
@@ -8,7 +8,6 @@ import { Badge } from '../../components/ui/badge'
 import { Button } from '../../components/ui/button'
 import { toolbarControlClassName } from '../../components/ui/control-styles'
 import { CodeBlock } from '../../components/ui/code-block'
-import { Kbd } from '../../components/ui/kbd'
 import {
   Select,
   SelectContent,
@@ -215,15 +214,21 @@ function LogStream({ lines, variant }: { lines: readonly string[]; variant: 'std
   )
 }
 
+function runSummary(run: RunCodeResponse): string {
+  const parts: string[] = []
+  if (run.executionCount !== undefined) parts.push(`In [${run.executionCount}]`)
+  parts.push(formatDuration(run.durationMs))
+  parts.push(
+    run.results.length === 0
+      ? 'No display output'
+      : `${run.results.length} result${run.results.length === 1 ? '' : 's'}`,
+  )
+  return parts.join(' · ')
+}
+
 function RunOutput({ run, runId }: { run: RunCodeResponse; runId: number }) {
   return (
     <div className="flex flex-col gap-2.5">
-      <p className="text-xs text-text-faint">
-        {run.executionCount === undefined ? '' : `In [${run.executionCount}] · `}
-        {formatDuration(run.durationMs)}
-        {run.results.length === 0 ? ' · no display output' : ` · ${run.results.length} display payload${run.results.length === 1 ? '' : 's'}`}
-      </p>
-
       {run.error === undefined ? null : (
         <Alert variant="danger" title={`${run.error.name}: ${run.error.value}`}>
           <CodeBlock wrap className="mt-1 bg-transparent ring-0" copyValue={run.error.traceback}>
@@ -281,12 +286,20 @@ export function RunnerPanel({ sandboxId, paused }: { sandboxId: string; paused: 
 
   const capability = capabilityById('sandbox.code')
   const detectionError = languages.isError ? describeError(languages.error) : null
+  const silentRun =
+    run !== null &&
+    run.response.error === undefined &&
+    run.response.logs.stdout.length === 0 &&
+    run.response.logs.stderr.length === 0 &&
+    run.response.results.length === 0
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className={workspaceToolbarClassName}>
+      <div className={cn(workspaceToolbarClassName, 'gap-2 px-3')}>
         {selected !== null && available?.length === 1 ? (
-          <span className="text-sm font-medium text-text-primary">{LANGUAGES[selected].label}</span>
+          <span className="inline-flex h-8 items-center rounded-md border border-border-default bg-secondary-bg px-2.5 text-xs font-medium text-text-primary">
+            {LANGUAGES[selected].label}
+          </span>
         ) : selected !== null ? (
           <Select
             value={selected}
@@ -320,6 +333,7 @@ export function RunnerPanel({ sandboxId, paused }: { sandboxId: string; paused: 
             size="icon-xs"
             className={toolbarControlClassName}
             aria-label="Refresh code languages"
+            aria-busy={languages.isFetching || undefined}
             disabled={paused || languages.isFetching || execute.isPending}
             onClick={() => void languages.refetch()}
           >
@@ -329,28 +343,14 @@ export function RunnerPanel({ sandboxId, paused }: { sandboxId: string; paused: 
 
         <Button
           variant="primary"
-          size="xs"
+          size="sm"
+          className="ml-auto"
           loading={execute.isPending}
           disabled={paused || languages.isFetching || selected === null || code.trim() === ''}
           onClick={() => runRef.current()}
         >
-          <CirclePlay />
           Run
-          <Kbd className="ml-1">⌘↵</Kbd>
         </Button>
-
-        {run === null ? null : (
-          <Button variant="ghost" size="xs" className={toolbarControlClassName} onClick={() => setRunState(null)}>
-            <Eraser />
-            Clear output
-          </Button>
-        )}
-
-        <p className="ml-auto text-xs text-text-faint">
-          {selected === null ? 'Languages depend on this machine’s code interpreter' : available?.length === 1 && selected === 'python'
-            ? 'Python kernel · use Terminal for shell commands'
-            : 'Stateful kernel · variables persist between runs'}
-        </p>
       </div>
 
       {paused ? (
@@ -362,13 +362,13 @@ export function RunnerPanel({ sandboxId, paused }: { sandboxId: string; paused: 
       ) : null}
 
       {!paused && languages.isError ? (
-        <div className="px-4 pt-3">
+        <div className="px-3 pt-3">
           <Alert variant="warn" title="Could not check code languages">
             {detectionError?.hint ?? detectionError?.title} Use Refresh code languages to retry.
           </Alert>
         </div>
       ) : !paused && available?.length === 0 ? (
-        <div className="px-4 pt-3">
+        <div className="px-3 pt-3">
           <Alert variant="warn" title="No supported code kernel is installed">
             Use Terminal for commands, or create a machine from a template with a code interpreter.
           </Alert>
@@ -376,7 +376,7 @@ export function RunnerPanel({ sandboxId, paused }: { sandboxId: string; paused: 
       ) : null}
 
       <div className="grid min-h-0 flex-1 grid-rows-[minmax(0,2fr)_minmax(0,3fr)] lg:grid-cols-2 lg:grid-rows-1">
-        <div className="relative min-h-0 border-b border-border-subtle lg:border-r lg:border-b-0">
+        <div className="relative min-h-0 border-b border-border-subtle bg-surface-sunken lg:border-r lg:border-b-0">
           <div className="monaco-host">
             <Editor
               path={`runner://${sandboxId}/${language}`}
@@ -402,14 +402,46 @@ export function RunnerPanel({ sandboxId, paused }: { sandboxId: string; paused: 
           </div>
         </div>
 
-        <div className="min-h-0 overflow-y-auto p-3">
-          {run === null ? (
-            <p className="py-8 text-center text-xs text-text-muted">
-              {capability?.behaviour ?? 'Run code to see output here.'}
-            </p>
-          ) : (
-            <RunOutput run={run.response} runId={run.id} />
-          )}
+        <div className="flex min-h-0 flex-col bg-surface-base">
+          <div className="flex min-h-9 shrink-0 items-center justify-between gap-2 border-b border-border-subtle bg-secondary-bg px-3 py-1.5">
+            <div className="flex min-w-0 items-center gap-2">
+              <span className="shrink-0 text-xs font-medium text-text-secondary">Output</span>
+              {run === null ? null : (
+                <span className="min-w-0 truncate font-mono text-[11px] text-text-faint">
+                  {runSummary(run.response)}
+                </span>
+              )}
+            </div>
+            {run === null ? null : (
+              <Button
+                variant="ghost"
+                size="xs"
+                className={toolbarControlClassName}
+                onClick={() => setRunState(null)}
+              >
+                <Eraser />
+                Clear output
+              </Button>
+            )}
+          </div>
+
+          <div className="min-h-0 flex-1 overflow-y-auto p-3">
+            {run === null ? (
+              <div className="flex h-full min-h-40 flex-col items-center justify-center gap-1.5 px-6 py-8 text-center">
+                <p className="text-sm font-medium text-text-secondary">No output yet</p>
+                <p className="max-w-xs text-xs leading-relaxed text-text-muted">
+                  {capability?.behaviour ?? 'Run your code to see output here.'}
+                </p>
+              </div>
+            ) : (
+              <>
+                <RunOutput run={run.response} runId={run.id} />
+                {silentRun ? (
+                  <p className="text-xs text-text-muted">Finished with no output.</p>
+                ) : null}
+              </>
+            )}
+          </div>
         </div>
       </div>
     </div>

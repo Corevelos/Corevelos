@@ -84,4 +84,23 @@ test('Sandbox detail shows the Desktop tab only for the CUA desktop template', a
   const baseHtml = await renderDetail(sandbox('corevelos-base', 'tpl-base', 'sbx-base'))
   assert.doesNotMatch(baseHtml, /Desktop<\/button>/)
   assert.match(baseHtml, /Terminal/)
+  // Template details belong to Overview, not the persistent workspace header.
+  assert.doesNotMatch(baseHtml, /tpl-base/)
+})
+
+test('Sandbox detail orders the workspace tabs with Overview and Terminal first', async () => {
+  const html = await renderDetail(sandbox('corevelos-base', 'tpl-base', 'sbx-base'))
+  const labels = [...html.matchAll(/<button[^>]*role="tab"[^>]*>.*?<\/button>/gs)].map((match) =>
+    match[0].replace(/<[^>]*>/g, '').trim(),
+  )
+  assert.deepEqual(labels.slice(0, 8), [
+    'Overview',
+    'Terminal',
+    'Files',
+    'Snapshots',
+    'Metrics',
+    'Preview',
+    'SSH',
+    'Run code',
+  ])
 })

@@ -36,7 +36,10 @@ function formatUsd(micros: number): string {
   return `$${dollars.toFixed(2)}`
 }
 
-const PRESET_KEYS = ['run_id', 'tenant_id'] as const
+/** The metadata key that unlocks the Runs & Metadata inventory view. */
+export const RUN_METADATA_KEY = 'run_id'
+
+const PRESET_KEYS = [RUN_METADATA_KEY, 'tenant_id'] as const
 
 export interface RunsGroupTableProps {
   projectId?: string
@@ -50,7 +53,7 @@ export interface RunsGroupTableProps {
  */
 export function RunsGroupTable({ projectId, onInspectGroup }: RunsGroupTableProps) {
   const features = useConsoleFeatures()
-  const [groupBy, setGroupBy] = useState<string>('run_id')
+  const [groupBy, setGroupBy] = useState<string>(RUN_METADATA_KEY)
   const [confirmTarget, setConfirmTarget] = useState<SandboxGroupSummary | null>(null)
   const groupsQuery = useSandboxGroups({ groupBy, ...(projectId ? { projectId } : {}), limit: 100 })
   const bulkKill = useBulkKillSandboxes()

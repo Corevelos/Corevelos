@@ -36,6 +36,8 @@ import type { SshAccessServiceConfig, SshGrantKind } from '../ssh/types.js'
 import type {
   BulkKillSandboxesBody,
   BulkKillSandboxesResponse,
+  BulkSandboxActionBody,
+  BulkSandboxActionResponse,
   CreatePreviewTokenBody,
   CreatePreviewTokenResponse,
   CreateSshKeyBody,
@@ -669,6 +671,8 @@ function formatPolicyLifetime(seconds: number): string {
 
 const TEMPLATE_SPEC_CACHE_TTL_MS = 30_000
 const BULK_KILL_CONCURRENCY = 25
+/** Pause/resume/delete batches stay smaller: each item is a heavier lifecycle op. */
+const BULK_ACTION_CONCURRENCY = 10
 
 function isInternalMetadataKey(key: string): boolean {
   return (
@@ -4375,6 +4379,106 @@ export class CubeSandboxService {
       sandboxIds: killedIds,
       failed,
       dryRun: false,
+    }
+  }
+
+  /**
+   * Applies one lifecycle action to an explicit selection of sandboxes.
+   *
+   * Eligibility and ownership are resolved up front against the same accessible
+   * inventory `listSandboxes` serves, so an inaccessible or unknown ID is
+   * reported per-row as `sandbox_not_found` rather than leaking existence or
+   * failing the whole selection. Each surviving target then runs through the
+   * same service primitive as the single-sandbox route (pause admission and
+   * quotas, resume entitlements, kill cleanup), in bounded parallel batches.
+   * Every requested ID ends up in exactly one of `succeededIds` or `failed`.
+   */
+  async bulkActionSandboxes(
+    user: AuthenticatedUser,
+    body: BulkSandboxActionBody,
+  ): Promise<BulkSandboxActionResponse> {
+    const upstream = await this.driver.list()
+    await this.recoverInventory(upstream)
+    this.recoveryComplete = true
+    const upstreamById = new Map(upstream.map((info) => [info.sandboxId, info] as const))
+    const accessible = new Map(
+      (await this.projectResolver.filterAccessible(user, [...this.sandboxes.values()]))
+        .filter((r) => !r.isManagedDatabase && !r.isVelos && !r.isBuilder)
+        .map((r) => [r.sandboxId, r] as const),
+    )
+
+    const targets: SandboxRecord[] = []
+    const failed: BulkSandboxActionResponse['failed'] = []
+    for (const sandboxId of body.sandboxIds) {
+      const record = accessible.get(sandboxId)
+      if (record === undefined || (body.projectId !== undefined && record.projectId !== body.projectId)) {
+        const error = sandboxNotFound(sandboxId)
+        failed.push({ sandboxId, code: error.code, message: error.message })
+        continue
+      }
+      targets.push(record)
+    }
+
+    const succeededIds: string[] = []
+    for (let i = 0; i < targets.length; i += BULK_ACTION_CONCURRENCY) {
+      const batch = targets.slice(i, i + BULK_ACTION_CONCURRENCY)
+      const settled = await Promise.allSettled(
+        batch.map(async (record) => {
+          switch (body.action) {
+            case 'pause': {
+              if (record.isTemplateBuilder) throw conflict('Disposable template build VMs cannot be paused.')
+              if (upstreamById.get(record.sandboxId)?.metadata.corevelosHostedRelease) {
+                throw conflict('Managed release runtimes cannot be paused.')
+              }
+              await this.pauseRecordInternal(record, 'manual', user)
+              break
+            }
+            case 'resume':
+              await this.resume(user, record.sandboxId, {})
+              break
+            case 'delete':
+              await this.killSandbox(user, record.sandboxId)
+              break
+          }
+          return record.sandboxId
+        }),
+      )
+      for (let j = 0; j < settled.length; j += 1) {
+        const result = settled[j]!
+        const target = batch[j]!
+        if (result.status === 'fulfilled') {
+          succeededIds.push(result.value)
+        } else {
+          const error = result.reason
+          failed.push({
+            sandboxId: target.sandboxId,
+            code: error instanceof AppError ? error.code : `${body.action}_failed`,
+            message: error instanceof Error ? error.message : `Failed to ${body.action} sandbox.`,
+          })
+        }
+      }
+    }
+
+    this.audit.record(user, {
+      action: body.action === 'delete' ? 'sandbox.bulk_delete' : `sandbox.bulk_${body.action}`,
+      resourceType: 'sandbox',
+      resourceId: succeededIds[0] ?? 'bulk',
+      details: {
+        action: body.action,
+        requested: body.sandboxIds.length,
+        matched: targets.length,
+        succeeded: succeededIds.length,
+        failed: failed.length,
+      },
+    })
+
+    return {
+      action: body.action,
+      requested: body.sandboxIds.length,
+      matched: targets.length,
+      succeeded: succeededIds.length,
+      succeededIds,
+      failed,
     }
   }
 

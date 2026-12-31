@@ -29,7 +29,6 @@ import { Spinner } from '../components/ui/spinner'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs'
 import { Tooltip } from '../components/ui/tooltip'
 import { FileExplorer } from '../features/sandboxes/file-explorer'
-import { Inspector } from '../features/sandboxes/inspector'
 import { SandboxActionsMenu } from '../features/sandboxes/sandbox-actions'
 import { Lifetime, StateBadge } from '../features/sandboxes/sandbox-state'
 import { SnapshotsPanel } from '../features/sandboxes/snapshots-panel'
@@ -103,16 +102,15 @@ type WorkspaceTab = z.infer<typeof WorkspaceSearchSchema>['tab']
 
 const TABS: readonly { value: WorkspaceTab; label: string; icon: typeof Info }[] = [
   { value: 'overview', label: 'Overview', icon: Info },
-  { value: 'desktop', label: 'Desktop', icon: Monitor },
-  { value: 'metrics', label: 'Metrics', icon: Activity },
   { value: 'terminal', label: 'Terminal', icon: TerminalIcon },
-  { value: 'ssh', label: 'SSH', icon: KeyRound },
   { value: 'files', label: 'Files', icon: FileCode },
-  { value: 'code', label: 'Run code', icon: CirclePlay },
-  { value: 'processes', label: 'Processes', icon: ListTree },
-  { value: 'preview', label: 'Preview', icon: Globe },
   { value: 'snapshots', label: 'Snapshots', icon: Camera },
-  { value: 'inspect', label: 'Details', icon: Info },
+  { value: 'metrics', label: 'Metrics', icon: Activity },
+  { value: 'preview', label: 'Preview', icon: Globe },
+  { value: 'ssh', label: 'SSH', icon: KeyRound },
+  { value: 'code', label: 'Run code', icon: CirclePlay },
+  { value: 'desktop', label: 'Desktop', icon: Monitor },
+  { value: 'processes', label: 'Processes', icon: ListTree },
 ]
 
 /** The explorer's root has to be discovered before the tree can open anywhere. */
@@ -300,9 +298,6 @@ export function SandboxDetailPage({
             <span className="shrink-0"><StateBadge state={sandbox.state} /></span>
           </div>
           <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-text-muted">
-            <span className="min-w-0 truncate" title={sandbox.template}>
-              Template <span className="font-mono text-text-secondary">{sandbox.template}</span>
-            </span>
             <span className="shrink-0"><Lifetime sandbox={sandbox} /></span>
           </div>
         </div>
@@ -367,7 +362,7 @@ export function SandboxDetailPage({
             {/* Resizable rather than fixed: guest paths are long, and how much of one
                 is readable should be the operator's call, not a chosen pixel width. */}
             <Group orientation="horizontal" className="min-h-0 flex-1">
-              <Panel defaultSize="26" minSize="14" collapsible collapsedSize={0}>
+              <Panel defaultSize="27" minSize="18" maxSize="40" collapsible collapsedSize={0}>
                 <div className="h-full min-h-0 overflow-y-auto">
                   <ExplorerPane
                     sandboxId={sandbox.sandboxId}
@@ -379,9 +374,9 @@ export function SandboxDetailPage({
                 </div>
               </Panel>
 
-              <PanelSeparator className="w-px bg-border-subtle transition-colors data-[separator]:hover:bg-border-default" />
+              <PanelSeparator className="relative w-px bg-border-default transition-colors after:absolute after:inset-y-0 after:-right-1 after:-left-1 after:cursor-col-resize hover:bg-border-strong data-[separator]:hover:bg-border-strong" />
 
-              <Panel minSize="30">
+              <Panel minSize="35">
                 <Suspense fallback={<PanelLoading />}>
                   <EditorPanel sandboxId={sandbox.sandboxId} path={file ?? null} />
                 </Suspense>
@@ -425,11 +420,6 @@ export function SandboxDetailPage({
             <SnapshotsPanel sandbox={sandbox} />
           </TabsContent>
 
-          <TabsContent value="inspect" className="min-h-0 flex-1 overflow-y-auto p-4">
-            <div className="mx-auto flex w-full max-w-6xl flex-col gap-4">
-              <Inspector sandbox={sandbox} />
-            </div>
-          </TabsContent>
         </div>
       </Tabs>
     </PageShell>

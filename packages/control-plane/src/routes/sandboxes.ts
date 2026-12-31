@@ -2,6 +2,8 @@ import {
   AttachSandboxVolumeBodySchema,
   BulkKillSandboxesBodySchema,
   BulkKillSandboxesResponseSchema,
+  BulkSandboxActionBodySchema,
+  BulkSandboxActionResponseSchema,
   CreatePreviewTokenBodySchema,
   CreatePreviewTokenResponseSchema,
   CreateSshKeyBodySchema,
@@ -311,6 +313,22 @@ const sandboxRoutes: FastifyPluginAsyncZod<SandboxRoutesOptions> = async (fastif
       },
     },
     async (request) => fastify.sandboxes.bulkKillSandboxes(requireUser(request), request.body),
+  )
+
+  fastify.post(
+    '/bulk',
+    {
+      schema: {
+        tags: TAGS,
+        security: SECURITY,
+        summary: 'Apply a lifecycle action to selected sandboxes',
+        description:
+          'Pauses, resumes, or deletes an explicit list of sandboxes. Each ID is resolved against the caller\'s accessible inventory first; unknown or inaccessible IDs are reported per row in `failed` rather than failing the request. Work runs in bounded parallel batches; every requested ID lands in either `succeededIds` or `failed`, so a client can keep the failed rows selected for retry.',
+        body: BulkSandboxActionBodySchema,
+        response: { 200: BulkSandboxActionResponseSchema, ...ERRORS },
+      },
+    },
+    async (request) => fastify.sandboxes.bulkActionSandboxes(requireUser(request), request.body),
   )
 
   fastify.get(
