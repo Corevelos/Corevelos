@@ -122,6 +122,9 @@ test('Machines inventory keeps a border-only container and hides the Runs & Meta
     assert.doesNotMatch(withoutRuns, /id="applications"[^>]*bg-secondary-bg/)
     assert.doesNotMatch(withoutRuns, /role="tablist"/)
     assert.doesNotMatch(withoutRuns, /Runs &amp; Metadata/)
+    // The inventory count lives in the filter toolbar next to refresh, not in an empty header row.
+    assert.match(withoutRuns, /<section id="applications"[^>]*><div class="shrink-0 border-b border-border-subtle">/)
+    assert.match(withoutRuns, /Search apps and machines[\s\S]*<span class="text-xs text-text-faint tabular-nums">1 item<\/span>[\s\S]*aria-label="Refresh inventory"/)
 
     queryClient.setQueryData(groupsKey, {
       groupBy: 'run_id',

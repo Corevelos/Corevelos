@@ -37,12 +37,15 @@ export function FleetFilters({
   labelError,
   workspace,
   activity,
+  summary,
   onChange,
 }: {
   search: FleetSearch
   labelError: string | undefined
   workspace: boolean
   activity: ReactNode
+  /** Compact result count rendered beside the toolbar actions. */
+  summary?: ReactNode
   onChange: FilterChange
 }) {
   const labels = labelError === undefined ? parseLabelFilters(search.label) : []
@@ -106,7 +109,12 @@ export function FleetFilters({
           />
         </div>
 
-        <div className="ml-auto flex shrink-0 flex-wrap items-center gap-2">{activity}</div>
+        <div className="ml-auto flex shrink-0 flex-wrap items-center gap-2">
+          {summary ? (
+            <span className="text-xs text-text-faint tabular-nums">{summary}</span>
+          ) : null}
+          {activity}
+        </div>
       </div>
 
       {hasFilters ? (

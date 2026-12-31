@@ -635,48 +635,40 @@ function ProjectResources({ search }: { search: MachinesPageSearch }) {
         ) : (
           <>
             <section id="applications" aria-label="Resource inventory" className="min-w-0 scroll-mt-4 overflow-hidden rounded-xl border border-border-subtle">
-            {hasRunTaggedMachines || (!loading && entries.length > 0) ? (
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle px-4 py-2">
-                {hasRunTaggedMachines ? (
-                  <div role="tablist" aria-label="Inventory views" className="inline-flex items-center gap-1 text-xs">
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={inventoryTab === 'machines'}
-                      onClick={() => setInventoryTab('machines')}
-                      className={cn(
-                        'inline-flex min-h-8 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors',
-                        inventoryTab === 'machines'
-                          ? 'border-border-default bg-surface-base text-text-primary'
-                          : 'border-transparent text-text-muted hover:bg-secondary-bg-hover hover:text-text-primary',
-                      )}
-                    >
-                      <Server className="size-3.5" aria-hidden />
-                      Machines
-                    </button>
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={inventoryTab === 'runs'}
-                      onClick={() => setInventoryTab('runs')}
-                      className={cn(
-                        'inline-flex min-h-8 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors',
-                        inventoryTab === 'runs'
-                          ? 'border-border-default bg-surface-base text-text-primary'
-                          : 'border-transparent text-text-muted hover:bg-secondary-bg-hover hover:text-text-primary',
-                      )}
-                    >
-                      <Layers className="size-3.5" aria-hidden />
-                      Runs &amp; Metadata
-                    </button>
-                  </div>
-                ) : null}
-                {!showingRuns && !loading && entries.length > 0 ? (
-                  <span className="ml-auto text-xs text-text-faint tabular-nums">
-                    {entries.length} {entries.length === 1 ? 'item' : 'items'}
-                    {paged || nextToken ? ' on this page' : ''}
-                  </span>
-                ) : null}
+            {hasRunTaggedMachines ? (
+              <div className="flex flex-wrap items-center gap-2 border-b border-border-subtle px-4 py-2">
+                <div role="tablist" aria-label="Inventory views" className="inline-flex items-center gap-1 text-xs">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={inventoryTab === 'machines'}
+                    onClick={() => setInventoryTab('machines')}
+                    className={cn(
+                      'inline-flex min-h-8 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors',
+                      inventoryTab === 'machines'
+                        ? 'border-border-default bg-surface-base text-text-primary'
+                        : 'border-transparent text-text-muted hover:bg-secondary-bg-hover hover:text-text-primary',
+                    )}
+                  >
+                    <Server className="size-3.5" aria-hidden />
+                    Machines
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={inventoryTab === 'runs'}
+                    onClick={() => setInventoryTab('runs')}
+                    className={cn(
+                      'inline-flex min-h-8 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors',
+                      inventoryTab === 'runs'
+                        ? 'border-border-default bg-surface-base text-text-primary'
+                        : 'border-transparent text-text-muted hover:bg-secondary-bg-hover hover:text-text-primary',
+                    )}
+                  >
+                    <Layers className="size-3.5" aria-hidden />
+                    Runs &amp; Metadata
+                  </button>
+                </div>
               </div>
             ) : null}
 
@@ -706,6 +698,9 @@ function ProjectResources({ search }: { search: MachinesPageSearch }) {
               labelError={labelError}
               workspace={workspace}
               activity={activityControls}
+              summary={!loading && entries.length > 0
+                ? `${entries.length} ${entries.length === 1 ? 'item' : 'items'}${paged || nextToken ? ' on this page' : ''}`
+                : undefined}
               onChange={update => {
                 void navigate({
                   search: previous => {

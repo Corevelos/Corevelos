@@ -134,6 +134,20 @@ test('machines toolbar uses a single row with no project menu and an icon-only f
   assert.doesNotMatch(html, /<select|Project scope|Machine status|Machine labels|Active filters|Filtered by/)
 })
 
+test('toolbar summary renders beside the actions instead of creating its own row', () => {
+  const html = renderToStaticMarkup(
+    createElement(FleetFilters, {
+      search: {},
+      labelError: undefined,
+      workspace: true,
+      activity: createElement('span', null, 'Refresh inventory'),
+      summary: '1 item',
+      onChange: () => {},
+    }),
+  )
+  assert.match(html, /Search machines[\s\S]*<span class="text-xs text-text-faint tabular-nums">1 item<\/span>[\s\S]*Refresh inventory/)
+})
+
 test('active status and label filters surface a combined count on the icon trigger and removable chips', () => {
   const html = renderToStaticMarkup(
     createElement(FleetFilters, {
