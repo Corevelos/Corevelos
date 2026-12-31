@@ -186,8 +186,6 @@ jobs:
     permissions:
       contents: read
       packages: write
-      id-token: write
-      attestations: write
     strategy:
       fail-fast: false
       matrix:
@@ -282,6 +280,7 @@ jobs:
         id: push
         if: needs.discover.outputs.should_push == 'true'
         env:
+          IMAGE: ${{ steps.meta.outputs.image }}
           PRIMARY: ${{ steps.meta.outputs.primary_tag }}
           SHA_TAG: ${{ steps.meta.outputs.sha_tag }}
           LATEST_TAG: ${{ steps.meta.outputs.latest_tag }}
@@ -300,16 +299,20 @@ jobs:
             echo "FAIL: Could not resolve pushed RepoDigest for ${PRIMARY}" >&2
             exit 1
           fi
+          mkdir -p "$RUNNER_TEMP/provenance"
+          printf '%s\n' "$IMAGE" > "$RUNNER_TEMP/provenance/image.txt"
+          printf '%s\n' "$DIGEST" > "$RUNNER_TEMP/provenance/digest.txt"
           printf 'digest=%s\n' "$DIGEST" >> "$GITHUB_OUTPUT"
           echo "Pushed ${PRIMARY}@${DIGEST}"
 
-      - name: Attest SLSA build provenance
+      - name: Upload image digest metadata for isolated attestation
         if: needs.discover.outputs.should_push == 'true'
-        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          subject-name: ${{ steps.meta.outputs.image }}
-          subject-digest: ${{ steps.push.outputs.digest }}
-          push-to-registry: true
+          name: template-image-meta-${{ matrix.slug }}
+          path: ${{ runner.temp }}/provenance/
+          retention-days: 7
+          if-no-files-found: error
 
       - name: Write template registration summary
         if: needs.discover.outputs.should_push == 'true'
@@ -349,3 +352,24 @@ jobs:
             printf '  --probe %s --probe-path %s\n' "$PROBE_PORT" "$PROBE_PATH"
             printf '```\n'
           } >> "$GITHUB_STEP_SUMMARY"
+
+  attest-sign:
+    name: Attest & Sign (${{ matrix.slug }})
+    needs:
+      - discover
+      - build-verify-publish
+    if: needs.discover.outputs.should_push == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJson(needs.discover.outputs.matrix) }}
+    permissions:
+      actions: read
+      attestations: write
+      contents: read
+      id-token: write
+      packages: write
+    uses: ./.github/workflows/attest-sign-image.yml
+    with:
+      meta-artifact: template-image-meta-${{ matrix.slug }}
+      artifact-name: template-sbom-${{ matrix.slug }}

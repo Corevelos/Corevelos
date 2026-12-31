@@ -1,0 +1,130 @@
+name: Attest, SBOM and Sign Container Image
+
+on:
+  workflow_call:
+    inputs:
+      image:
+        description: "Fully-qualified OCI image name without tag or digest (e.g. ghcr.io/corevelos/corevelos)"
+        required: false
+        type: string
+        default: ""
+      digest:
+        description: "Immutable image digest (sha256:...)"
+        required: false
+        type: string
+        default: ""
+      meta-artifact:
+        description: "Artifact name containing image.txt and digest.txt from the build job"
+        required: false
+        type: string
+        default: ""
+      artifact-name:
+        description: "Name for the uploaded CycloneDX SBOM artifact"
+        required: true
+        type: string
+
+permissions: read-all
+
+jobs:
+  attest-sign:
+    name: Isolated Attestation and Signing
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      actions: read
+      attestations: write
+      contents: read
+      id-token: write
+      packages: write
+    steps:
+      - name: Download build metadata artifact
+        if: inputs.meta-artifact != ''
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ${{ inputs.meta-artifact }}
+          path: .provenance
+
+      - name: Resolve immutable image subject
+        id: subject
+        env:
+          INPUT_IMAGE: ${{ inputs.image }}
+          INPUT_DIGEST: ${{ inputs.digest }}
+        run: |
+          set -euo pipefail
+          if [ -n "$INPUT_IMAGE" ] && [ -n "$INPUT_DIGEST" ]; then
+            image="$INPUT_IMAGE"
+            digest="$INPUT_DIGEST"
+          else
+            test -s .provenance/image.txt
+            test -s .provenance/digest.txt
+            image="$(cat .provenance/image.txt)"
+            digest="$(cat .provenance/digest.txt)"
+          fi
+          case "$image" in
+            ghcr.io/*/*) ;;
+            *) echo "Refusing non-GHCR image reference: $image" >&2; exit 1 ;;
+          esac
+          case "$digest" in
+            sha256:[0-9a-f]*) ;;
+            *) echo "Invalid image digest: $digest" >&2; exit 1 ;;
+          esac
+          printf 'image=%s\ndigest=%s\n' "$image" "$digest" >> "$GITHUB_OUTPUT"
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Generate CycloneDX SBOM for image
+        env:
+          IMAGE_REF: ${{ steps.subject.outputs.image }}@${{ steps.subject.outputs.digest }}
+        run: |
+          set -euo pipefail
+          mkdir -p sbom
+          docker run --rm \
+            -v "$PWD/sbom:/sbom" \
+            -v "$HOME/.docker/config.json:/root/.docker/config.json:ro" \
+            aquasec/trivy@sha256:790fd66d1697395d8693d1acaa1ea702406a20f109b6fc7bac8db623eca6c06c \
+            image --format cyclonedx --output /sbom/sbom.cdx.json --scanners vuln "$IMAGE_REF"
+
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.7
+
+      - name: Sign SBOM blob keyless (Fulcio + Rekor)
+        run: |
+          set -euo pipefail
+          cosign sign-blob --yes --bundle sbom/sbom.cdx.json.bundle sbom/sbom.cdx.json
+
+      - name: Upload CycloneDX SBOM and signature bundle
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ inputs.artifact-name }}
+          path: sbom/
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Attest SLSA build provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ steps.subject.outputs.image }}
+          subject-digest: ${{ steps.subject.outputs.digest }}
+          push-to-registry: true
+
+      - name: Attest CycloneDX SBOM
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ steps.subject.outputs.image }}
+          subject-digest: ${{ steps.subject.outputs.digest }}
+          sbom-path: sbom/sbom.cdx.json
+          push-to-registry: true
+
+      - name: Sign image digest keyless (Fulcio + Rekor)
+        env:
+          IMAGE_REF: ${{ steps.subject.outputs.image }}@${{ steps.subject.outputs.digest }}
+        run: |
+          set -euo pipefail
+          cosign sign --yes "$IMAGE_REF"

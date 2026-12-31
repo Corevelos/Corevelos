@@ -233,7 +233,7 @@ SDK · CLI · MCP Clients · Web Console (:8787)
 
 - **Automatic HTTPS (Caddy):** Run `CADDY_DOMAIN=sandboxes.example.com CADDY_EMAIL=ops@example.com docker compose -f compose.yaml -f compose.caddy.yaml up -d` on a dedicated control-plane host.
 - **Multi-Replica Scaling:** Enable shared Redis rate limits via `REDIS_URL=redis://redis:6379 docker compose --profile redis up -d`.
-- **Attested Multi-Arch Images:** Pull `ghcr.io/corevelos/corevelos:latest` (`linux/amd64` + `linux/arm64`) with GitHub build provenance attestations. See [docs/self-hosting.md](./docs/self-hosting.md) for backups, custom CAs, and upgrades.
+- **Attested Multi-Arch Images:** Pull `ghcr.io/corevelos/corevelos:latest` (`linux/amd64` + `linux/arm64`). Every published image and template image is signed **by digest** with Sigstore Cosign keyless signing (Rekor), carries SLSA build provenance and a CycloneDX SBOM attestation generated in an isolated reusable workflow, and ships a signed SBOM artifact. Verify with `cosign verify` / `gh attestation verify` — exact commands are in [SECURITY.md](./SECURITY.md#verifying-releases-and-container-images). See [docs/self-hosting.md](./docs/self-hosting.md) for backups, custom CAs, and upgrades.
 
 > **Prefer managed infrastructure?** [**Corevelos Cloud (corevelos.com)**](https://corevelos.com) runs this open-core stack with managed MicroVMs (currently US-East), team workspaces, SSO/RBAC, usage metering, and managed AI models — no KVM servers to maintain.
 

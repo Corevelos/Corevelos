@@ -75,3 +75,63 @@ We will not pursue legal action or ask law enforcement to investigate security r
 ## Bug Bounty
 
 Corevelos does not currently operate a paid bug bounty program. We gratefully acknowledge responsible reports and credit reporters where possible.
+
+## Verifying Releases and Container Images
+
+Published container images are built by GitHub Actions from this repository. A separate, isolated reusable workflow (` .github/workflows/attest-sign-image.yml` ) — which has no access to build steps — then, **strictly against the immutable image digest** (`sha256:...`, never a mutable tag):
+
+- generates a **CycloneDX SBOM** and publishes it as a signed workflow artifact (`sbom.cdx.json` + `sbom.cdx.json.bundle`);
+- attests **SLSA build provenance** (GitHub artifact attestation, SLSA provenance v1 predicate);
+- attests the **CycloneDX SBOM** to the image; and
+- signs the image digest and SBOM blob with **Sigstore Cosign keyless** signing, recorded in the public Rekor transparency log.
+
+Resolve the digest first (never trust a tag alone):
+
+```bash
+docker buildx imagetools inspect ghcr.io/corevelos/corevelos:latest
+# or: gh api /user/packages/container/corevelos/versions --jq '.[0].name'
+```
+
+### Verify the Cosign keyless signature
+
+```bash
+cosign verify \
+  --certificate-identity-regexp='^https://github\.com/Corevelos/Corevelos/\.github/workflows/.*$' \
+  --certificate-oidc-issuer='https://token.actions.githubusercontent.com' \
+  ghcr.io/corevelos/corevelos@sha256:<digest>
+```
+
+Template images are signed and attested the same way:
+`ghcr.io/corevelos/templates/<slug>@sha256:<digest>`.
+
+### Verify SLSA provenance and SBOM attestations
+
+Requires GitHub CLI 2.50+:
+
+```bash
+gh attestation verify oci://ghcr.io/corevelos/corevelos@sha256:<digest> \
+  --repo Corevelos/Corevelos
+
+gh attestation verify oci://ghcr.io/corevelos/corevelos@sha256:<digest> \
+  --repo Corevelos/Corevelos \
+  --predicate-type https://cyclonedx.org/bom
+```
+
+Template images use the same commands with
+`oci://ghcr.io/corevelos/templates/<slug>@sha256:<digest>`.
+
+### Verify a downloaded SBOM artifact
+
+Download `sbom.cdx.json` and `sbom.cdx.json.bundle` from the workflow run
+(`attest-sign` / `template-sbom-<slug>` artifact), then:
+
+```bash
+cosign verify-blob \
+  --bundle sbom.cdx.json.bundle \
+  --certificate-identity-regexp='^https://github\.com/Corevelos/Corevelos/\.github/workflows/.*$' \
+  --certificate-oidc-issuer='https://token.actions.githubusercontent.com' \
+  sbom.cdx.json
+```
+
+These verification guarantees apply to the open-source `Corevelos/Corevelos`
+build workflow and its published images only.
