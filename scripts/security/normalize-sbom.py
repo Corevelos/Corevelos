@@ -11,7 +11,7 @@ NTIA minimum elements covered:
 - Timestamp (metadata.timestamp)
 
 Usage:
-  normalize-sbom.py INPUT.cdx.json OUTPUT.cdx.json --repo Corevelos/Corevelos-private --version "$GITHUB_SHA"
+  normalize-sbom.py INPUT.cdx.json OUTPUT.cdx.json --repo Corevelos/Corevelos --version "$GITHUB_SHA"
 """
 from __future__ import annotations
 

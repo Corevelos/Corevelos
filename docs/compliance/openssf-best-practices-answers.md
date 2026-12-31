@@ -6,7 +6,7 @@
 **Answers prepared:** 2026-12-31 against `main` commit `1765ba5` + the work in this change set.
 **How to use:** At `https://www.bestpractices.dev/en/projects/new`, register `https://github.com/Corevelos/Corevelos` (license Apache-2.0) and copy the *Answer* / *Justification* columns. Items marked **`[FOUNDER CONFIRM]`** require your personal confirmation or a GitHub setting; everything else is verifiable from the repository.
 
-> Do not claim these answers for `corevelos-private`, `corevelos.com`, or the hosted PaaS. Those have separate scope (CSA STAR Level 1 prep pack).
+> Do not claim these answers for `corevelos.com` or the hosted Corevelos Cloud service. Those have separate scope and are not covered by this repository's badges or attestations.
 
 ---
 
