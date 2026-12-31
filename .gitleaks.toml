@@ -1,0 +1,22 @@
+# Gitleaks configuration for Corevelos/Corevelos.
+# Extends the upstream default ruleset and adds narrowly scoped allowlists for
+# confirmed non-secret test fixtures and placeholder values.
+
+title = "Corevelos OSS Gitleaks config"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Confirmed benign fixtures and placeholders (see compliance tracker 1.1/2.2 triage)"
+paths = [
+  '''(^|/)apps/api/test/.*''',
+  '''(^|/)apps/console/test/.*''',
+  '''(^|/)packages/sdk-python/tests/.*''',
+]
+regexes = [
+  # Env var references matched as generic API keys in source/scripts.
+  '''\benv\.[A-Z0-9_]+''',
+  # Dummy Stripe-style test fixture value quoted in compliance docs.
+  '''sk_live_SuperSecretToken123''',
+]
