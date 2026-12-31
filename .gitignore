@@ -3,8 +3,8 @@ dist/
 console-dist/
 *.tsbuildinfo
 .env
-.env.local
-.env.*.local
+.env.*
+!.env.example
 data/
 coverage/
 *.log

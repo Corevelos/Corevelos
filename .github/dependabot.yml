@@ -1,0 +1,89 @@
+version: 2
+
+updates:
+  # Root pnpm workspace (all packages/apps share one lockfile).
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Etc/UTC
+    open-pull-requests-limit: 10
+    labels:
+      - dependencies
+      - security
+    groups:
+      npm-minor-and-patch:
+        patterns:
+          - "*"
+        update-types:
+          - minor
+          - patch
+      npm-major:
+        patterns:
+          - "*"
+        update-types:
+          - major
+
+  # GitHub Actions used by .github/workflows/*.yml.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:15"
+      timezone: Etc/UTC
+    open-pull-requests-limit: 10
+    labels:
+      - dependencies
+      - github-actions
+    groups:
+      github-actions-all:
+        patterns:
+          - "*"
+
+  # Root multi-stage Dockerfile + compose images.
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:30"
+      timezone: Etc/UTC
+    open-pull-requests-limit: 5
+    labels:
+      - dependencies
+      - docker
+    groups:
+      docker-root:
+        patterns:
+          - "*"
+
+  # Per-template Dockerfiles (one ecosystem entry per directory).
+  - package-ecosystem: docker
+    directories:
+      - /templates/base
+      - /templates/codex-cli
+      - /templates/desktop-cua
+      - /templates/docker
+      - /templates/hosted-builder
+      - /templates/opencode
+      - /templates/postgres-17
+      - /templates/rlvr-code
+      - /templates/swe-bench
+      - /templates/t3code
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:45"
+      timezone: Etc/UTC
+    open-pull-requests-limit: 10
+    labels:
+      - dependencies
+      - docker
+      - templates
+    groups:
+      docker-templates:
+        patterns:
+          - "*"
