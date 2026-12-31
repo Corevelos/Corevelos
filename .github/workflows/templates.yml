@@ -42,25 +42,24 @@ concurrency:
   group: templates-${{ github.ref }}-${{ github.event.inputs.templates || 'auto' }}
   cancel-in-progress: false
 
-permissions:
-  contents: read
-  packages: write
-  id-token: write
-  attestations: write
+permissions: read-all
 
 jobs:
   discover:
     name: OSS Boundary Guard & Template Matrix
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
       has_targets: ${{ steps.plan.outputs.has_targets }}
       should_push: ${{ steps.plan.outputs.should_push }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Verify OSS boundary (zero private SaaS references)
         run: node scripts/check-oss-boundary.mjs
@@ -184,12 +183,19 @@ jobs:
     if: needs.discover.outputs.has_targets == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
     strategy:
       fail-fast: false
       matrix:
         include: ${{ fromJson(needs.discover.outputs.matrix) }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
 
       - name: Maximize runner disk space
         run: |
@@ -220,11 +226,11 @@ jobs:
           done
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
 
       - name: Log in to GitHub Container Registry
         if: needs.discover.outputs.should_push == 'true'
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -232,17 +238,21 @@ jobs:
 
       - name: Compute image reference and tags
         id: meta
+        env:
+          REPOSITORY_OWNER: ${{ github.repository_owner }}
+          SLUG: ${{ matrix.slug }}
+          TAG: ${{ matrix.tag }}
         run: |
-          OWNER="$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')"
-          IMAGE="ghcr.io/${OWNER}/templates/${{ matrix.slug }}"
+          OWNER="$(printf '%s' "$REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')"
+          IMAGE="ghcr.io/${OWNER}/templates/${SLUG}"
           SHORT_SHA="${GITHUB_SHA::12}"
-          echo "image=${IMAGE}" >> "$GITHUB_OUTPUT"
-          echo "primary_tag=${IMAGE}:${{ matrix.tag }}" >> "$GITHUB_OUTPUT"
-          echo "sha_tag=${IMAGE}:sha-${SHORT_SHA}" >> "$GITHUB_OUTPUT"
-          echo "latest_tag=${IMAGE}:latest" >> "$GITHUB_OUTPUT"
+          printf 'image=%s\n' "$IMAGE" >> "$GITHUB_OUTPUT"
+          printf 'primary_tag=%s:%s\n' "$IMAGE" "$TAG" >> "$GITHUB_OUTPUT"
+          printf 'sha_tag=%s:sha-%s\n' "$IMAGE" "$SHORT_SHA" >> "$GITHUB_OUTPUT"
+          printf 'latest_tag=%s:latest\n' "$IMAGE" >> "$GITHUB_OUTPUT"
 
       - name: Build OCI image (load locally for pre-publish verification)
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: ${{ matrix.build_context }}
           file: templates/${{ matrix.slug }}/Dockerfile
@@ -261,18 +271,22 @@ jobs:
           cache-to: type=gha,mode=max,scope=tpl-${{ matrix.slug }}
 
       - name: Verify image against CubeSandbox checklist (and air-gap if configured)
+        env:
+          SLUG: ${{ matrix.slug }}
+          PRIMARY_TAG: ${{ steps.meta.outputs.primary_tag }}
         run: |
           chmod +x scripts/verify-template-image.sh
-          scripts/verify-template-image.sh "${{ matrix.slug }}" "${{ steps.meta.outputs.primary_tag }}"
+          scripts/verify-template-image.sh "$SLUG" "$PRIMARY_TAG"
 
       - name: Push verified image to GHCR
         id: push
         if: needs.discover.outputs.should_push == 'true'
+        env:
+          PRIMARY: ${{ steps.meta.outputs.primary_tag }}
+          SHA_TAG: ${{ steps.meta.outputs.sha_tag }}
+          LATEST_TAG: ${{ steps.meta.outputs.latest_tag }}
         run: |
           set -euo pipefail
-          PRIMARY="${{ steps.meta.outputs.primary_tag }}"
-          SHA_TAG="${{ steps.meta.outputs.sha_tag }}"
-          LATEST_TAG="${{ steps.meta.outputs.latest_tag }}"
 
           docker tag "${PRIMARY}" "${SHA_TAG}"
           docker tag "${PRIMARY}" "${LATEST_TAG}"
@@ -286,12 +300,12 @@ jobs:
             echo "FAIL: Could not resolve pushed RepoDigest for ${PRIMARY}" >&2
             exit 1
           fi
-          echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
+          printf 'digest=%s\n' "$DIGEST" >> "$GITHUB_OUTPUT"
           echo "Pushed ${PRIMARY}@${DIGEST}"
 
       - name: Attest SLSA build provenance
         if: needs.discover.outputs.should_push == 'true'
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-name: ${{ steps.meta.outputs.image }}
           subject-digest: ${{ steps.push.outputs.digest }}
@@ -301,24 +315,37 @@ jobs:
         if: needs.discover.outputs.should_push == 'true'
         env:
           PORTS_JSON: ${{ matrix.ports }}
+          SLUG: ${{ matrix.slug }}
+          ALIAS: ${{ matrix.alias }}
+          CPU: ${{ matrix.cpu }}
+          MEMORY: ${{ matrix.memory }}
+          MAX_CPU: ${{ matrix.max_cpu }}
+          MAX_MEMORY: ${{ matrix.max_memory }}
+          DISK: ${{ matrix.disk }}
+          PROBE_PORT: ${{ matrix.probe_port }}
+          PROBE_PATH: ${{ matrix.probe_path }}
+          PRIMARY_TAG: ${{ steps.meta.outputs.primary_tag }}
+          SHA_TAG: ${{ steps.meta.outputs.sha_tag }}
+          LATEST_TAG: ${{ steps.meta.outputs.latest_tag }}
+          DIGEST: ${{ steps.push.outputs.digest }}
         run: |
-          PORT_FLAGS="$(echo "${PORTS_JSON}" | jq -r '.[] | "--expose-port \(.)"' | paste -sd' ' -)"
-          DIGEST_REF="${{ steps.meta.outputs.primary_tag }}@${{ steps.push.outputs.digest }}"
+          PORT_FLAGS="$(printf '%s' "$PORTS_JSON" | jq -r '.[] | "--expose-port \(.)"' | paste -sd' ' -)"
+          DIGEST_REF="${PRIMARY_TAG}@${DIGEST}"
           {
-            echo "### Published \`${{ matrix.slug }}\` (\`${{ matrix.alias }}\`)"
-            echo ""
-            echo "- **Immutable Ref:** \`${DIGEST_REF}\`"
-            echo "- **Tags:** \`${{ steps.meta.outputs.primary_tag }}\`, \`${{ steps.meta.outputs.sha_tag }}\`, \`${{ steps.meta.outputs.latest_tag }}\`"
-            echo ""
-            echo "\`\`\`bash"
-            echo "cubemastercli tpl create-from-image \\"
-            echo "  --image ${DIGEST_REF} \\"
-            echo "  --alias ${{ matrix.alias }} \\"
-            echo "  --cpu ${{ matrix.cpu }} --memory ${{ matrix.memory }} \\"
-            echo "  --max-cpu ${{ matrix.max_cpu }} --max-memory ${{ matrix.max_memory }} \\"
-            echo "  --writable-layer-size ${{ matrix.disk }} \\"
-            echo "  --allow-internet-access \\"
-            echo "  ${PORT_FLAGS} \\"
-            echo "  --probe ${{ matrix.probe_port }} --probe-path ${{ matrix.probe_path }}"
-            echo "\`\`\`"
+            printf '### Published `%s` (`%s`)\n' "$SLUG" "$ALIAS"
+            printf '\n'
+            printf -- '- **Immutable Ref:** `%s`\n' "$DIGEST_REF"
+            printf -- '- **Tags:** `%s`, `%s`, `%s`\n' "$PRIMARY_TAG" "$SHA_TAG" "$LATEST_TAG"
+            printf '\n'
+            printf '```bash\n'
+            printf 'cubemastercli tpl create-from-image \\\n'
+            printf '  --image %s \\\n' "$DIGEST_REF"
+            printf '  --alias %s \\\n' "$ALIAS"
+            printf '  --cpu %s --memory %s \\\n' "$CPU" "$MEMORY"
+            printf '  --max-cpu %s --max-memory %s \\\n' "$MAX_CPU" "$MAX_MEMORY"
+            printf '  --writable-layer-size %s \\\n' "$DISK"
+            printf '  --allow-internet-access \\\n'
+            printf '  %s \\\n' "$PORT_FLAGS"
+            printf '  --probe %s --probe-path %s\n' "$PROBE_PORT" "$PROBE_PATH"
+            printf '```\n'
           } >> "$GITHUB_STEP_SUMMARY"

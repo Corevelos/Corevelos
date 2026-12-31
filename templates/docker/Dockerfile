@@ -12,7 +12,7 @@
 # sshd/websocat and then execs the stock `/usr/local/bin/cube-entrypoint.sh` so
 # envd continues to own :49983.
 
-FROM ghcr.io/astral-sh/uv:0.8.22 AS uv-bin
+FROM ghcr.io/astral-sh/uv:0.8.22@sha256:9874eb7afe5ca16c363fe80b294fe700e460df29a55532bbfea234a0f12eddb1 AS uv-bin
 FROM ghcr.io/tencentcloud/cubesandbox-base:2026.16@sha256:a1dd972a4eef85448f967daed3bda42c6be2b7f42bf64c1f4d38e63b3e935472
 
 USER root

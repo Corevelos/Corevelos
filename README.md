@@ -17,6 +17,9 @@
   <a href="./LICENSE">
     <img src="https://img.shields.io/badge/License-Apache_2.0-2ea44f?style=flat-square" alt="Apache 2.0 License" />
   </a>
+  <a href="https://securityscorecards.dev/viewer/?uri=github.com/Corevelos/Corevelos">
+    <img src="https://api.securityscorecards.dev/projects/github.com/Corevelos/Corevelos/badge" alt="OpenSSF Scorecard (public OSS repository only)" />
+  </a>
   <a href="./benchmarks/README.md">
     <img src="https://img.shields.io/badge/Cloud_Create-76.3ms_p50-16C99C?style=flat-square" alt="Cloud API Create 76.3ms p50" />
   </a>
@@ -26,6 +29,10 @@
   <a href="https://corevelos.com">
     <img src="https://img.shields.io/badge/Cloud-corevelos.com-16C99C?style=flat-square" alt="Corevelos Cloud" />
   </a>
+</p>
+
+<p>
+  <sub>Repository security and supply-chain badges apply to this open-source <code>Corevelos/Corevelos</code> repository and its published artifacts only.</sub>
 </p>
 
 <p>
