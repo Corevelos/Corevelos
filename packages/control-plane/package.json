@@ -58,7 +58,7 @@
     "ioredis": "6.0.0",
     "light-my-request": "6.6.0",
     "ssh2": "1.17.0",
-    "ws": "8.23.1"
+    "ws": "8.23.4"
   },
   "devDependencies": {
     "@types/node": "26.4.1",
