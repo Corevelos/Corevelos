@@ -13,7 +13,7 @@
 #   6. Credential-free helpers (`corevelos-swe-configure`, `corevelos-swe-run`)
 
 FROM ghcr.io/tencentcloud/cubesandbox-base:2026.16@sha256:a1dd972a4eef85448f967daed3bda42c6be2b7f42bf64c1f4d38e63b3e935472 AS cube-base
-FROM ghcr.io/astral-sh/uv:0.8.22@sha256:9874eb7afe5ca16c363fe80b294fe700e460df29a55532bbfea234a0f12eddb1 AS uv-bin
+FROM ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f AS uv-bin
 FROM cube-sandbox-image.tencentcloudcr.com/demo/django_1776_django-13447@sha256:c8f2d7628b7c4a14dfeb7ab73cde63aa89e816dafe1a4aaeb4f5e777770a39a2
 
 ARG AGENT_PYTHON_VERSION=3.12
