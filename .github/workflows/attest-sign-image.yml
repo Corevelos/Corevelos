@@ -83,11 +83,15 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p sbom
+          # Inventory SBOM only: the license scanner enumerates every OS and
+          # language package without embedding thousands of vulnerability
+          # records, keeping the CycloneDX document under actions/attest's
+          # 16 MiB limit for large template images.
           docker run --rm \
             -v "$PWD/sbom:/sbom" \
             -v "$HOME/.docker/config.json:/root/.docker/config.json:ro" \
             aquasec/trivy@sha256:790fd66d1697395d8693d1acaa1ea702406a20f109b6fc7bac8db623eca6c06c \
-            image --format cyclonedx --output /sbom/sbom.cdx.json --scanners vuln "$IMAGE_REF"
+            image --format cyclonedx --output /sbom/sbom.cdx.json --scanners license "$IMAGE_REF"
 
       - name: Install Cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
