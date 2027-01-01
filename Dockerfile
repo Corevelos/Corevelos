@@ -1,7 +1,7 @@
 # Corevelos Open-Source All-in-One Control Plane + Console Image
 # Build from the repository root:
 #   docker build -f Dockerfile -t corevelos/corevelos:local .
-FROM node:24.22.1-bookworm-slim@sha256:55fb5f5a527ea2c5c4a95f963e48ef90aa38c7b346054fdc8ee9957a2b55d205 AS build
+FROM node:26.15.1-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214 AS build
 ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
 RUN corepack enable && corepack prepare pnpm@11.25.0 --activate
 WORKDIR /source
@@ -47,7 +47,7 @@ RUN pnpm --filter @corevelos/oss-api run build \
  && pnpm --filter @corevelos/oss-console run build \
  && pnpm --config.allowUnusedPatches=true --filter @corevelos/oss-api --prod deploy --legacy /runtime
 
-FROM node:24.22.1-bookworm-slim@sha256:55fb5f5a527ea2c5c4a95f963e48ef90aa38c7b346054fdc8ee9957a2b55d205 AS runtime
+FROM node:26.15.1-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214 AS runtime
 LABEL org.opencontainers.image.title="Corevelos" \
       org.opencontainers.image.description="Open-source MicroVM sandbox & cloud PaaS control plane" \
       org.opencontainers.image.licenses="Apache-2.0" \
