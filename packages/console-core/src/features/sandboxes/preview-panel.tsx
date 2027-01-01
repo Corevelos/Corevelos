@@ -1,3 +1,4 @@
+import { stripLeadingSlashes } from '../../lib/text-normalize'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { ChevronDown, ExternalLink, Eye, EyeOff, Globe, KeyRound, Lock } from 'lucide-react'
 import { useEffect, useState } from 'react'
@@ -131,6 +132,16 @@ function shellSingleQuote(value: string): string {
   return `'${value.replace(/'/g, "'\\''")}'`
 }
 
+function safePreviewHref(value: string | null): string | undefined {
+  if (value === null) return undefined
+  try {
+    const parsed = new URL(value)
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? value : undefined
+  } catch {
+    return undefined
+  }
+}
+
 export function PreviewPanel({ sandboxId, paused }: { sandboxId: string; paused: boolean }) {
   const query = usePreviewUrls(sandboxId)
   const [portText, setPortText] = useState(DEFAULT_PORT_TEXT)
@@ -143,7 +154,7 @@ export function PreviewPanel({ sandboxId, paused }: { sandboxId: string; paused:
       api.createPreviewToken(sandboxId, { port: targetPort, ttlSeconds: 1800 }),
     onSuccess: (minted) => {
       setSignedError(null)
-      const suffix = pathText.trim() ? normalizePreviewPath(pathText).replace(/^\/+/, '') : ''
+      const suffix = pathText.trim() ? stripLeadingSlashes(normalizePreviewPath(pathText)) : ''
       const finalUrl = suffix ? minted.url.replace('/?cv_token=', `/${suffix}?cv_token=`) : minted.url
       window.open(finalUrl, '_blank', 'noopener,noreferrer')
     },
@@ -196,6 +207,7 @@ export function PreviewPanel({ sandboxId, paused }: { sandboxId: string; paused:
     port === undefined
       ? null
       : buildPreviewUrl({ domain: info.domain, sandboxId: info.sandboxId, port, path: pathText, scheme })
+  const previewHref = safePreviewHref(url)
   const curl =
     url === null
       ? null
@@ -301,7 +313,7 @@ export function PreviewPanel({ sandboxId, paused }: { sandboxId: string; paused:
                     </Button>
                   ) : (
                     <Button variant="primary" size="sm" className="w-full sm:w-auto" asChild>
-                      <a href={url} target="_blank" rel="noreferrer">
+                      <a href={previewHref ?? '#'} target="_blank" rel="noreferrer">
                         <ExternalLink aria-hidden />
                         Open
                       </a>

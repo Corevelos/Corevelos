@@ -1,3 +1,4 @@
+import { stripTrailingSlashes } from '../text-normalize.js'
 import { createHmac, createSign, timingSafeEqual } from 'node:crypto'
 import { z } from 'zod'
 import { GitHubBranchSchema, GitHubRepositorySchema, HostedPublicGitHubRepoSchema, type HostedPublicGitHubRepo } from '@corevelos/contract'
@@ -323,8 +324,8 @@ export class GitHubAppClient {
   private readonly fetchImpl: typeof fetch
 
   constructor(private readonly options: GitHubAppConfig) {
-    this.apiBase = (options.apiBase ?? 'https://api.github.com').replace(/\/+$/, '')
-    this.oauthBase = (options.oauthBase ?? 'https://github.com').replace(/\/+$/, '')
+    this.apiBase = stripTrailingSlashes(options.apiBase ?? 'https://api.github.com')
+    this.oauthBase = stripTrailingSlashes(options.oauthBase ?? 'https://github.com')
     this.fetchImpl = options.fetchImpl ?? fetch
   }
 

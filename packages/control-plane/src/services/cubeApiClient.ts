@@ -1,3 +1,4 @@
+import { stripTrailingSlashes } from '../text-normalize.js'
 import type { RestartPolicy, RestartBackoff, LivenessProbe, RestartStatus, StorageBackend, TemplateLifecycle, TemplateQos } from '@corevelos/contract'
 /**
  * Native CubeAPI REST client (native HTTP `fetch` against
@@ -580,7 +581,7 @@ export class CubeApiClient {
 
   constructor(options: CubeApiClientOptions) {
     // Strip a trailing slash so path joins never produce `//sandboxes`.
-    this.baseUrl = options.baseUrl.replace(/\/+$/, '')
+    this.baseUrl = stripTrailingSlashes(options.baseUrl)
     this.apiKey = options.apiKey
     this.requestTimeoutMs = options.requestTimeoutMs
     this.lifecycleTimeoutMs = options.lifecycleTimeoutMs

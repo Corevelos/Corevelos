@@ -1,3 +1,4 @@
+import { stripLeadingTrailingChar } from '../text-normalize.js'
 /**
  * PostgreSQL v3 Wire-Protocol SNI & Wake-on-Connect Edge Proxy (`ManagedPgProxy`).
  *
@@ -129,7 +130,7 @@ export function parsePgEndpointLabel(
 ): { slug: string; pooled: boolean } | null {
   if (!servername) return null
   const host = servername.trim().toLowerCase().replace(/\.$/, '')
-  const suffix = `.${domain.trim().toLowerCase().replace(/^\.+|\.+$/g, '')}`
+  const suffix = `.${stripLeadingTrailingChar(domain.trim().toLowerCase(), 46)}`
   if (!host.endsWith(suffix)) return null
   const label = host.slice(0, -suffix.length)
   if (!label || label.includes('.')) return null

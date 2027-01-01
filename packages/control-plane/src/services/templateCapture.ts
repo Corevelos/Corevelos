@@ -1,3 +1,4 @@
+import { stripTrailingSlashes } from '../text-normalize.js'
 /**
  * Sandbox-to-template capture adapters.
  *
@@ -103,7 +104,7 @@ export interface TemplateCaptureMasterOptions {
 
 /** Direct HTTP capture over CubeMaster (`POST /cube/sandbox/commit`). */
 export function templateCaptureMaster(options: TemplateCaptureMasterOptions): TemplateCapture {
-  const baseUrl = options.cubeMasterUrl.replace(/\/+$/, '')
+  const baseUrl = stripTrailingSlashes(options.cubeMasterUrl)
   const token = options.token?.trim() || undefined
   const timeoutMs = options.timeoutMs ?? 30_000
   const fetchFn = options.fetchFn ?? fetch

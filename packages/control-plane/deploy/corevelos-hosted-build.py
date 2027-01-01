@@ -593,6 +593,9 @@ def start_local_registry_mirror(cache_dir=railpack_cache_dir):
             self.send_header('Content-Length', str(size))
             self.send_header('Docker-Distribution-Api-Version', 'registry/2.0')
             if digest_header:
+                digest_match = digest_pattern.fullmatch(digest_header) if isinstance(digest_header, str) else None
+                if not digest_match:
+                    raise ValueError('refusing to emit invalid Docker-Content-Digest header')
                 self.send_header('Docker-Content-Digest', digest_header)
             self.end_headers()
             if self.command == 'HEAD':

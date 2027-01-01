@@ -1,3 +1,4 @@
+import { stripTrailingSlashes } from '../../../lib/text-normalize'
 import { ChevronRight, Code2 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 
@@ -74,7 +75,7 @@ export function buildDeploySnippets(
   apiUrl: string,
   input: DeploySnippetInput,
 ): Record<DeploySnippetTab, string> {
-  const base = `${apiUrl.replace(/\/+$/, '')}/api/v1/hosting/services`
+  const base = `${stripTrailingSlashes(apiUrl)}/api/v1/hosting/services`
   const changes = input.environment.map((entry) => ({
     op: entry.op,
     name: entry.name,

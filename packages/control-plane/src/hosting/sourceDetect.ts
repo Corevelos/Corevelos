@@ -1,3 +1,4 @@
+import { stripLeadingTrailingSlashes, stripTrailingSlashes } from '../text-normalize.js'
 import type { HostedPortSuggestionRequest, HostedSourceDetection } from '@corevelos/contract'
 import type { SourceDirectoryEntry } from './github.js'
 
@@ -125,10 +126,10 @@ function parsePnpmWorkspacePatterns(file: string): string[] {
 }
 
 function globMatchesWorkspace(relPath: string, rawPattern: string): boolean {
-  const norm = rawPattern.trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+|\/+$/g, '')
+  const norm = stripLeadingTrailingSlashes(rawPattern.trim().replace(/\\/g, '/').replace(/^\.\//, ''))
   if (!norm) return false
   if (norm.endsWith('/**')) {
-    const prefix = norm.slice(0, -3).replace(/\/+$/, '')
+    const prefix = stripTrailingSlashes(norm.slice(0, -3))
     return relPath === prefix || relPath.startsWith(`${prefix}/`)
   }
   const escaped = norm

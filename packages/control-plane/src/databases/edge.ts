@@ -1,3 +1,4 @@
+import { stripTrailingSlashes } from '../text-normalize.js'
 /**
  * Standalone Managed PostgreSQL TLS/SNI Wake-on-Connect Edge Proxy Daemon.
  *
@@ -74,7 +75,7 @@ export interface RemotePgBackend extends ManagedPgProxyBackend {
 }
 
 export function createRemotePgBackend(options: RemotePgBackendOptions): RemotePgBackend {
-  const base = options.controlUrl.replace(/\/+$/, '')
+  const base = stripTrailingSlashes(options.controlUrl)
   const headers = {
     authorization: `Bearer ${options.token}`,
     'content-type': 'application/json',

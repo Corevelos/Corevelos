@@ -1,3 +1,4 @@
+import { stripTrailingSlashes } from '../text-normalize.js'
 /**
  * Installed node capacity — the *physical* ceiling of a compute node, measured
  * on the node itself, not the oversubscribed quota CubeOps advertises.
@@ -255,7 +256,7 @@ export class LocalNodeCapacityProbe implements NodeCapacitySource {
   private readonly cpuSampleMs: number
 
   constructor(options: LocalNodeCapacityProbeOptions) {
-    this.storagePath = options.storagePath.replace(/\/+$/, '') || options.storagePath
+    this.storagePath = stripTrailingSlashes(options.storagePath) || options.storagePath
     this.timeoutMs = options.timeoutMs ?? 10_000
     this.cpuSampleMs = options.cpuSampleMs ?? 250
   }
@@ -318,7 +319,7 @@ export class NodeAgentCapacityProbe implements NodeCapacitySource {
   private readonly timeoutMs: number
 
   constructor(options: NodeAgentCapacityProbeOptions) {
-    this.baseUrl = options.baseUrl.replace(/\/+$/, '')
+    this.baseUrl = stripTrailingSlashes(options.baseUrl)
     this.token = options.token
     this.timeoutMs = options.timeoutMs ?? 10_000
   }

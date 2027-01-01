@@ -17,7 +17,13 @@ function shellArguments(script: string) {
   // flow outside a PORT parameter make the effective listener ambiguous.
   const args: string[] = []
   const token = /\s+|'([^'\n]*)'|"([^"\n]*)"|([^\s'"]+)/gy
-  const command = script.trim().replace(/\s+2>&1$/, '')
+  const trimmedScript = script.trim()
+  let command = trimmedScript
+  if (command.endsWith('2>&1')) {
+    const beforeRedirect = command.slice(0, -4)
+    const previous = beforeRedirect.at(-1) ?? ''
+    if (previous !== '' && previous.trim() === '') command = beforeRedirect.trimEnd()
+  }
   let argument: string | undefined
   while (token.lastIndex < command.length) {
     const part = token.exec(command)

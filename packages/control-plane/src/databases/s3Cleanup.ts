@@ -1,3 +1,4 @@
+import { stripTrailingSlashes, stripLeadingTrailingSlashes } from '../text-normalize.js'
 /**
  * Zero-dependency S3 / Cloudflare R2 SigV4 prefix cleanup for deleted Managed
  * PostgreSQL databases.
@@ -58,7 +59,7 @@ async function signedS3Request(
 ): Promise<Response> {
   const endpointUrl = new URL(cfg.endpoint)
   const host = endpointUrl.host
-  const basePath = endpointUrl.pathname.replace(/\/+$/, '')
+  const basePath = stripTrailingSlashes(endpointUrl.pathname)
   const canonicalUri = `${basePath}/${encodeRfc3986(cfg.bucket)}`
   const queryStr = canonicalQuery(query)
 
@@ -126,7 +127,7 @@ export async function purgeDatabaseBackupPrefix(
   databaseId: string,
   fetchImpl: typeof fetch = fetch,
 ): Promise<{ deletedCount: number; truncated: boolean }> {
-  const cleanPrefix = cfg.prefix.replace(/^\/+|\/+$/g, '')
+  const cleanPrefix = stripLeadingTrailingSlashes(cfg.prefix)
   if (!databaseId || !cleanPrefix || !cleanPrefix.endsWith(`/${databaseId}`)) {
     throw new Error(`Refusing to purge unsafe backup prefix '${cfg.prefix}' for database '${databaseId}'.`)
   }
@@ -210,7 +211,7 @@ export async function measureDatabaseBackupPrefixBytes(
   databaseId: string,
   fetchImpl: typeof fetch = fetch,
 ): Promise<{ totalBytes: number; objectCount: number; truncated: boolean }> {
-  const cleanPrefix = cfg.prefix.replace(/^\/+|\/+$/g, '')
+  const cleanPrefix = stripLeadingTrailingSlashes(cfg.prefix)
   if (!databaseId || !cleanPrefix || !cleanPrefix.endsWith(`/${databaseId}`)) {
     throw new Error(`Refusing to measure unsafe backup prefix '${cfg.prefix}' for database '${databaseId}'.`)
   }

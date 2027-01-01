@@ -241,6 +241,7 @@ def compute_pg_tuning(cpu_milli: int, memory_mib: int) -> dict[str, str]:
 def write_owned_file(path: Path, content: str, mode: int = 0o600) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")
+    # codeql[py/clear-text-storage-sensitive-data] -- PostgreSQL config/auth files are written to a root/postgres-owned 0600 path by design.
     tmp.write_text(content, encoding="utf-8")
     os.chmod(tmp, mode)
     if os.geteuid() == 0:

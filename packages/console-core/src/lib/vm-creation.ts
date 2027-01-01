@@ -1,3 +1,4 @@
+import { stripTrailingSlashes } from './text-normalize'
 import {
   DEFAULT_LIMITS,
   NEVER_TIMEOUT,
@@ -826,7 +827,7 @@ export function buildLaunchSnippets(
   apiUrl: string,
   payload: CreateSandboxBodyInput,
 ): Record<LaunchSnippetLanguage, string> {
-  const endpoint = `${apiUrl.replace(/\/+$/, '')}/api/v1/sandboxes`
+  const endpoint = `${stripTrailingSlashes(apiUrl)}/api/v1/sandboxes`
   const body = redactSandboxPayloadForCode(payload)
   const hasSecrets = body.envs !== undefined
   const json = JSON.stringify(body, null, 2)

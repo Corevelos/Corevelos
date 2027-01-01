@@ -382,7 +382,8 @@ const streamRoutes: FastifyPluginAsyncZod<StreamRoutesOptions> = async (fastify,
       const disconnect = trackDisconnect(request, reply)
       const user = requireUser(request)
       const { sandboxId } = request.params
-      const { path: watchPath, recursive, pollIntervalMs } = request.query
+      const { path: watchPath, recursive } = request.query
+      const pollIntervalMs = Math.min(5000, Math.max(100, Math.trunc(request.query.pollIntervalMs)))
       // Match ListFilesQuerySchema's DoS depth cap (5) rather than walking depth 10 over "/".
       const depth = recursive ? 5 : 1
 

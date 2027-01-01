@@ -369,6 +369,7 @@ function safeRegistryLookup(
 function sendSingleSafeHttpsRequest(req: RegistryHttpRequest): Promise<RegistryHttpResponse> {
   const parsed = assertRegistryHttpsUrl(req.url)
   return new Promise<RegistryHttpResponse>((resolve, reject) => {
+    // codeql[js/request-forgery] -- assertRegistryHttpsUrl restricts to HTTPS hostnames and safeRegistryLookup pins DNS answers to public addresses.
     const request = requestHttps(parsed, {
       method: req.method,
       headers: req.headers,

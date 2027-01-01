@@ -1,3 +1,4 @@
+import { stripTrailingSlashes } from '../../../lib/text-normalize'
 import { HostedHostnameSchema, HostedImageReferenceSchema } from '@corevelos/contract'
 import {
   Box,
@@ -218,7 +219,7 @@ export function parseContainerImageInput(input: string): ParsedContainerImageInp
 
 /** Accepts `owner/repo`, `https://github.com/owner/repo(.git)` and `.../tree/<branch>` links. */
 export function parseGitHubUrl(input: string): { repository: string; branch?: string } | undefined {
-  const text = input.trim().replace(/\/+$/, '').replace(/\.git$/i, '').replace(/\/+$/, '')
+  const text = stripTrailingSlashes(stripTrailingSlashes(input.trim()).replace(/\.git$/i, ''))
   const match = /^(?:(?:https?:\/\/)?(?:www\.)?github\.com\/)?([A-Za-z0-9][A-Za-z0-9-]{0,38})\/([A-Za-z0-9_.-]{1,100})(?:\/tree\/([^\s?#]+))?$/i.exec(text)
   if (!match || match[2] === '.' || match[2] === '..') return undefined
   let branch: string | undefined

@@ -1,3 +1,4 @@
+import { stripTrailingSlashes } from '../text-normalize.js'
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod'
 import type { FastifyReply } from 'fastify'
 import { readFile } from 'node:fs/promises'
@@ -454,7 +455,7 @@ export const hostingRoutes: FastifyPluginAsyncZod<{
       // PUBLIC_API_URL is optional in self-hosted/Cloud configs; a blank value
       // must fall back to the request origin instead of producing a relative URL.
       const configuredOrigin = publicApiUrl?.trim()
-      const origin = (configuredOrigin || `${request.protocol}://${request.host}`).replace(/\/+$/, '')
+      const origin = stripTrailingSlashes(configuredOrigin || `${request.protocol}://${request.host}`)
       return `${origin}${prefix}/deploy-hooks/${token}`
     }
     const requireDeployHookManager = async (actor: AuthActor, serviceId: string) => {

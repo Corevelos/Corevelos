@@ -1,3 +1,4 @@
+import { stripLeadingTrailingSlashes } from '../text-normalize.js'
 /**
  * Managed PostgreSQL runtime configuration parsed from `CoreConfig`.
  *
@@ -136,7 +137,7 @@ export function readManagedDatabaseConfig(config: ManagedDatabaseConfigFields): 
             region: config.MANAGED_PG_BACKUP_S3_REGION || 'auto',
             accessKeyId,
             secretAccessKey,
-            prefix: config.MANAGED_PG_BACKUP_S3_PREFIX.replace(/^\/+|\/+$/g, '') || 'managed-pg',
+            prefix: stripLeadingTrailingSlashes(config.MANAGED_PG_BACKUP_S3_PREFIX) || 'managed-pg',
             verifyTls: config.MANAGED_PG_BACKUP_VERIFY_TLS,
           },
         }

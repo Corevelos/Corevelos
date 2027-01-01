@@ -1,3 +1,4 @@
+import { stripTrailingChar } from '../text-normalize.js'
 /**
  * Ed25519 SSH key material.
  *
@@ -46,7 +47,7 @@ function sshString(value: Buffer): Buffer {
 
 /** OpenSSH's SHA256 fingerprint spelling, shared by the token and key flows. */
 export function sshFingerprint(publicKeyBlob: Buffer): string {
-  return `SHA256:${createHash('sha256').update(publicKeyBlob).digest('base64').replace(/=+$/, '')}`
+  return `SHA256:${stripTrailingChar(createHash('sha256').update(publicKeyBlob).digest('base64'), 61)}`
 }
 
 /**

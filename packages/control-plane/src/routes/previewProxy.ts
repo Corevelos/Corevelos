@@ -1,3 +1,4 @@
+import { stripLeadingSlashes } from '../text-normalize.js'
 /**
  * Private-by-default per-port Preview URL Proxy (HTTP + WebSocket/HMR)
  * mounted at `/api/v1/preview/:sandboxId/:port` and `/api/v1/preview/:sandboxId/:port/*`.
@@ -183,7 +184,7 @@ function stripPreviewQueryParams(rawUrl: string): string {
   const match = /^\/api\/v1\/preview\/[^/]+\/[^/]+(\/.*)?$/.exec(pathPart)
   const suffix = match ? (match[1] ?? '/') : '/'
   // Collapse leading slashes so protocol-relative paths (`//evil.com`) can never redirect origin resolution.
-  const guestPath = `/${suffix.replace(/^\/+/, '')}`
+  const guestPath = `/${stripLeadingSlashes(suffix)}`
   if (!searchPart) return guestPath
   const params = new URLSearchParams(searchPart)
   params.delete('cv_token')

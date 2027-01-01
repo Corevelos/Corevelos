@@ -1,3 +1,4 @@
+import { stripTrailingSlashes } from '../../lib/text-normalize'
 /**
  * Compact, verified command snippets and coding-agent prompts for
  * "Other ways to create VMs" (CLI, Python, JS, and Hosted + Local MCP).
@@ -44,7 +45,7 @@ export interface VmMethodSnippets {
 }
 
 export function resolveMcpEndpointUrl(apiUrl: string): string {
-  return `${apiUrl.replace(/\/+$/, '')}/mcp`
+  return `${stripTrailingSlashes(apiUrl)}/mcp`
 }
 
 export function buildVmMethodSnippets({
@@ -55,7 +56,7 @@ export function buildVmMethodSnippets({
   edition?: 'oss' | 'cloud'
   projectId?: string | null
 }): VmMethodSnippets {
-  const normalizedApi = apiUrl.replace(/\/+$/, '')
+  const normalizedApi = stripTrailingSlashes(apiUrl)
   const usesDefaultApiUrl = normalizedApi === DEFAULT_SDK_API_URL
   const supportsBrowserAuth = edition !== 'oss'
   const mcpUrl = resolveMcpEndpointUrl(normalizedApi)
@@ -137,7 +138,7 @@ const BUILTIN_FUNCS = new Set(['Sandbox', 'AsyncSandbox', 'CorevelosClient', 'pr
 function tokenizeBashLine(line: string): SyntaxToken[] {
   const tokens: SyntaxToken[] = []
   const pattern =
-    /"(?:\\.|[^"])*"|'(?:\\.|[^'])*'|(?:\$\(|\$\{?[A-Za-z_][A-Za-z0-9_]*\}?)|--?[A-Za-z][A-Za-z0-9-]*|\b[A-Z][A-Z0-9_]{2,}(?==)|\b[a-z_][a-z0-9_]*(?==)|\b\d+(?:_\d+)*\b|[A-Za-z0-9@._/:+-]+|[=();|&]+|\s+/g
+    /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|(?:\$\(|\$\{?[A-Za-z_][A-Za-z0-9_]*\}?)|--?[A-Za-z][A-Za-z0-9-]*|\b[A-Z][A-Z0-9_]{2,}(?==)|\b[a-z_][a-z0-9_]*(?==)|\b\d+(?:_\d+)*\b|[A-Za-z0-9@._/:+-]+|[=();|&]+|\s+/g
 
   let isCommandPosition = true
   for (const match of line.matchAll(pattern)) {
@@ -187,7 +188,7 @@ function tokenizeBashLine(line: string): SyntaxToken[] {
 function tokenizeCodeLine(line: string, keywords: ReadonlySet<string>): SyntaxToken[] {
   const tokens: SyntaxToken[] = []
   const pattern =
-    /"(?:\\.|[^"])*"|'(?:\\.|[^'])*'|\b\d+(?:_\d+)*\b|[A-Za-z_][A-Za-z0-9_]*|[{}()[\].,:=;]+|\s+/g
+    /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\b\d+(?:_\d+)*\b|[A-Za-z_][A-Za-z0-9_]*|[{}()[\].,:=;]+|\s+/g
 
   for (const match of line.matchAll(pattern)) {
     const text = match[0]
@@ -216,7 +217,7 @@ function tokenizeCodeLine(line: string, keywords: ReadonlySet<string>): SyntaxTo
 
 function tokenizeJsonLine(line: string): SyntaxToken[] {
   const tokens: SyntaxToken[] = []
-  const pattern = /"(?:\\.|[^"])*"(?=\s*:)|"(?:\\.|[^"])*"|\b(?:true|false|null)\b|\b\d+\b|[{}[\]:,]+|\s+/g
+  const pattern = /"(?:\\.|[^"\\])*"(?=\s*:)|"(?:\\.|[^"\\])*"|\b(?:true|false|null)\b|\b\d+\b|[{}[\]:,]+|\s+/g
   for (const match of line.matchAll(pattern)) {
     const text = match[0]
     const rest = line.slice((match.index ?? 0) + text.length)
@@ -236,13 +237,26 @@ function tokenizeJsonLine(line: string): SyntaxToken[] {
 }
 
 function tokenizeUrlLine(line: string): SyntaxToken[] {
-  const match = /^(https?:\/\/)([^/]+)(.*)$/.exec(line)
-  if (!match) return [{ kind: 'string', text: line }]
+  let scheme = ''
+  let rest = ''
+  if (line.startsWith('https://')) {
+    scheme = 'https://'
+    rest = line.slice(scheme.length)
+  } else if (line.startsWith('http://')) {
+    scheme = 'http://'
+    rest = line.slice(scheme.length)
+  } else {
+    return [{ kind: 'string', text: line }]
+  }
+  const slashIndex = rest.indexOf('/')
+  const host = slashIndex === -1 ? rest : rest.slice(0, slashIndex)
+  const suffix = slashIndex === -1 ? '' : rest.slice(slashIndex)
+  if (host.length === 0) return [{ kind: 'string', text: line }]
   const out: SyntaxToken[] = [
-    { kind: 'punctuation', text: match[1]! },
-    { kind: 'command', text: match[2]! },
+    { kind: 'punctuation', text: scheme },
+    { kind: 'command', text: host },
   ]
-  if (match[3]) out.push({ kind: 'string', text: match[3] })
+  if (suffix) out.push({ kind: 'string', text: suffix })
   return out
 }
 
@@ -279,7 +293,7 @@ export function buildVmMethodAgentPrompt({
   projectId?: string | null
   projectName?: string
 }): string {
-  const normalizedApi = apiUrl.replace(/\/+$/, '')
+  const normalizedApi = stripTrailingSlashes(apiUrl)
   const usesDefaultApiUrl = normalizedApi === DEFAULT_SDK_API_URL
   const supportsBrowserAuth = edition !== 'oss'
   const mcpUrl = resolveMcpEndpointUrl(normalizedApi)

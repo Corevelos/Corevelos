@@ -1,3 +1,4 @@
+import { stripTrailingSlashes } from '../text-normalize.js'
 /**
  * OpenTelemetry export of the control plane's own lifecycle — Tier 2 #13.
  *
@@ -212,7 +213,7 @@ export class OtelService {
 
   constructor(options: OtelOptions) {
     this.enabled = options.endpoint !== undefined && options.endpoint.length > 0
-    this.endpoint = this.enabled ? (options.endpoint as string).replace(/\/+$/, '') : ''
+    this.endpoint = this.enabled ? stripTrailingSlashes(options.endpoint as string) : ''
     this.extraHeaders = { ...(options.headers ?? {}) }
     this.serviceName = options.serviceName
     this.resourceAttributes = [

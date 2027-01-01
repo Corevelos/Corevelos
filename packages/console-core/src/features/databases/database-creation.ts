@@ -1,3 +1,4 @@
+import { stripTrailingSlashes } from '../../lib/text-normalize'
 /**
  * Pure models, presets, validation helpers, API snippets, and framework
  * connection snippets for Managed PostgreSQL creation and connection flows.
@@ -377,7 +378,7 @@ export function buildDatabaseApiSnippets(
   apiUrl: string,
   payload: CreateDatabaseBodyInput,
 ): Record<DatabaseSnippetTab, string> {
-  const endpoint = `${apiUrl.replace(/\/+$/, '')}/api/v1/databases`
+  const endpoint = `${stripTrailingSlashes(apiUrl)}/api/v1/databases`
   const curl = [
     `curl -fsS -X POST '${endpoint}' \\`,
     `  -H "Authorization: Bearer $COREVELOS_API_KEY" \\`,

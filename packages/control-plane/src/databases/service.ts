@@ -1,3 +1,4 @@
+import { slugifyPreservingHyphens } from '../text-normalize.js'
 /**
  * Core Managed PostgreSQL orchestration service (`ManagedDatabaseService`).
  *
@@ -117,7 +118,7 @@ function newPassword(): string {
 
 function slugFor(name: string, id: string): string {
   const suffix = id.slice(3, 9).toLowerCase()
-  const base = name.toLowerCase().replace(/[^a-z0-9-]/g, '-').replace(/^-+|-+$/g, '').slice(0, 38) || 'pg'
+  const base = slugifyPreservingHyphens(name, 38) || 'pg'
   return `${base}-${suffix}`
 }
 

@@ -1,3 +1,4 @@
+import { stripTrailingSlashes } from '../text-normalize.js'
 /**
  * Native CubeOps node-inventory client.
  *
@@ -81,7 +82,7 @@ export class CubeOpsClient {
 
   constructor(options: CubeOpsClientOptions) {
     // Strip a trailing slash so the path join never produces `//internal`.
-    this.baseUrl = options.baseUrl.replace(/\/+$/, '')
+    this.baseUrl = stripTrailingSlashes(options.baseUrl)
     this.requestTimeoutMs = options.requestTimeoutMs
   }
 

@@ -1,3 +1,4 @@
+import { stripTrailingSlashes } from './text-normalize'
 import { truncateId } from './format'
 
 /**
@@ -41,7 +42,7 @@ const EXACT: Record<string, string> = {
 }
 
 export function pageTitle(pathname: string): string {
-  const path = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname
+  const path = pathname.length > 1 ? stripTrailingSlashes(pathname) : pathname
   const exact = EXACT[path]
   if (exact !== undefined) return exact
 

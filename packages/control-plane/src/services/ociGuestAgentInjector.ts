@@ -1,3 +1,4 @@
+import { stripTrailingSlashes } from '../text-normalize.js'
 /**
  * Automatic Guest-Agent (`envd`) Injection for Standard Public Docker/OCI Images
  * (e.g., SWE-bench, Python/Node/Rust toolchains).
@@ -88,7 +89,7 @@ export class CubeMasterEnvdInjector implements OciGuestAgentInjector {
   private cachedEnvd?: Uint8Array
 
   constructor(options: CubeMasterEnvdInjectorOptions) {
-    this.baseUrl = options.cubeMasterUrl.replace(/\/+$/, '')
+    this.baseUrl = stripTrailingSlashes(options.cubeMasterUrl)
     this.envdBinaryPath = options.envdBinaryPath
     this.token = options.token || undefined
     this.timeoutMs = options.timeoutMs ?? 60_000

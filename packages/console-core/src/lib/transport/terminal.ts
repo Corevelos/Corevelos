@@ -165,8 +165,17 @@ function promptLabel(cwd: string | null): string {
   return last === undefined ? cwd : (segments.length > 1 ? `…/${last}` : `/${last}`)
 }
 
-/** `cd`, alone or with one argument. */
-const CD_PATTERN = /^cd(?:\s+(.*))?$/
+/** Parses `cd`, alone or with one argument; returns null when it is not a `cd` line. */
+function parseCdCommand(line: string): string | null {
+  if (!line.startsWith('cd')) return null
+  const rest = line.slice(2)
+  if (rest !== '') {
+    const code = rest.charCodeAt(0)
+    const whitespace = code === 32 || code === 9 || code === 10 || code === 13 || code === 11 || code === 12
+    if (!whitespace) return null
+  }
+  return rest.trim()
+}
 
 /**
  * Anything that makes a line more than a single command. `cd` is only handled
@@ -223,9 +232,9 @@ class CommandSession implements CommandTerminalSession {
       return
     }
 
-    const cd = CD_PATTERN.exec(trimmed)
-    const argument = cd?.[1]?.trim() ?? ''
-    if (cd !== null && !looksCompound(argument)) {
+    const cdArgument = parseCdCommand(trimmed)
+    const argument = cdArgument ?? ''
+    if (cdArgument !== null && !looksCompound(argument)) {
       await this.#changeDirectory(argument)
       return
     }
@@ -234,7 +243,7 @@ class CommandSession implements CommandTerminalSession {
     if (result === null) return
     this.#writeResult(result)
 
-    if (cd !== null) {
+    if (cdArgument !== null) {
       writeNote(this.#sink, 'Each line runs in its own shell, so that directory change did not persist.')
     } else if (this.cwd === null && trimmed === 'pwd' && result.exitCode === 0) {
       // Free discovery: the template's default directory is unknown until

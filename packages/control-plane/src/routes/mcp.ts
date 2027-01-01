@@ -262,7 +262,13 @@ const mcpRoutes: FastifyPluginAsync<McpRouteOptions> = async (
         'Hosted MCP concurrency limit reached. Retry after active requests finish.',
       )
     }
-    const token = /^Bearer\s+(.+)$/i.exec(request.headers.authorization!)![1]!
+    const authorization = request.headers.authorization ?? ''
+    const bearerPrefix = 'bearer '
+    const token = authorization.length > bearerPrefix.length &&
+      authorization.slice(0, bearerPrefix.length).toLowerCase() === bearerPrefix
+      ? authorization.slice(bearerPrefix.length).trimStart()
+      : ''
+    if (token === '') throw new AppError(401, 'unauthorized', 'Missing or invalid bearer token.')
     const controller = new AbortController()
     const cancel = () => {
       controller.abort()

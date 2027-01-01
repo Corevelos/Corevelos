@@ -1,3 +1,4 @@
+import { slugifyPreservingHyphens, stripLeadingTrailingSlashes } from '../../lib/text-normalize'
 import {
   CreateHostedReleaseSchema,
   CreateHostedServiceSchema,
@@ -111,12 +112,7 @@ function imageRegistry(image: string) {
 /** A DNS-safe default app name from a repository, image or template reference. */
 export function defaultServiceName(reference: string) {
   const raw = reference.split('@')[0]!.split(':')[0]!.split('/').pop() ?? ''
-  return raw
-    .toLowerCase()
-    .replace(/[^a-z0-9-]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 32)
-    .replace(/-+$/g, '')
+  return slugifyPreservingHyphens(raw, 32)
 }
 
 type Request = z.output<typeof CreateHostedReleaseSchema>
@@ -577,7 +573,7 @@ function ConfigureDeployment({
             installationId,
             repository: pick.repository,
             ref: ref.trim(),
-            directory: directory.trim().replace(/^\/+|\/+$/g, '') || undefined,
+            directory: stripLeadingTrailingSlashes(directory.trim()) || undefined,
             builder,
             dockerfile: builder === 'railpack' ? undefined : dockerfile.trim() || undefined,
           }

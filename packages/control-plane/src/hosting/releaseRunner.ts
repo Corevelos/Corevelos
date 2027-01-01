@@ -1,3 +1,4 @@
+import { stripTrailingChar } from '../text-normalize.js'
 import type { FastifyBaseLogger } from 'fastify'
 import { readFile } from 'node:fs/promises'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -72,7 +73,7 @@ export function redactRuntimeSecrets(output: string, secrets: readonly string[])
     const raw = Buffer.from(secret, 'utf8')
     for (const encoded of [raw.toString('base64'), raw.toString('base64url')]) {
       if (encoded.length >= minRedactedSecretLength) patterns.add(encoded)
-      const unpadded = encoded.replace(/=+$/, '')
+      const unpadded = stripTrailingChar(encoded, 61)
       if (unpadded.length >= minRedactedSecretLength) patterns.add(unpadded)
     }
   }

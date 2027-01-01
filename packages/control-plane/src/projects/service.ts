@@ -1,3 +1,4 @@
+import { slugifyCollapsing } from '../text-normalize.js'
 /**
  * Project service — the durable catalog of projects, their per-project
  * membership, and the access rule every resource gate consults.
@@ -158,12 +159,7 @@ const epochToIso = (ms: number): string => new Date(ms).toISOString()
  * valid `ProjectSlugSchema` value.
  */
 const slugify = (name: string): string => {
-  const base = name
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 63)
-    .replace(/-+$/g, '')
+  const base = slugifyCollapsing(name, 63)
   return base.length > 0 ? base : 'project'
 }
 

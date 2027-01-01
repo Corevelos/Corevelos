@@ -8,7 +8,7 @@ import { createServer } from 'vite'
 const consoleRoot = fileURLToPath(new URL('..', import.meta.url))
 
 function escapeTailwindSelector(className: string): string {
-  return className.replace(/([:/.\[\]])/g, '\\$1')
+  return className.replace(/([:/.\[\]\\])/g, '\\$1')
 }
 
 function hasUtilitySelector(css: string, className: string): boolean {

@@ -55,14 +55,43 @@ function parseSingleQuotedDotenv(raw: string): string | undefined {
   return undefined
 }
 
+function stripDotenvInlineComment(value: string): string {
+  for (let i = 1; i < value.length; i += 1) {
+    if (value.charCodeAt(i) === 35) {
+      const previous = value.charAt(i - 1)
+      if (previous !== '' && previous.trim() === '') return value.slice(0, i).trimEnd()
+    }
+  }
+  return value
+}
+
+function isValidEnvName(name: string): boolean {
+  const first = name.charCodeAt(0)
+  const firstOk = first === 95 || (first >= 65 && first <= 90) || (first >= 97 && first <= 122)
+  if (!firstOk) return false
+  for (let i = 1; i < name.length; i += 1) {
+    const code = name.charCodeAt(i)
+    const ok = code === 95 || (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122)
+    if (!ok) return false
+  }
+  return true
+}
+
 /** Splits pasted dotenv text into entries; returns undefined when it is not dotenv-shaped. */
 export function parseDotenv(text: string): { name: string; value: string }[] | undefined {
   if (!/[=\n]/.test(text)) return undefined
   const entries: { name: string; value: string }[] = []
   for (const line of text.split(/\r?\n/)) {
-    const match = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/.exec(line)
-    if (!match) continue
-    const raw = match[2]!
+    const trimmedLine = line.trim()
+    if (trimmedLine === '') continue
+    const assignment = trimmedLine.startsWith('export ')
+      ? trimmedLine.slice('export '.length).trimStart()
+      : trimmedLine
+    const equalsIndex = assignment.indexOf('=')
+    if (equalsIndex <= 0) continue
+    const name = assignment.slice(0, equalsIndex).trim()
+    if (name === '' || !isValidEnvName(name)) continue
+    const raw = assignment.slice(equalsIndex + 1).trim()
     let value: string
     const parsedQuoted = raw.startsWith('"')
       ? parseDoubleQuotedDotenv(raw)
@@ -70,8 +99,8 @@ export function parseDotenv(text: string): { name: string; value: string }[] | u
         ? parseSingleQuotedDotenv(raw)
         : undefined
     if (parsedQuoted !== undefined) value = parsedQuoted
-    else value = raw.replace(/\s+#.*$/, '')
-    entries.push({ name: match[1]!, value })
+    else value = stripDotenvInlineComment(raw)
+    entries.push({ name, value })
   }
   return entries.length > 0 ? entries : undefined
 }
