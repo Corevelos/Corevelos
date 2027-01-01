@@ -41,7 +41,7 @@
     "zod": "^4.0.0"
   },
   "dependencies": {
-    "@babel/parser": "7.29.8",
+    "@babel/parser": "8.1.9",
     "@corevelos/contract": "workspace:*",
     "@e2b/code-interpreter": "2.7.2",
     "@fastify/cookie": "11.1.2",
@@ -56,8 +56,8 @@
     "fastify-plugin": "6.0.0",
     "fastify-type-provider-zod": "7.0.0",
     "ioredis": "6.0.0",
-    "light-my-request": "6.6.0",
-    "ssh2": "1.17.0",
+    "light-my-request": "7.0.3",
+    "ssh2": "2.0.0",
     "ws": "8.23.4"
   },
   "devDependencies": {
