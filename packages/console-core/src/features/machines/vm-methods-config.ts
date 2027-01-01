@@ -185,53 +185,174 @@ function tokenizeBashLine(line: string): SyntaxToken[] {
   return tokens
 }
 
+const isDigitCode = (c: number): boolean => c >= 48 && c <= 57
+const isIdentStartCode = (c: number): boolean =>
+  (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95
+const isIdentPartCode = (c: number): boolean => isIdentStartCode(c) || isDigitCode(c)
+const isWhitespaceCode = (c: number): boolean =>
+  c === 32 || c === 9 || c === 10 || c === 13 || c === 11 || c === 12
+
+function scanQuotedToken(line: string, start: number): number {
+  const quote = line.charCodeAt(start)
+  let i = start + 1
+  while (i < line.length) {
+    const c = line.charCodeAt(i)
+    if (c === 92) {
+      i += 2
+      continue
+    }
+    if (c === quote) return i + 1
+    i += 1
+  }
+  return -1
+}
+
 function tokenizeCodeLine(line: string, keywords: ReadonlySet<string>): SyntaxToken[] {
   const tokens: SyntaxToken[] = []
-  const pattern =
-    /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\b\d+(?:_\d+)*\b|[A-Za-z_][A-Za-z0-9_]*|[{}()[\].,:=;]+|\s+/g
-
-  for (const match of line.matchAll(pattern)) {
-    const text = match[0]
-    const index = match.index ?? 0
-    const rest = line.slice(index + text.length)
-    if (/^\s+$/.test(text)) {
-      tokens.push({ kind: 'plain', text })
-    } else if (text.startsWith('"') || text.startsWith("'")) {
-      tokens.push({ kind: 'string', text })
-    } else if (/^\d+(?:_\d+)*$/.test(text)) {
-      tokens.push({ kind: 'number', text })
-    } else if (/^[{}()[\].,:=;]+$/.test(text)) {
-      tokens.push({ kind: 'punctuation', text })
-    } else if (keywords.has(text)) {
-      tokens.push({ kind: 'keyword', text })
-    } else if (BUILTIN_FUNCS.has(text) || /^\s*\(/.test(rest)) {
-      tokens.push({ kind: 'command', text })
-    } else if (/^\s*(?::|=[^=])/.test(rest)) {
-      tokens.push({ kind: 'property', text })
-    } else {
-      tokens.push({ kind: 'plain', text })
+  let i = 0
+  while (i < line.length) {
+    const c = line.charCodeAt(i)
+    if (c === 34 || c === 39) {
+      const end = scanQuotedToken(line, i)
+      if (end === -1) {
+        i += 1
+        continue
+      }
+      tokens.push({ kind: 'string', text: line.slice(i, end) })
+      i = end
+      continue
     }
+    if (isWhitespaceCode(c)) {
+      let j = i + 1
+      while (j < line.length && isWhitespaceCode(line.charCodeAt(j))) j += 1
+      tokens.push({ kind: 'plain', text: line.slice(i, j) })
+      i = j
+      continue
+    }
+    if (isDigitCode(c)) {
+      let j = i
+      while (j < line.length && isDigitCode(line.charCodeAt(j))) j += 1
+      while (
+        j + 1 < line.length &&
+        line.charCodeAt(j) === 95 &&
+        isDigitCode(line.charCodeAt(j + 1))
+      ) {
+        j += 1
+        while (j < line.length && isDigitCode(line.charCodeAt(j))) j += 1
+      }
+      const boundaryStart = i === 0 || !isIdentPartCode(line.charCodeAt(i - 1))
+      const boundaryEnd = j === line.length || !isIdentPartCode(line.charCodeAt(j))
+      if (boundaryStart && boundaryEnd) {
+        tokens.push({ kind: 'number', text: line.slice(i, j) })
+        i = j
+        continue
+      }
+      i += 1
+      continue
+    }
+    if (isIdentStartCode(c)) {
+      let j = i + 1
+      while (j < line.length && isIdentPartCode(line.charCodeAt(j))) j += 1
+      const text = line.slice(i, j)
+      const rest = line.slice(j)
+      if (keywords.has(text)) {
+        tokens.push({ kind: 'keyword', text })
+      } else if (BUILTIN_FUNCS.has(text) || /^\s*\(/.test(rest)) {
+        tokens.push({ kind: 'command', text })
+      } else if (/^\s*(?::|=[^=])/.test(rest)) {
+        tokens.push({ kind: 'property', text })
+      } else {
+        tokens.push({ kind: 'plain', text })
+      }
+      i = j
+      continue
+    }
+    if (
+      c === 123 || c === 125 || c === 40 || c === 41 || c === 91 || c === 93 ||
+      c === 46 || c === 44 || c === 58 || c === 61 || c === 59
+    ) {
+      let j = i + 1
+      while (j < line.length) {
+        const d = line.charCodeAt(j)
+        if (
+          d === 123 || d === 125 || d === 40 || d === 41 || d === 91 || d === 93 ||
+          d === 46 || d === 44 || d === 58 || d === 61 || d === 59
+        ) j += 1
+        else break
+      }
+      tokens.push({ kind: 'punctuation', text: line.slice(i, j) })
+      i = j
+      continue
+    }
+    i += 1
   }
   return tokens
 }
 
 function tokenizeJsonLine(line: string): SyntaxToken[] {
   const tokens: SyntaxToken[] = []
-  const pattern = /"(?:\\.|[^"\\])*"(?=\s*:)|"(?:\\.|[^"\\])*"|\b(?:true|false|null)\b|\b\d+\b|[{}[\]:,]+|\s+/g
-  for (const match of line.matchAll(pattern)) {
-    const text = match[0]
-    const rest = line.slice((match.index ?? 0) + text.length)
-    if (/^\s+$/.test(text)) {
-      tokens.push({ kind: 'plain', text })
-    } else if (text.startsWith('"')) {
+  let i = 0
+  while (i < line.length) {
+    const c = line.charCodeAt(i)
+    if (c === 34) {
+      const end = scanQuotedToken(line, i)
+      if (end === -1) {
+        i += 1
+        continue
+      }
+      const text = line.slice(i, end)
+      const rest = line.slice(end)
       tokens.push({ kind: /^\s*:/.test(rest) ? 'property' : 'string', text })
-    } else if (/^(?:true|false|null)$/.test(text)) {
-      tokens.push({ kind: 'keyword', text })
-    } else if (/^\d+$/.test(text)) {
-      tokens.push({ kind: 'number', text })
-    } else {
-      tokens.push({ kind: 'punctuation', text })
+      i = end
+      continue
     }
+    if (isWhitespaceCode(c)) {
+      let j = i + 1
+      while (j < line.length && isWhitespaceCode(line.charCodeAt(j))) j += 1
+      tokens.push({ kind: 'plain', text: line.slice(i, j) })
+      i = j
+      continue
+    }
+    if (c === 123 || c === 125 || c === 91 || c === 93 || c === 58 || c === 44) {
+      let j = i + 1
+      while (j < line.length) {
+        const d = line.charCodeAt(j)
+        if (d === 123 || d === 125 || d === 91 || d === 93 || d === 58 || d === 44) j += 1
+        else break
+      }
+      tokens.push({ kind: 'punctuation', text: line.slice(i, j) })
+      i = j
+      continue
+    }
+    if (isDigitCode(c)) {
+      let j = i
+      while (j < line.length && isDigitCode(line.charCodeAt(j))) j += 1
+      const boundaryStart = i === 0 || !isIdentPartCode(line.charCodeAt(i - 1))
+      const boundaryEnd = j === line.length || !isIdentPartCode(line.charCodeAt(j))
+      if (boundaryStart && boundaryEnd) {
+        tokens.push({ kind: 'number', text: line.slice(i, j) })
+        i = j
+        continue
+      }
+      i += 1
+      continue
+    }
+    if (isIdentStartCode(c)) {
+      let j = i + 1
+      while (j < line.length && isIdentPartCode(line.charCodeAt(j))) j += 1
+      const text = line.slice(i, j)
+      const boundaryStart = i === 0 || !isIdentPartCode(line.charCodeAt(i - 1))
+      const boundaryEnd = j === line.length || !isIdentPartCode(line.charCodeAt(j))
+      if (boundaryStart && boundaryEnd && (text === 'true' || text === 'false' || text === 'null')) {
+        tokens.push({ kind: 'keyword', text })
+      } else {
+        i += 1
+        continue
+      }
+      i = j
+      continue
+    }
+    i += 1
   }
   return tokens
 }

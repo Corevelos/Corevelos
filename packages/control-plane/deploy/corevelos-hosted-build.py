@@ -596,7 +596,8 @@ def start_local_registry_mirror(cache_dir=railpack_cache_dir):
                 digest_match = digest_pattern.fullmatch(digest_header) if isinstance(digest_header, str) else None
                 if not digest_match:
                     raise ValueError('refusing to emit invalid Docker-Content-Digest header')
-                self.send_header('Docker-Content-Digest', digest_header)
+                safe_digest = 'sha256:' + digest_match.group(1)
+                self.send_header('Docker-Content-Digest', safe_digest)
             self.end_headers()
             if self.command == 'HEAD':
                 return

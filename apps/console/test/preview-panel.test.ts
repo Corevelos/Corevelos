@@ -47,7 +47,7 @@ test('public preview keeps copy short while showing port, URL, open action and T
   assert.match(html, />Port</)
   assert.match(html, />Path \(optional\)</)
   assert.match(html, /https:\/\/3000-sbx_demo\.preview\.example\.test/)
-  assert.match(html, /href="https:\/\/3000-sbx_demo\.preview\.example\.test"/)
+  assert.match(html, /href="https:\/\/3000-sbx_demo\.preview\.example\.test\/?"/)
   assert.match(html, />Open</)
   assert.match(html, /Copy preview URL/)
   assert.match(html, />Direct TCP endpoint</)

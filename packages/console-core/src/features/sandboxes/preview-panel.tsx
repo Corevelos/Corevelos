@@ -136,7 +136,7 @@ function safePreviewHref(value: string | null): string | undefined {
   if (value === null) return undefined
   try {
     const parsed = new URL(value)
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? value : undefined
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.href : undefined
   } catch {
     return undefined
   }
