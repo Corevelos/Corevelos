@@ -18,6 +18,9 @@ export type CoreRoutePath =
   | '/keys'
   | '/webhooks'
   | '/schedules'
+  | '/agents'
+  | '/swarms'
+  | '/credentials'
   | '/velos-ai'
   | '/settings'
 

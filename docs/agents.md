@@ -6,7 +6,10 @@ Corevelos runs coding-agent CLIs inside MicroVM sandboxes, fans work across many
 - **Agent Swarms** — one request fans out 1–64 tasks across worker sandboxes (fresh from a template or forked from a prepared source sandbox), persists normalized events in PostgreSQL, optionally collects git patches, merges them into an integration sandbox, runs a verification command, and exposes a preview port.
 - **Agent Credentials** — account-level credential profiles with multiple accounts per provider (one active), covering API keys, OAuth/setup tokens, `/login` auth files, Bedrock, and guided browser/device sign-in relay.
 
-All three are available over REST, the built-in `/mcp` server (MCP tools listed below), and the official SDKs/CLI.
+All three are available over REST, the built-in `/mcp` server (MCP tools listed below), the official SDKs/CLI, and the console:
+- **Agents** (`/agents`) prompts and follows conversations inside a machine, with live normalized events, steering and interruption.
+- **Agent swarms** (`/swarms`) creates template or fork swarms, filters and inspects tasks, follows the live event log, steers or interrupts tasks, views task patches, and shows integration verification and preview results.
+- **Agent credentials** (`/credentials`) manages credential profiles and accounts, tests accounts, and runs guided subscription sign-in with a live relay status panel.
 
 ## Agent Runtime (per sandbox)
 

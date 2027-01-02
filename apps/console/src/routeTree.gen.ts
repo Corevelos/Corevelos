@@ -10,11 +10,14 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as AgentsRouteImport } from './routes/agents'
+import { Route as CredentialsRouteImport } from './routes/credentials'
 import { Route as HostingRouteImport } from './routes/hosting'
 import { Route as KeysRouteImport } from './routes/keys'
 import { Route as SchedulesRouteImport } from './routes/schedules'
 import { Route as SettingsRouteImport } from './routes/settings'
 import { Route as SnapshotsRouteImport } from './routes/snapshots'
+import { Route as SwarmsRouteImport } from './routes/swarms'
 import { Route as TemplatesRouteImport } from './routes/templates'
 import { Route as VelosAiRouteImport } from './routes/velos-ai'
 import { Route as VolumesRouteImport } from './routes/volumes'
@@ -27,6 +30,16 @@ import { Route as MachinesSandboxIdRouteImport } from './routes/machines/$sandbo
 const IndexRoute = IndexRouteImport.update({
   id: '/',
   path: '/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const AgentsRoute = AgentsRouteImport.update({
+  id: '/agents',
+  path: '/agents',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const CredentialsRoute = CredentialsRouteImport.update({
+  id: '/credentials',
+  path: '/credentials',
   getParentRoute: () => rootRouteImport,
 } as any)
 const HostingRoute = HostingRouteImport.update({
@@ -52,6 +65,11 @@ const SettingsRoute = SettingsRouteImport.update({
 const SnapshotsRoute = SnapshotsRouteImport.update({
   id: '/snapshots',
   path: '/snapshots',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SwarmsRoute = SwarmsRouteImport.update({
+  id: '/swarms',
+  path: '/swarms',
   getParentRoute: () => rootRouteImport,
 } as any)
 const TemplatesRoute = TemplatesRouteImport.update({
@@ -97,11 +115,14 @@ const MachinesSandboxIdRoute = MachinesSandboxIdRouteImport.update({
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
+  '/agents': typeof AgentsRoute
+  '/credentials': typeof CredentialsRoute
   '/hosting': typeof HostingRoute
   '/keys': typeof KeysRoute
   '/schedules': typeof SchedulesRoute
   '/settings': typeof SettingsRoute
   '/snapshots': typeof SnapshotsRoute
+  '/swarms': typeof SwarmsRoute
   '/templates': typeof TemplatesRoute
   '/velos-ai': typeof VelosAiRoute
   '/volumes': typeof VolumesRoute
@@ -113,11 +134,14 @@ export interface FileRoutesByFullPath {
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/agents': typeof AgentsRoute
+  '/credentials': typeof CredentialsRoute
   '/hosting': typeof HostingRoute
   '/keys': typeof KeysRoute
   '/schedules': typeof SchedulesRoute
   '/settings': typeof SettingsRoute
   '/snapshots': typeof SnapshotsRoute
+  '/swarms': typeof SwarmsRoute
   '/templates': typeof TemplatesRoute
   '/velos-ai': typeof VelosAiRoute
   '/volumes': typeof VolumesRoute
@@ -130,11 +154,14 @@ export interface FileRoutesByTo {
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
+  '/agents': typeof AgentsRoute
+  '/credentials': typeof CredentialsRoute
   '/hosting': typeof HostingRoute
   '/keys': typeof KeysRoute
   '/schedules': typeof SchedulesRoute
   '/settings': typeof SettingsRoute
   '/snapshots': typeof SnapshotsRoute
+  '/swarms': typeof SwarmsRoute
   '/templates': typeof TemplatesRoute
   '/velos-ai': typeof VelosAiRoute
   '/volumes': typeof VolumesRoute
@@ -148,11 +175,14 @@ export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
+    | '/agents'
+    | '/credentials'
     | '/hosting'
     | '/keys'
     | '/schedules'
     | '/settings'
     | '/snapshots'
+    | '/swarms'
     | '/templates'
     | '/velos-ai'
     | '/volumes'
@@ -164,11 +194,14 @@ export interface FileRouteTypes {
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
+    | '/agents'
+    | '/credentials'
     | '/hosting'
     | '/keys'
     | '/schedules'
     | '/settings'
     | '/snapshots'
+    | '/swarms'
     | '/templates'
     | '/velos-ai'
     | '/volumes'
@@ -180,11 +213,14 @@ export interface FileRouteTypes {
   id:
     | '__root__'
     | '/'
+    | '/agents'
+    | '/credentials'
     | '/hosting'
     | '/keys'
     | '/schedules'
     | '/settings'
     | '/snapshots'
+    | '/swarms'
     | '/templates'
     | '/velos-ai'
     | '/volumes'
@@ -197,11 +233,14 @@ export interface FileRouteTypes {
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
+  AgentsRoute: typeof AgentsRoute
+  CredentialsRoute: typeof CredentialsRoute
   HostingRoute: typeof HostingRoute
   KeysRoute: typeof KeysRoute
   SchedulesRoute: typeof SchedulesRoute
   SettingsRoute: typeof SettingsRoute
   SnapshotsRoute: typeof SnapshotsRoute
+  SwarmsRoute: typeof SwarmsRoute
   TemplatesRoute: typeof TemplatesRoute
   VelosAiRoute: typeof VelosAiRoute
   VolumesRoute: typeof VolumesRoute
@@ -219,6 +258,20 @@ declare module '@tanstack/react-router' {
       path: '/'
       fullPath: '/'
       preLoaderRoute: typeof IndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/agents': {
+      id: '/agents'
+      path: '/agents'
+      fullPath: '/agents'
+      preLoaderRoute: typeof AgentsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/credentials': {
+      id: '/credentials'
+      path: '/credentials'
+      fullPath: '/credentials'
+      preLoaderRoute: typeof CredentialsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/hosting': {
@@ -254,6 +307,13 @@ declare module '@tanstack/react-router' {
       path: '/snapshots'
       fullPath: '/snapshots'
       preLoaderRoute: typeof SnapshotsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/swarms': {
+      id: '/swarms'
+      path: '/swarms'
+      fullPath: '/swarms'
+      preLoaderRoute: typeof SwarmsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/templates': {
@@ -317,11 +377,14 @@ declare module '@tanstack/react-router' {
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
+  AgentsRoute: AgentsRoute,
+  CredentialsRoute: CredentialsRoute,
   HostingRoute: HostingRoute,
   KeysRoute: KeysRoute,
   SchedulesRoute: SchedulesRoute,
   SettingsRoute: SettingsRoute,
   SnapshotsRoute: SnapshotsRoute,
+  SwarmsRoute: SwarmsRoute,
   TemplatesRoute: TemplatesRoute,
   VelosAiRoute: VelosAiRoute,
   VolumesRoute: VolumesRoute,

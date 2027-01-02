@@ -11,13 +11,13 @@ metadata:
 
 Corevelos runs a small harness-agnostic **Agent Runtime** (`corevelos-agent`) inside any sandbox. The control plane installs it on demand (the template must provide `python3` and the harness CLI), exposes it through the authenticated API, and never asks callers to talk to guest ports directly. Built-in harnesses: `claude` (Claude Code), `codex` (Codex CLI), `opencode` (OpenCode).
 
-Three surfaces work together:
+Surfaces that work together:
 
-| Need | REST | MCP tools |
+| Need | Console UI | CLI | REST | MCP tools |
 | --- | --- | --- |
-| Prompt/stream agents inside one sandbox | `/api/v1/sandboxes/{id}/agent/*` | `get_agent_capabilities`, `prompt_agent`, `agent_events`, `steer_agent`, `interrupt_agent`, `get_agent_prompt`, `list_agent_conversations` |
-| Fan out N agent tasks across N sandboxes | `/api/v1/swarms/*` | `create_swarm`, `list_swarms`, `get_swarm`, `swarm_events`, `get_swarm_task`, `get_swarm_task_patch`, `steer_swarm_task`, `interrupt_swarm_task`, `collect_swarm`, `cancel_swarm`, `delete_swarm` |
-| API keys & subscription logins | `/api/v1/agent-credentials/*` | `list_agent_credential_providers`, `list_agent_credential_profiles`, `create_agent_credential_profile`, `get_agent_credential_profile`, `delete_agent_credential_profile`, `list_agent_credential_accounts`, `add_agent_credential_account`, `activate_agent_credential_account`, `test_agent_credential_account`, `delete_agent_credential_account`, `start_agent_login`, `get_agent_login_session`, `submit_agent_login`, `cancel_agent_login` |
+| Prompt/stream agents inside one sandbox | `/agents` (`?sandbox=<id>&conversation=<id>`) | `corevelos agent prompt <sandboxId> --provider claude --profile <name>` (`-f` follows, `--new`/`--resume`), `agent ls`, `agent events`, `agent steer`, `agent interrupt`, `agent capabilities` | `/api/v1/sandboxes/{id}/agent/*` | `get_agent_capabilities`, `prompt_agent`, `agent_events`, `steer_agent`, `interrupt_agent`, `get_agent_prompt`, `list_agent_conversations` |
+| Fan out N agent tasks across N sandboxes | `/swarms` (`?swarm=<id>`) | `corevelos swarm create --from-sandbox <id> --task ... --integrate --verify "npm test" --preview-port 3000 --wait`, `swarm ls/get/events/wait/collect/task/patch/steer/interrupt/cancel/rm` | `/api/v1/swarms/*` | `create_swarm`, `list_swarms`, `get_swarm`, `swarm_events`, `get_swarm_task`, `get_swarm_task_patch`, `steer_swarm_task`, `interrupt_swarm_task`, `collect_swarm`, `cancel_swarm`, `delete_swarm` |
+| API keys & subscription logins | `/credentials` (`?login=<sessionId>`) | `corevelos credentials providers/ls/create/accounts/add/activate/test`, `credentials login claude-subscription`, `credentials login-start/status/submit/cancel` | `/api/v1/agent-credentials/*` | `list_agent_credential_providers`, `list_agent_credential_profiles`, `create_agent_credential_profile`, `get_agent_credential_profile`, `delete_agent_credential_profile`, `list_agent_credential_accounts`, `add_agent_credential_account`, `activate_agent_credential_account`, `test_agent_credential_account`, `delete_agent_credential_account`, `start_agent_login`, `get_agent_login_session`, `submit_agent_login`, `cancel_agent_login` |
 
 ## 1. Single-Sandbox Agent Runtime
 
@@ -136,7 +136,13 @@ Manual alternatives that work everywhere: add `claude-subscription` with the out
 - `prompt_agent` / `swarm_events` show the agent's own auth errors (e.g. `error` events, `prompt.error`); never log `env` or login file contents into shared outputs.
 - Never paste secrets into sandbox metadata, swarm metadata, task prompts, titles or event filters — those are stored and returned.
 
-## 4. Safety & Cleanup Checklist
+## 4. Console, CLI & MCP Client Workflow
+
+- **Console UI:** open **Agents** (`/agents`) to pick a machine, prompt Claude Code/Codex/OpenCode, watch normalized events live, steer or interrupt a running turn, and reopen persistent conversations. **Agent swarms** (`/swarms`) creates a swarm from the dialog (template or running-sandbox fork, per-task overrides, integration/verify/preview), follows the live event log, steers/interrupts tasks, and downloads task patches. **Credentials** (`/credentials`) manages profiles, tests accounts, and runs the guided subscription sign-in panel.
+- **CLI:** `corevelos agent prompt <sandboxId> "fix the tests" -f --provider claude --profile work` remembers the current conversation per sandbox; bare follow-ups continue it until `--new` or `--resume <id>`. Use `--attach <file>` to stage images/files into `/workspace/.corevelos/attachments/` for the turn, `--env K=V` for write-only turn env, and `--json`/`--jsonl` for automation. `corevelos swarm create` accepts `--task`/`--tasks` and `--wait` streams progress to a terminal status; `corevelos credentials add ... --api-key-stdin` keeps keys out of argv, and `corevelos credentials login claude-subscription` walks the guided sign-in in one command.
+- **MCP clients:** connect an agent client with `corevelos mcp init <claude|cursor|codex|opencode|antigravity|fx|windsurf|vscode> [--hosted] [--project]` (preserves unrelated config; `--inline-key` writes a `0600` file with the key inline and never prints it). The hosted catalog includes the full agent, swarm, and credential tool groups; use `corevelos mcp config` to print a credential-free local stdio block.
+
+## 5. Safety & Cleanup Checklist
 
 1. Obtain explicit `credentialProfile` choice when multiple profiles exist; `"none"` is explicit and safe for env-only runs.
 2. Bound time and cost: worker sandbox `timeoutSeconds`, `promptTimeoutSeconds`, swarm `concurrency`, and `autoCleanup` or explicit `cancel_swarm`/`delete_swarm`.

@@ -62,6 +62,9 @@ export function AppShell({ children }: { children: ReactNode }) {
     k: () => navigate({ to: '/keys' }),
     w: () => navigate({ to: '/webhooks' }),
     c: () => navigate({ to: '/schedules' }),
+    a: () => navigate({ to: '/agents' }),
+    r: () => navigate({ to: '/swarms' }),
+    d: () => navigate({ to: '/credentials' }),
     ...(runtime.features.billing ? { b: () => navigate({ to: '/billing' }) } : {}),
     ...runtime.extraLeaderShortcuts,
   })

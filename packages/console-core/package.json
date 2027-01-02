@@ -1,7 +1,7 @@
 {
   "name": "@corevelos/console-core",
   "version": "1.0.0",
-  "description": "Corevelos open-source operator console UI library — shared React 19 primitives, slot-based AppShell, API hooks, and core feature screens",
+  "description": "Corevelos open-source operator console UI library \u2014 shared React 19 primitives, slot-based AppShell, API hooks, and core feature screens",
   "author": "Corevelos",
   "license": "Apache-2.0",
   "type": "module",
@@ -251,7 +251,23 @@
     "./pages/schedules-page": "./src/pages/schedules-page.tsx",
     "./pages/velos-ai-page": "./src/pages/velos-ai-page.tsx",
     "./pages/databases-page": "./src/pages/databases-page.tsx",
-    "./pages/database-detail-page": "./src/pages/database-detail-page.tsx"
+    "./pages/database-detail-page": "./src/pages/database-detail-page.tsx",
+    "./features/agents/agent-event-list": "./src/features/agents/agent-event-list.tsx",
+    "./features/agents/api": "./src/features/agents/api.ts",
+    "./features/agents/use-agent-stream": "./src/features/agents/use-agent-stream.ts",
+    "./features/credentials/add-account-dialog": "./src/features/credentials/add-account-dialog.tsx",
+    "./features/credentials/api": "./src/features/credentials/api.ts",
+    "./features/credentials/profile-dialogs": "./src/features/credentials/profile-dialogs.tsx",
+    "./features/credentials/start-login-dialog": "./src/features/credentials/start-login-dialog.tsx",
+    "./features/credentials/subscription-login-panel": "./src/features/credentials/subscription-login-panel.tsx",
+    "./features/swarms/api": "./src/features/swarms/api.ts",
+    "./features/swarms/create-swarm-dialog": "./src/features/swarms/create-swarm-dialog.tsx",
+    "./features/swarms/swarm-detail": "./src/features/swarms/swarm-detail.tsx",
+    "./features/swarms/swarm-event-feed": "./src/features/swarms/swarm-event-feed.tsx",
+    "./features/swarms/use-swarm-event-stream": "./src/features/swarms/use-swarm-event-stream.ts",
+    "./pages/agents-page": "./src/pages/agents-page.tsx",
+    "./pages/credentials-page": "./src/pages/credentials-page.tsx",
+    "./pages/swarms-page": "./src/pages/swarms-page.tsx"
   },
   "files": [
     "src"
