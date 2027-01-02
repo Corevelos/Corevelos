@@ -491,11 +491,19 @@ def _opencode_discover_models(base_url, api_key):
         with urllib.request.urlopen(req, timeout=8) as resp:
             body = json.loads(resp.read().decode("utf-8"))
         models = body.get("data") if isinstance(body, dict) else body
-        ids = []
+        found = []
         for item in models if isinstance(models, list) else []:
-            if isinstance(item, dict) and item.get("id"):
-                ids.append(str(item["id"]))
-        return ids
+            if not isinstance(item, dict) or not item.get("id"):
+                continue
+            entry = {"id": str(item["id"])}
+            context = item.get("context_length")
+            output = item.get("max_output_tokens")
+            if isinstance(context, int) and not isinstance(context, bool) and context > 0:
+                entry["context"] = context
+            if isinstance(output, int) and not isinstance(output, bool) and output > 0:
+                entry["output"] = output
+            found.append(entry)
+        return found
     except Exception:
         return []
 
@@ -508,7 +516,9 @@ def _opencode_gateway_env(env, requested_model):
     if requested_model and "/" in requested_model and not requested_model.startswith("corevelos/"):
         return None
     preferred = requested_model or env.get("COREVELOS_AI_MODEL") or None
-    models = _opencode_discover_models(base, key)
+    discovered = _opencode_discover_models(base, key)
+    model_limits = {entry["id"]: entry for entry in discovered}
+    models = [entry["id"] for entry in discovered]
     if preferred and preferred.startswith("corevelos/"):
         preferred = preferred.split("/", 1)[1]
     if not preferred and models:
@@ -517,6 +527,18 @@ def _opencode_gateway_env(env, requested_model):
         preferred = "default"
     if preferred not in models:
         models = [preferred] + [m for m in models if m != preferred]
+    model_config = {}
+    for m in models:
+        entry = {"name": m}
+        info = model_limits.get(m, {})
+        limit = {}
+        if "context" in info:
+            limit["context"] = info["context"]
+        if "output" in info:
+            limit["output"] = info["output"]
+        if limit:
+            entry["limit"] = limit
+        model_config[m] = entry
     config = {
         "$schema": "https://opencode.ai/config.json",
         "enabled_providers": ["corevelos"],
@@ -526,7 +548,7 @@ def _opencode_gateway_env(env, requested_model):
                 "npm": "@ai-sdk/openai-compatible",
                 "name": "Corevelos",
                 "options": {"baseURL": base, "apiKey": "{env:COREVELOS_AI_API_KEY}"},
-                "models": {m: {"name": m} for m in models},
+                "models": model_config,
             }
         },
     }
@@ -624,7 +646,9 @@ def _pi_configure(st, env, requested_model):
         preferred = requested_model or env.get("COREVELOS_AI_MODEL") or None
         if preferred and "/" in preferred and preferred.startswith("corevelos/"):
             preferred = preferred.split("/", 1)[1]
-        models = _opencode_discover_models(base, key)
+        discovered = _opencode_discover_models(base, key)
+        model_limits = {entry["id"]: entry for entry in discovered}
+        models = [entry["id"] for entry in discovered]
         if not preferred and models:
             preferred = models[0]
         if not preferred:
@@ -648,8 +672,8 @@ def _pi_configure(st, env, requested_model):
                     "reasoning": True,
                     "input": ["text"],
                     "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
-                    "contextWindow": 128000,
-                    "maxTokens": 8192,
+                    "contextWindow": model_limits.get(m, {}).get("context", 128000),
+                    "maxTokens": model_limits.get(m, {}).get("output", 8192),
                 }
                 for m in models
             ],

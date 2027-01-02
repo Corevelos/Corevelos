@@ -180,7 +180,7 @@ async function waitFor<T>(
   throw new Error(`timed out waiting for ${label}${last instanceof Error ? `: ${last.message}` : ''}`)
 }
 
-test('codex and opencode adapters translate env, resume sessions, normalize events and surface nested errors', async () => {
+test('codex, opencode and pi adapters translate env, resume sessions, normalize events and surface nested errors', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'corevelos-agent-adapters-test-'))
   const home = join(dir, 'home')
   const binDir = join(dir, 'bin')
@@ -192,7 +192,12 @@ test('codex and opencode adapters translate env, resume sessions, normalize even
   const modelsServer = createHttpServer((req, res) => {
     if ((req.url ?? '').endsWith('/models')) {
       res.writeHead(200, { 'content-type': 'application/json' })
-      res.end(JSON.stringify({ object: 'list', data: [{ id: 'mock-model' }] }))
+      res.end(
+        JSON.stringify({
+          object: 'list',
+          data: [{ id: 'mock-model', context_length: 131072, max_output_tokens: 16384 }],
+        }),
+      )
       return
     }
     res.writeHead(404, { 'content-type': 'application/json' })
@@ -389,6 +394,10 @@ test('codex and opencode adapters translate env, resume sessions, normalize even
     assert.equal(config.provider.corevelos.options.baseURL, providerBaseUrl)
     assert.equal(config.provider.corevelos.options.apiKey, '{env:COREVELOS_AI_API_KEY}')
     assert.ok(config.provider.corevelos.models['mock-model'])
+    assert.deepEqual(config.provider.corevelos.models['mock-model'].limit, {
+      context: 131072,
+      output: 16384,
+    })
 
     const secondOpencode = opencodeLogs[1]!
     assert.equal(secondOpencode.args[secondOpencode.args.indexOf('--session') + 1], OPENCODE_SESSION_ID)
@@ -479,7 +488,10 @@ test('codex and opencode adapters translate env, resume sessions, normalize even
     assert.equal(piProvider?.baseUrl, providerBaseUrl)
     assert.equal(piProvider?.api, 'openai-completions')
     assert.equal(piProvider?.apiKey, '$COREVELOS_AI_API_KEY')
-    assert.ok(piProvider?.models?.some((model: { id: string }) => model.id === 'mock-model'))
+    const piModel = piProvider?.models?.find((model: { id: string }) => model.id === 'mock-model')
+    assert.ok(piModel)
+    assert.equal(piModel.contextWindow, 131072)
+    assert.equal(piModel.maxTokens, 16384)
 
     const secondPi = piLogs[1]!
     assert.equal(secondPi.args[secondPi.args.indexOf('--session-id') + 1], piSessionId)
