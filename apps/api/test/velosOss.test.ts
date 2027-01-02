@@ -10,6 +10,7 @@ import { gunzipSync } from 'node:zlib'
 import { OpencodeClient } from '@corevelos/control-plane/velos/opencodeClient.js'
 import { rewriteGuestEndpointUrl } from '@corevelos/control-plane/velos/configBuilder.js'
 import { velosLaunch } from '@corevelos/control-plane/velos/launch.js'
+import { velosKnowledgeFiles } from '@corevelos/control-plane/velos/knowledge.js'
 import { velosByocReasoningConfig, velosReasoningConfig } from '@corevelos/control-plane/velos/model.js'
 import { PgVelosStore } from '@corevelos/control-plane/velos/store.js'
 import { parseCoreConfig } from '@corevelos/control-plane/coreConfig.js'
@@ -735,9 +736,18 @@ test('velosLaunch chunks >32 KiB compressed env payloads cleanly, unsets all chu
   assert.equal(parsed.files[1]?.content, largeUncompressible)
 
   assert.throws(
-    () => velosLaunch(4096, [{ path: '/tmp/too-big', content: 'x'.repeat(200_000) }]),
+    () => velosLaunch(4096, [{ path: '/tmp/too-big', content: 'x'.repeat(300_000) }]),
     /budget/,
   )
+})
+
+test('the maintained Velos knowledge bundle fits the launch payload budget', () => {
+  const files = velosKnowledgeFiles()
+  assert.ok(files.length > 0)
+  // A skill addition that outgrows the command budget must fail here rather than
+  // silently breaking every Velos conversation at agent configuration time.
+  const launched = velosLaunch(4096, files)
+  assert.ok(Object.keys(launched.envs).length > 0)
 })
 
 test('velosReasoningConfig and velosByocReasoningConfig enable reasoning for Muse Ember 1.1 and capable BYOC models', () => {

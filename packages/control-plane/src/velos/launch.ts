@@ -1,9 +1,12 @@
 import { gzipSync } from 'node:zlib'
 
-const MAX_RAW_BYTES = 196_608
+// The bundled knowledge base grows with the shipped skills. Keep the raw bound
+// wide enough for the maintained skill library plus config, and allow enough
+// chunks for its compressed payload while every env value stays under 32 KiB.
+const MAX_RAW_BYTES = 262_144
 const MAX_ENV_VALUE_BYTES = 32_768
 const CHUNK_SIZE = 30_720
-const MAX_CHUNKS = 4
+const MAX_CHUNKS = 6
 
 /** Standard-library initialization runs in the same authorized command as the
  * server. The bundle contains maintained text/config references, never tokens.
