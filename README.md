@@ -105,7 +105,7 @@ Every number below comes from raw logs and zero-dependency Python 3 harnesses in
 - **Custom Templates, Snapshots & Volumes** — Build MicroVM templates from standard Docker/OCI images (with automatic guest-agent injection), roll back live snapshots, and mount persistent volumes across runs.
 - **Built-In App Hosting & Catalog** — Ship web services and workers from GitHub, Dockerfiles, Railpack, or the 1-click App Catalog with wildcard DNS, release rollbacks, deploy hooks, monorepo path filters, wait-for-CI gating, signed deployment webhooks, and first-class CLI, TypeScript/Python SDK and MCP support. ([App Hosting](./docs/hosting.md))
 - **Velos AI Agent (BYOC) & Native `/mcp`** — Run an autonomous coding agent in a sandbox using your own encrypted LLM keys (Anthropic, OpenAI, Gemini, OpenRouter, Ollama), or connect external MCP clients with a `cv_...` key. ([Velos Agent](./docs/velos-agent.md) · [MCP](./docs/mcp-and-api-keys.md))
-- **Coding Agents, Swarms & Subscription Auth** — Prompt Claude Code, Codex CLI and OpenCode inside any sandbox, fan out up to 64 parallel agent tasks from a template or forked source sandbox with git patch collection, integration verify and preview, and manage API keys plus vendor subscription logins (Claude Pro/Max, ChatGPT Plus/Pro, OpenCode, Bedrock) in encrypted credential profiles with guided sign-in. ([Agents & Swarms](./docs/agents.md))
+- **Coding Agents, Swarms & Subscription Auth** — Prompt Claude Code, Codex CLI, OpenCode and Pi inside any sandbox, fan out up to 64 parallel agent tasks from a template or forked source sandbox with git patch collection, integration verify and preview, and manage API keys plus vendor subscription logins (Claude Pro/Max, ChatGPT Plus/Pro, OpenCode, Bedrock) in encrypted credential profiles with guided sign-in. ([Agents & Swarms](./docs/agents.md))
 - **Built-In Auth & Automation** — Local admin login (`scrypt`), expiring scoped API keys, HMAC-signed lifecycle webhooks, and cron-scheduled sandbox runs out of the box.
 
 ---
@@ -264,7 +264,7 @@ SDK · CLI · MCP Clients · Web Console (:8787)
 - [Velos AI Agent (BYOC)](./docs/velos-agent.md) — Encrypted Bring-Your-Own-Credentials LLM configuration
 - [MCP & API Keys](./docs/mcp-and-api-keys.md) — Scoped API keys (`cv_...`) and connecting coding agents to `/mcp`
 - [Agent Skills](./docs/agent-skills.md) — Portable `agentskills.io` playbooks via `npx skills add`, CLI, and MCP (`SEP-2640`)
-- [Agents & Swarms](./docs/agents.md) — In-sandbox Agent Runtime (Claude Code, Codex, OpenCode), parallel agent swarms with patch integration, credential profiles, subscription logins and guided sign-in relay
+- [Agents & Swarms](./docs/agents.md) — In-sandbox Agent Runtime (Claude Code, Codex, OpenCode, Pi), parallel agent swarms with patch integration, credential profiles, subscription logins and guided sign-in relay
 
 ---
 

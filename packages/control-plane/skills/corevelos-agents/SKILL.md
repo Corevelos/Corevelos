@@ -21,7 +21,7 @@ Surfaces that work together:
 
 ## 1. Single-Sandbox Agent Runtime
 
-1. **Check the sandbox (`get_agent_capabilities` / `GET /sandboxes/{id}/agent`).** This ensures the runtime is installed and started (a paused sandbox is resumed first). The response lists available harnesses with versions and `activeRuns`. A template without `python3` fails with an actionable message.
+1. **Check the sandbox (`get_agent_capabilities` / `GET /sandboxes/{id}/agent`).** Ensures the runtime is installed and started (resumes a paused sandbox). The response lists available harnesses with versions and `activeRuns`.
 2. **Prompt (`prompt_agent` / `POST /sandboxes/{id}/agent/prompts`).** Returns immediately (202) with a prompt id and `conversationId`.
    - New conversation by default; continue with `conversationId` (session history is preserved via the harness's own resume flag), or set `newConversation: true` explicitly.
    - `harness` optional when the sandbox has a single available harness; `model`, `cwd`, `title`, `timeoutSeconds` optional.
@@ -29,7 +29,7 @@ Surfaces that work together:
    - `env` is **write-only** per-turn environment (never stored in events/state); explicit env overrides profile-derived env.
 3. **Stream events (`agent_events` / `GET /sandboxes/{id}/agent/events`).** Cursor-paged (`after`, default `-1`) with optional `conversationId`, `promptId`, `limit` (1–200) and long-poll `waitMs` (0–30000). Event types: `prompt` (status transitions queued/running/completed/failed/interrupted/cancelled), `session`, `text` (assistant text), `tool_start`, `tool_result`, `error`, `turn_end` (includes `status`, `summary`, `exitCode`). Pass `nextCursor` back as `after`; `active` names any currently running turn.
 4. **Steer or interrupt.** `steer_agent` interrupts the running turn in that conversation and queues the new prompt **in the same conversation**, preserving history. `interrupt_agent` stops the active turn (optionally for one `conversationId`).
-5. **Conversation persistence.** Conversations live on disk in the sandbox (`/root/.corevelos/agent`), so they survive pause/resume and are captured by `full` snapshots and forks. In a **forked** sandbox the copied runtime process from the parent is terminated on first use and a fresh runtime with its own key is installed; conversation history files remain readable. One active turn per conversation; different conversations can run in parallel up to the runtime limit.
+5. **Conversation persistence.** Conversations live on disk in the sandbox (`/root/.corevelos/agent`), so they survive pause/resume and are captured by `full` snapshots and forks. In a **forked** sandbox the copied runtime process from the parent is terminated on first use and a fresh runtime with its own key is installed; conversation history files remain readable. Different conversations can run in parallel up to the runtime limit.
 6. **Fork caveat.** Only fork a sandbox that has no running agent turns when possible; an in-flight turn in the parent is not resumed in the child (the child marks orphaned turns interrupted).
 
 ## 2. Parallel Agent Swarms
@@ -94,11 +94,11 @@ Coding agents need more than API keys: Claude Pro/Max and ChatGPT Plus/Pro are *
 - **One active account per credential per profile.** The first account is active automatically. Add another with `activate: true` or call `activate_agent_credential_account` to switch. Deleting the active account auto-promotes the oldest remaining account for that credential. Multiple accounts let you rotate keys or keep separate personal/team subscriptions.
 - Creating a profile with `copyFrom` duplicates API-key accounts only; subscription logins are never copied — re-add or sign in again.
 - Pass `credentialProfile` (profile id or name) on `prompt_agent`, `steer_agent` or `create_swarm`; omitted uses the caller's default profile; `"none"` disables profile injection and relies solely on explicit `env`.
-- Secrets are injected **directly** into the worker's harness process environment and login files (written `0600` inside the sandbox, never persisted in swarm state or events, and removed from logs). Explicit per-call `env` overrides profile env. Because real credentials exist inside the worker sandbox, use dedicated profiles/accounts for agent workloads, keep permissions minimal, and delete disposable swarms/sandboxes when finished.
+- Secrets are injected **directly** into the worker's harness process environment and login files (written `0600` inside the sandbox, never persisted in swarm state or events, and removed from logs). Because real credentials exist inside the worker sandbox, use dedicated profiles/accounts for agent workloads, keep permissions minimal, and delete disposable swarms/sandboxes when finished.
 
 ### 3.2 Supported providers & harness mapping
 
-| `credentialId` | Login input | Injected for `claude` | Injected for `codex` | Injected for `opencode` | Injected for `pi` |
+| `credentialId` | Login input | `claude` | `codex` | `opencode` | `pi` |
 | --- | --- | --- | --- | --- | --- |
 | `claude-subscription` | `claude setup-token` token (`oauthToken` / non-JSON `loginFile`) or `~/.claude/.credentials.json` (`content`) | `CLAUDE_CODE_OAUTH_TOKEN` and/or `~/.claude/.credentials.json` | — | — | — |
 | `anthropic-api-key` | `apiKey` | `ANTHROPIC_API_KEY` | — | `ANTHROPIC_API_KEY` | `ANTHROPIC_API_KEY` |
@@ -112,11 +112,11 @@ Coding agents need more than API keys: Claude Pro/Max and ChatGPT Plus/Pro are *
 | `mistral-api-key` | `apiKey` | — | — | `MISTRAL_API_KEY` | `MISTRAL_API_KEY` |
 | `moonshot-api-key` | `apiKey` (+ Kimi model) | `ANTHROPIC_BASE_URL=https://api.moonshot.ai/anthropic` + `ANTHROPIC_AUTH_TOKEN` | — | `MOONSHOT_API_KEY` | `MOONSHOT_API_KEY` |
 | `aws-bedrock` | `accessKeyId`+`secretAccessKey` (+`sessionToken`) or `bearerToken`; `metadata.region` required | `CLAUDE_CODE_USE_BEDROCK=1`, `AWS_REGION`, AWS creds / `AWS_BEARER_TOKEN_BEDROCK` | — | `AWS_REGION`, AWS creds / `AWS_BEARER_TOKEN_BEDROCK` | — |
-| `corevelos-ai-key` | `apiKey` (`cv_…`) + `metadata.baseUrl` (+ optional `metadata.model`) | — | `COREVELOS_AI_BASE_URL`, `COREVELOS_AI_API_KEY`, optional `COREVELOS_AI_MODEL` | same | same (isolated Pi `models.json` `corevelos` provider) |
+| `corevelos-ai-key` | `apiKey` (`cv_…`) + `metadata.baseUrl` (+ optional `metadata.model`) | — | `COREVELOS_AI_BASE_URL`, `COREVELOS_AI_API_KEY`, optional `COREVELOS_AI_MODEL` | same | same (isolated Pi `models.json`) |
 | `custom-api-key` | `apiKey` + `metadata.baseUrl` | `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN` | `OPENAI_BASE_URL`, `CODEX_API_KEY`, `OPENAI_API_KEY` | — | `OPENAI_BASE_URL`, `OPENAI_API_KEY` |
-| `github-token` | `apiKey` | `GH_TOKEN`, `GITHUB_TOKEN` (always injected alongside the model credential) | same | same | same |
+| `github-token` | `apiKey` | `GH_TOKEN`, `GITHUB_TOKEN` (always injected on top) | same | same | same |
 
-Precedence per harness: the first active **primary** provider in priority order supplies model access — `claude`: claude-subscription → anthropic → bedrock → openrouter → deepseek → moonshot → custom; `codex`: chatgpt-subscription → openai → deepseek → xai → corevelos-ai → custom; `opencode`: opencode-login → anthropic → openai → openrouter → deepseek → gemini → mistral → xai → moonshot → bedrock → corevelos-ai; `pi`: anthropic → openai → openrouter → deepseek → gemini → mistral → xai → moonshot → corevelos-ai → custom. Auxiliary `github-token` is added on top. Lower-priority active providers are skipped once a primary matched; switch accounts or profiles to change which credential applies. Pi also maps `MOONSHOT_API_KEY` to its `moonshotai` provider and `KIMI_API_KEY` to `kimi-coding` (for per-turn `env`).
+Precedence per harness: the first active **primary** provider in priority order supplies model access — `claude`: claude-subscription → anthropic → bedrock → openrouter → deepseek → moonshot → custom; `codex`: chatgpt-subscription → openai → deepseek → xai → corevelos-ai → custom; `opencode`: opencode-login → anthropic → openai → openrouter → deepseek → gemini → mistral → xai → moonshot → bedrock → corevelos-ai; `pi`: anthropic → openai → openrouter → deepseek → gemini → mistral → xai → moonshot → corevelos-ai → custom. Auxiliary `github-token` is added on top. Switch accounts or profiles to change which primary applies. Pi also maps `MOONSHOT_API_KEY` to `moonshotai` and `KIMI_API_KEY` to `kimi-coding`.
 
 ### 3.3 Guided subscription sign-in relay
 
@@ -128,13 +128,13 @@ For browser-based subscriptions you do not have to extract auth files by hand:
    - **Codex:** open `url`, enter the device `code`; the CLI writes `~/.codex/auth.json` and the session stores it as a `chatgpt-subscription` account automatically.
 3. On `completed`, `account` identifies the created account; the sign-in sandbox is destroyed. Sessions expire after 15 minutes; `cancel_agent_login` destroys immediately. Raw CLI output is never returned or persisted.
 
-Manual alternatives that work everywhere: add `claude-subscription` with the output of `claude setup-token` run on your own machine, or paste `~/.claude/.credentials.json` / `~/.codex/auth.json` / `~/.local/share/opencode/auth.json` as `loginFile`. Refresh tokens inside `.credentials.json` / `auth.json` are copied per turn; if a subscription session expires, re-sign-in or update the account.
+Manual alternatives: add `claude-subscription` with the output of `claude setup-token` run on your own machine, or paste `~/.claude/.credentials.json` / `~/.codex/auth.json` / `~/.local/share/opencode/auth.json` as `loginFile`. Refresh tokens inside `.credentials.json` / `auth.json` are copied per turn; if a subscription session expires, re-sign-in or update the account.
 
 ### 3.4 Verifying credentials
 
 - `test_agent_credential_account` decrypts server-side and reports which env var names and login file paths the account maps to for its first matching harness — without values and without calling the vendor.
 - `prompt_agent` / `swarm_events` show the agent's own auth errors (e.g. `error` events, `prompt.error`); never log `env` or login file contents into shared outputs.
-- Never paste secrets into sandbox metadata, swarm metadata, task prompts, titles or event filters — those are stored and returned.
+- Never paste secrets into metadata, prompts, titles or event filters — those are stored and returned.
 
 ## 4. Console, CLI & MCP Client Workflow
 
