@@ -191,6 +191,8 @@ test('codex, opencode and pi adapters translate env, resume sessions, normalize 
   let child: ChildProcess | null = null
   const modelsServer = createHttpServer((req, res) => {
     if ((req.url ?? '').endsWith('/models')) {
+      // Cloudflare's edge rejects Python's default urllib User-Agent (1010).
+      assert.equal(req.headers['user-agent'], 'corevelos-agent/1.0')
       res.writeHead(200, { 'content-type': 'application/json' })
       res.end(
         JSON.stringify({

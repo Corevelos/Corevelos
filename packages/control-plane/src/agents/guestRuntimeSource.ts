@@ -487,7 +487,15 @@ def _opencode_command(prompt, session_id, resume, model, cwd):
 
 def _opencode_discover_models(base_url, api_key):
     try:
-        req = urllib.request.Request(base_url.rstrip("/") + "/models", headers={"Authorization": "Bearer " + api_key})
+        req = urllib.request.Request(
+            base_url.rstrip("/") + "/models",
+            headers={
+                "Authorization": "Bearer " + api_key,
+                "Accept": "application/json",
+                # Cloudflare rejects Python's default urllib User-Agent (error 1010).
+                "User-Agent": "corevelos-agent/1.0",
+            },
+        )
         with urllib.request.urlopen(req, timeout=8) as resp:
             body = json.loads(resp.read().decode("utf-8"))
         models = body.get("data") if isinstance(body, dict) else body
