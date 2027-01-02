@@ -586,7 +586,19 @@ def _parse_opencode_line(line, ctx):
         state = part.get("state") if isinstance(part.get("state"), dict) else {}
         call_id = part.get("callID") or part.get("id") or obj.get("callID")
         status = state.get("status") or obj.get("status")
+        key = str(call_id) if call_id else ""
+        started = ctx.get("tool_starts")
+        if not isinstance(started, set):
+            started = set()
+            ctx["tool_starts"] = started
         if status in ("completed", "error") or otype == "tool_use_error" or state.get("output") is not None:
+            if not key or key not in started:
+                if key:
+                    started.add(key)
+                ctx["emit"](
+                    type="tool_start",
+                    tool={"id": call_id, "name": str(tool_name), "input": jsonable(state.get("input", obj.get("input")))},
+                )
             ctx["emit"](
                 type="tool_result",
                 tool={
@@ -597,6 +609,8 @@ def _parse_opencode_line(line, ctx):
                 },
             )
         else:
+            if key:
+                started.add(key)
             ctx["emit"](
                 type="tool_start",
                 tool={"id": call_id, "name": str(tool_name), "input": jsonable(state.get("input", obj.get("input")))},

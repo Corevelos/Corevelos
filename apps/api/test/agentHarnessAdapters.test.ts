@@ -341,15 +341,21 @@ test('codex, opencode and pi adapters translate env, resume sessions, normalize 
     )
     const events = opencodeEvents.json.events
     assert.ok(events.some((event) => event.type === 'session' && event.sessionId === OPENCODE_SESSION_ID))
-    assert.ok(
-      events.some(
-        (event) =>
-          event.type === 'tool_result' &&
-          event.tool?.name === 'bash' &&
-          event.tool?.output === 'ok\n' &&
-          event.tool?.isError === false,
-      ),
+    const opencodeToolStart = events.findIndex(
+      (event) =>
+        event.type === 'tool_start' &&
+        event.tool?.name === 'bash' &&
+        event.tool?.input?.command === 'echo ok',
     )
+    const opencodeToolResult = events.findIndex(
+      (event) =>
+        event.type === 'tool_result' &&
+        event.tool?.name === 'bash' &&
+        event.tool?.output === 'ok\n' &&
+        event.tool?.isError === false,
+    )
+    assert.ok(opencodeToolStart !== -1)
+    assert.ok(opencodeToolResult > opencodeToolStart)
     assert.ok(events.some((event) => event.type === 'text' && event.text === 'opencode says hi'))
 
     // ── OpenCode: resume keeps the session id ───────────────────────────────
