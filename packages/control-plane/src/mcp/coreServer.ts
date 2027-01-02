@@ -2272,7 +2272,7 @@ const CORE_TOOLS: readonly CoreToolDef[] = [
   {
     name: 'get_agent_capabilities',
     description:
-      'Ensure the in-sandbox agent runtime is installed and running, then return its protocol capabilities and available coding-agent harnesses (claude, codex, opencode).',
+      'Ensure the in-sandbox agent runtime is installed and running, then return its protocol capabilities and available coding-agent harnesses (claude, codex, opencode, pi).',
     readOnly: false,
     profiles: ['agent', 'full'],
     inputSchema: { sandboxId: z.string().min(1) },
@@ -2309,13 +2309,13 @@ const CORE_TOOLS: readonly CoreToolDef[] = [
   {
     name: 'prompt_agent',
     description:
-      'Prompt a coding agent (claude, codex or opencode) inside a sandbox. Starts a new conversation by default or continues `conversationId`; returns a queued prompt id immediately. Poll `agent_events` for streaming text/tool/status events, `get_agent_prompt` for status, `steer_agent` to redirect a running turn and `interrupt_agent` to stop it. `credentialProfile` selects which account-level credential profile supplies API keys / subscription logins (omit for the default profile, "none" disables profile injection; `env` is write-only and overrides profile env).',
+      'Prompt a coding agent (claude, codex, opencode or pi) inside a sandbox. Starts a new conversation by default or continues `conversationId`; returns a queued prompt id immediately. Poll `agent_events` for streaming text/tool/status events, `get_agent_prompt` for status, `steer_agent` to redirect a running turn and `interrupt_agent` to stop it. `credentialProfile` selects which account-level credential profile supplies API keys / subscription logins (omit for the default profile, "none" disables profile injection; `env` is write-only and overrides profile env).',
     readOnly: false,
     profiles: ['agent', 'full'],
     inputSchema: {
       sandboxId: z.string().min(1),
       prompt: z.string().min(1),
-      harness: z.enum(['claude', 'codex', 'opencode']).optional(),
+      harness: z.enum(['claude', 'codex', 'opencode', 'pi']).optional(),
       model: z.string().min(1).optional(),
       conversationId: z.string().min(1).optional(),
       newConversation: z.boolean().optional(),

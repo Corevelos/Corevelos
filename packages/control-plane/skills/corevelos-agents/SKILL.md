@@ -1,6 +1,6 @@
 ---
 name: corevelos-agents
-description: Drive coding agents inside Corevelos sandboxes (Claude Code, Codex CLI, OpenCode), run parallel agent swarms across many sandboxes with git patch collection and integration verification, and manage account-level AI credentials including API keys and vendor subscription logins (Claude Pro/Max, ChatGPT Plus/Pro, OpenCode, Bedrock). Use for agent prompting, event streaming, steering, interruption, agent fan-out/parallel vibe-coding, or credential profiles and guided sign-in. Do not use for raw sandbox lifecycle only (use corevelos-runtime / corevelos-state).
+description: Drive coding agents inside Corevelos sandboxes (Claude Code, Codex CLI, OpenCode, Pi), run parallel agent swarms across many sandboxes with git patch collection and integration verification, and manage account-level AI credentials including API keys and vendor subscription logins (Claude Pro/Max, ChatGPT Plus/Pro, OpenCode, Bedrock). Use for agent prompting, event streaming, steering, interruption, agent fan-out/parallel vibe-coding, or credential profiles and guided sign-in. Do not use for raw sandbox lifecycle only (use corevelos-runtime / corevelos-state).
 license: Apache-2.0
 metadata:
   author: corevelos
@@ -9,7 +9,7 @@ metadata:
 
 # Coding Agents, Swarms & Credential Profiles
 
-Corevelos runs a small harness-agnostic **Agent Runtime** (`corevelos-agent`) inside any sandbox. The control plane installs it on demand (the template must provide `python3` and the harness CLI), exposes it through the authenticated API, and never asks callers to talk to guest ports directly. Built-in harnesses: `claude` (Claude Code), `codex` (Codex CLI), `opencode` (OpenCode).
+Corevelos runs a small harness-agnostic **Agent Runtime** (`corevelos-agent`) inside any sandbox. The control plane installs it on demand (the template must provide `python3` and the harness CLI), exposes it through the authenticated API, and never asks callers to talk to guest ports directly. Built-in harnesses: `claude` (Claude Code), `codex` (Codex CLI), `opencode` (OpenCode), `pi` (Pi coding agent).
 
 Surfaces that work together:
 
@@ -98,25 +98,25 @@ Coding agents need more than API keys: Claude Pro/Max and ChatGPT Plus/Pro are *
 
 ### 3.2 Supported providers & harness mapping
 
-| `credentialId` | Login input | Injected for `claude` | Injected for `codex` | Injected for `opencode` |
-| --- | --- | --- | --- | --- |
-| `claude-subscription` | `claude setup-token` token (`oauthToken` / non-JSON `loginFile`) or `~/.claude/.credentials.json` (`content`) | `CLAUDE_CODE_OAUTH_TOKEN` and/or `~/.claude/.credentials.json` | — | — |
-| `anthropic-api-key` | `apiKey` | `ANTHROPIC_API_KEY` | — | `ANTHROPIC_API_KEY` |
-| `chatgpt-subscription` | `~/.codex/auth.json` contents (`loginFile` / `content`) | — | `~/.codex/auth.json` | — |
-| `openai-api-key` | `apiKey` | — | `CODEX_API_KEY`, `OPENAI_API_KEY` | `OPENAI_API_KEY` |
-| `opencode-login` | `~/.local/share/opencode/auth.json` contents | — | — | `~/.local/share/opencode/auth.json` |
-| `openrouter-api-key` | `apiKey` (+ model at prompt time) | `ANTHROPIC_BASE_URL=https://openrouter.ai/api`, `ANTHROPIC_AUTH_TOKEN` | — | `OPENROUTER_API_KEY` |
-| `deepseek-api-key` | `apiKey`, optional `metadata.model` | native Anthropic endpoint `https://api.deepseek.com/anthropic` + `ANTHROPIC_AUTH_TOKEN` + model defaults to `deepseek-chat` | `OPENAI_BASE_URL=https://api.deepseek.com/v1`, `CODEX_API_KEY`, `OPENAI_API_KEY` | `DEEPSEEK_API_KEY` |
-| `xai-api-key` | `apiKey` (+ Grok model) | — | `OPENAI_BASE_URL=https://api.x.ai/v1`, `CODEX_API_KEY`, `OPENAI_API_KEY` | `XAI_API_KEY` |
-| `gemini-api-key` | `apiKey` | — | — | `GEMINI_API_KEY` |
-| `mistral-api-key` | `apiKey` | — | — | `MISTRAL_API_KEY` |
-| `moonshot-api-key` | `apiKey` (+ Kimi model) | `ANTHROPIC_BASE_URL=https://api.moonshot.ai/anthropic` + `ANTHROPIC_AUTH_TOKEN` | — | `MOONSHOT_API_KEY` |
-| `aws-bedrock` | `accessKeyId`+`secretAccessKey` (+`sessionToken`) or `bearerToken`; `metadata.region` required | `CLAUDE_CODE_USE_BEDROCK=1`, `AWS_REGION`, AWS creds / `AWS_BEARER_TOKEN_BEDROCK` | — | `AWS_REGION`, AWS creds / `AWS_BEARER_TOKEN_BEDROCK` |
-| `corevelos-ai-key` | `apiKey` (`cv_…`) + `metadata.baseUrl` (+ optional `metadata.model`) | — | `COREVELOS_AI_BASE_URL`, `COREVELOS_AI_API_KEY`, optional `COREVELOS_AI_MODEL` | same |
-| `custom-api-key` | `apiKey` + `metadata.baseUrl` | `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN` | `OPENAI_BASE_URL`, `CODEX_API_KEY`, `OPENAI_API_KEY` | — |
-| `github-token` | `apiKey` | `GH_TOKEN`, `GITHUB_TOKEN` (always injected alongside the model credential) | same | same |
+| `credentialId` | Login input | Injected for `claude` | Injected for `codex` | Injected for `opencode` | Injected for `pi` |
+| --- | --- | --- | --- | --- | --- |
+| `claude-subscription` | `claude setup-token` token (`oauthToken` / non-JSON `loginFile`) or `~/.claude/.credentials.json` (`content`) | `CLAUDE_CODE_OAUTH_TOKEN` and/or `~/.claude/.credentials.json` | — | — | — |
+| `anthropic-api-key` | `apiKey` | `ANTHROPIC_API_KEY` | — | `ANTHROPIC_API_KEY` | `ANTHROPIC_API_KEY` |
+| `chatgpt-subscription` | `~/.codex/auth.json` contents (`loginFile` / `content`) | — | `~/.codex/auth.json` | — | — |
+| `openai-api-key` | `apiKey` | — | `CODEX_API_KEY`, `OPENAI_API_KEY` | `OPENAI_API_KEY` | `OPENAI_API_KEY` |
+| `opencode-login` | `~/.local/share/opencode/auth.json` contents | — | — | `~/.local/share/opencode/auth.json` | — |
+| `openrouter-api-key` | `apiKey` (+ model at prompt time) | `ANTHROPIC_BASE_URL=https://openrouter.ai/api`, `ANTHROPIC_AUTH_TOKEN` | — | `OPENROUTER_API_KEY` | `OPENROUTER_API_KEY` |
+| `deepseek-api-key` | `apiKey`, optional `metadata.model` | native Anthropic endpoint `https://api.deepseek.com/anthropic` + `ANTHROPIC_AUTH_TOKEN` + model defaults to `deepseek-chat` | `OPENAI_BASE_URL=https://api.deepseek.com/v1`, `CODEX_API_KEY`, `OPENAI_API_KEY` | `DEEPSEEK_API_KEY` | `DEEPSEEK_API_KEY` |
+| `xai-api-key` | `apiKey` (+ Grok model) | — | `OPENAI_BASE_URL=https://api.x.ai/v1`, `CODEX_API_KEY`, `OPENAI_API_KEY` | `XAI_API_KEY` | `XAI_API_KEY` |
+| `gemini-api-key` | `apiKey` | — | — | `GEMINI_API_KEY` | `GEMINI_API_KEY` |
+| `mistral-api-key` | `apiKey` | — | — | `MISTRAL_API_KEY` | `MISTRAL_API_KEY` |
+| `moonshot-api-key` | `apiKey` (+ Kimi model) | `ANTHROPIC_BASE_URL=https://api.moonshot.ai/anthropic` + `ANTHROPIC_AUTH_TOKEN` | — | `MOONSHOT_API_KEY` | `MOONSHOT_API_KEY` |
+| `aws-bedrock` | `accessKeyId`+`secretAccessKey` (+`sessionToken`) or `bearerToken`; `metadata.region` required | `CLAUDE_CODE_USE_BEDROCK=1`, `AWS_REGION`, AWS creds / `AWS_BEARER_TOKEN_BEDROCK` | — | `AWS_REGION`, AWS creds / `AWS_BEARER_TOKEN_BEDROCK` | — |
+| `corevelos-ai-key` | `apiKey` (`cv_…`) + `metadata.baseUrl` (+ optional `metadata.model`) | — | `COREVELOS_AI_BASE_URL`, `COREVELOS_AI_API_KEY`, optional `COREVELOS_AI_MODEL` | same | same (isolated Pi `models.json` `corevelos` provider) |
+| `custom-api-key` | `apiKey` + `metadata.baseUrl` | `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN` | `OPENAI_BASE_URL`, `CODEX_API_KEY`, `OPENAI_API_KEY` | — | `OPENAI_BASE_URL`, `OPENAI_API_KEY` |
+| `github-token` | `apiKey` | `GH_TOKEN`, `GITHUB_TOKEN` (always injected alongside the model credential) | same | same | same |
 
-Precedence per harness: the first active **primary** provider in priority order supplies model access — `claude`: claude-subscription → anthropic → bedrock → openrouter → deepseek → moonshot → custom; `codex`: chatgpt-subscription → openai → deepseek → xai → corevelos-ai → custom; `opencode`: opencode-login → anthropic → openai → openrouter → deepseek → gemini → mistral → xai → moonshot → bedrock → corevelos-ai. Auxiliary `github-token` is added on top. Lower-priority active providers are skipped once a primary matched; switch accounts or profiles to change which credential applies.
+Precedence per harness: the first active **primary** provider in priority order supplies model access — `claude`: claude-subscription → anthropic → bedrock → openrouter → deepseek → moonshot → custom; `codex`: chatgpt-subscription → openai → deepseek → xai → corevelos-ai → custom; `opencode`: opencode-login → anthropic → openai → openrouter → deepseek → gemini → mistral → xai → moonshot → bedrock → corevelos-ai; `pi`: anthropic → openai → openrouter → deepseek → gemini → mistral → xai → moonshot → corevelos-ai → custom. Auxiliary `github-token` is added on top. Lower-priority active providers are skipped once a primary matched; switch accounts or profiles to change which credential applies. Pi also maps `MOONSHOT_API_KEY` to its `moonshotai` provider and `KIMI_API_KEY` to `kimi-coding` (for per-turn `env`).
 
 ### 3.3 Guided subscription sign-in relay
 
@@ -138,7 +138,7 @@ Manual alternatives that work everywhere: add `claude-subscription` with the out
 
 ## 4. Console, CLI & MCP Client Workflow
 
-- **Console UI:** open **Agents** (`/agents`) to pick a machine, prompt Claude Code/Codex/OpenCode, watch normalized events live, steer or interrupt a running turn, and reopen persistent conversations. **Agent swarms** (`/swarms`) creates a swarm from the dialog (template or running-sandbox fork, per-task overrides, integration/verify/preview), follows the live event log, steers/interrupts tasks, and downloads task patches. **Credentials** (`/credentials`) manages profiles, tests accounts, and runs the guided subscription sign-in panel.
+- **Console UI:** open **Agents** (`/agents`) to pick a machine, prompt Claude Code/Codex/OpenCode/Pi, watch normalized events live, steer or interrupt a running turn, and reopen persistent conversations. **Agent swarms** (`/swarms`) creates a swarm from the dialog (template or running-sandbox fork, per-task overrides, integration/verify/preview), follows the live event log, steers/interrupts tasks, and downloads task patches. **Credentials** (`/credentials`) manages profiles, tests accounts, and runs the guided subscription sign-in panel.
 - **CLI:** `corevelos agent prompt <sandboxId> "fix the tests" -f --provider claude --profile work` remembers the current conversation per sandbox; bare follow-ups continue it until `--new` or `--resume <id>`. Use `--attach <file>` to stage images/files into `/workspace/.corevelos/attachments/` for the turn, `--env K=V` for write-only turn env, and `--json`/`--jsonl` for automation. `corevelos swarm create` accepts `--task`/`--tasks` and `--wait` streams progress to a terminal status; `corevelos credentials add ... --api-key-stdin` keeps keys out of argv, and `corevelos credentials login claude-subscription` walks the guided sign-in in one command.
 - **MCP clients:** connect an agent client with `corevelos mcp init <claude|cursor|codex|opencode|antigravity|fx|windsurf|vscode> [--hosted] [--project]` (preserves unrelated config; `--inline-key` writes a `0600` file with the key inline and never prints it). The hosted catalog includes the full agent, swarm, and credential tool groups; use `corevelos mcp config` to print a credential-free local stdio block.
 

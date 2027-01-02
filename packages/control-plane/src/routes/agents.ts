@@ -64,7 +64,7 @@ const agentRoutes: FastifyPluginAsyncZod<AgentRoutesOptions> = async (fastify) =
         security: SECURITY,
         summary: 'Agent runtime capabilities',
         description:
-          'Ensure the sandbox agent runtime is installed and running, then return its protocol capabilities and available harnesses (claude, codex, opencode).',
+          'Ensure the sandbox agent runtime is installed and running, then return its protocol capabilities and available harnesses (claude, codex, opencode, pi).',
         params: SandboxIdParamsSchema,
         response: { 200: AgentCapabilitiesSchema, ...ERRORS },
       },
@@ -113,7 +113,7 @@ const agentRoutes: FastifyPluginAsyncZod<AgentRoutesOptions> = async (fastify) =
         security: SECURITY,
         summary: 'Prompt a coding agent inside a sandbox',
         description:
-          'Start a new conversation (or continue/steer an existing one) with the requested harness (claude, codex, opencode) inside the sandbox. Returns immediately with a prompt id; stream normalized events from /agent/events. The runtime is installed on demand; a paused sandbox is resumed first.',
+          'Start a new conversation (or continue/steer an existing one) with the requested harness (claude, codex, opencode, pi) inside the sandbox. Returns immediately with a prompt id; stream normalized events from /agent/events. The runtime is installed on demand; a paused sandbox is resumed first.',
         params: SandboxIdParamsSchema,
         body: AgentPromptBodySchema,
         response: { 200: AgentPromptSchema, 202: AgentPromptSchema, ...ERRORS },

@@ -2,7 +2,7 @@
  * `agents.ts` — the Corevelos in-sandbox Agent Runtime contract.
  *
  * A sandbox can run a small, harness-agnostic agent server (`corevelos-agent`)
- * that drives a coding-agent CLI (Claude Code, Codex CLI, OpenCode) inside the
+ * that drives a coding-agent CLI (Claude Code, Codex CLI, OpenCode, Pi) inside the
  * sandbox. The control plane installs the runtime on demand and exposes it
  * behind the normal authenticated sandbox API, so callers never talk to a
  * guest port directly.
@@ -15,7 +15,7 @@ import { z } from 'zod'
 
 import { IsoTimestampSchema, SandboxIdParamsSchema } from './primitives.js'
 
-export const AGENT_HARNESSES = ['claude', 'codex', 'opencode'] as const
+export const AGENT_HARNESSES = ['claude', 'codex', 'opencode', 'pi'] as const
 export const AgentHarnessSchema = z.enum(AGENT_HARNESSES)
 export type AgentHarness = z.infer<typeof AgentHarnessSchema>
 

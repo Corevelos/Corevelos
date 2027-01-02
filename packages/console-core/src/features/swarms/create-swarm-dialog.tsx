@@ -39,6 +39,7 @@ export const HARNESS_LABELS: Record<AgentHarness, string> = {
   claude: 'Claude Code',
   codex: 'Codex',
   opencode: 'OpenCode',
+  pi: 'Pi',
 }
 
 const SOURCE_DEFAULT = 'default'

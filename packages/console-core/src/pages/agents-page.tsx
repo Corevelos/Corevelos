@@ -1,4 +1,5 @@
 import {
+  AGENT_HARNESSES,
   type AgentCapabilities,
   type AgentConversation,
   type AgentCredentialProfile,
@@ -65,9 +66,10 @@ const HARNESS_LABELS: Record<AgentHarness, string> = {
   claude: 'Claude Code',
   codex: 'Codex',
   opencode: 'OpenCode',
+  pi: 'Pi',
 }
 
-const ALL_HARNESSES: readonly AgentHarness[] = ['claude', 'codex', 'opencode']
+const ALL_HARNESSES: readonly AgentHarness[] = AGENT_HARNESSES
 
 const DEFAULT_PROFILE = '__default__'
 const NO_PROFILE = 'none'

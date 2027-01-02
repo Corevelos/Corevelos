@@ -197,7 +197,7 @@ export const AGENT_CREDENTIAL_PROVIDERS: readonly AgentCredentialProviderDef[] =
     'anthropic-api-key',
     'Anthropic API key',
     'Pay-as-you-go Anthropic API key (`ANTHROPIC_API_KEY`).',
-    ['claude', 'opencode'],
+    ['claude', 'opencode', 'pi'],
     (apiKey) => ({ ANTHROPIC_API_KEY: apiKey }),
   ),
   {
@@ -221,8 +221,8 @@ export const AGENT_CREDENTIAL_PROVIDERS: readonly AgentCredentialProviderDef[] =
   apiKeyProvider(
     'openai-api-key',
     'OpenAI API key',
-    'Pay-as-you-go OpenAI API key mapped to `CODEX_API_KEY` + `OPENAI_API_KEY` for Codex and `OPENAI_API_KEY` for OpenCode.',
-    ['codex', 'opencode'],
+    'Pay-as-you-go OpenAI API key mapped to `CODEX_API_KEY` + `OPENAI_API_KEY` for Codex and `OPENAI_API_KEY` for OpenCode and Pi.',
+    ['codex', 'opencode', 'pi'],
     (apiKey, _metadata, harness): Record<string, string> =>
       harness === 'codex'
         ? { OPENAI_API_KEY: apiKey, CODEX_API_KEY: apiKey }
@@ -251,8 +251,8 @@ export const AGENT_CREDENTIAL_PROVIDERS: readonly AgentCredentialProviderDef[] =
   apiKeyProvider(
     'openrouter-api-key',
     'OpenRouter API key',
-    'OpenRouter key mapped to Anthropic-compatible endpoints for Claude Code (`ANTHROPIC_BASE_URL`/`ANTHROPIC_AUTH_TOKEN`) and `OPENROUTER_API_KEY` for OpenCode. Pass a model (e.g. `anthropic/claude-sonnet-4.5`).',
-    ['claude', 'opencode'],
+    'OpenRouter key mapped to Anthropic-compatible endpoints for Claude Code (`ANTHROPIC_BASE_URL`/`ANTHROPIC_AUTH_TOKEN`) and `OPENROUTER_API_KEY` for OpenCode and Pi. Pass a model (e.g. `anthropic/claude-sonnet-4.5`).',
+    ['claude', 'opencode', 'pi'],
     (apiKey, _metadata, harness): Record<string, string> | null =>
       harness === 'claude'
         ? {
@@ -264,8 +264,8 @@ export const AGENT_CREDENTIAL_PROVIDERS: readonly AgentCredentialProviderDef[] =
   apiKeyProvider(
     'deepseek-api-key',
     'DeepSeek API key',
-    'DeepSeek key mapped to the native Anthropic endpoint for Claude Code (`https://api.deepseek.com/anthropic`), OpenAI-compatible endpoint for Codex, and `DEEPSEEK_API_KEY` for OpenCode.',
-    ['claude', 'codex', 'opencode'],
+    'DeepSeek key mapped to the native Anthropic endpoint for Claude Code (`https://api.deepseek.com/anthropic`), OpenAI-compatible endpoint for Codex, and `DEEPSEEK_API_KEY` for OpenCode and Pi.',
+    ['claude', 'codex', 'opencode', 'pi'],
     (apiKey, metadata, harness): Record<string, string> | null => {
       const model = metadata.model?.trim() || 'deepseek-chat'
       if (harness === 'claude') {
@@ -290,8 +290,8 @@ export const AGENT_CREDENTIAL_PROVIDERS: readonly AgentCredentialProviderDef[] =
   apiKeyProvider(
     'xai-api-key',
     'xAI (Grok) API key',
-    'xAI key mapped to the OpenAI-compatible endpoint for Codex (`https://api.x.ai/v1`) and `XAI_API_KEY` for OpenCode. Pass a Grok model.',
-    ['codex', 'opencode'],
+    'xAI key mapped to the OpenAI-compatible endpoint for Codex (`https://api.x.ai/v1`) and `XAI_API_KEY` for OpenCode and Pi. Pass a Grok model.',
+    ['codex', 'opencode', 'pi'],
     (apiKey, _metadata, harness): Record<string, string> | null =>
       harness === 'codex'
         ? { OPENAI_BASE_URL: 'https://api.x.ai/v1', OPENAI_API_KEY: apiKey, CODEX_API_KEY: apiKey }
@@ -300,22 +300,22 @@ export const AGENT_CREDENTIAL_PROVIDERS: readonly AgentCredentialProviderDef[] =
   apiKeyProvider(
     'gemini-api-key',
     'Google Gemini API key',
-    'Gemini API key (`GEMINI_API_KEY`) for OpenCode.',
-    ['opencode'],
+    'Gemini API key (`GEMINI_API_KEY`) for OpenCode and Pi.',
+    ['opencode', 'pi'],
     (apiKey) => ({ GEMINI_API_KEY: apiKey, GOOGLE_GENERATIVE_AI_API_KEY: apiKey }),
   ),
   apiKeyProvider(
     'mistral-api-key',
     'Mistral API key',
-    'Mistral API key (`MISTRAL_API_KEY`) for OpenCode.',
-    ['opencode'],
+    'Mistral API key (`MISTRAL_API_KEY`) for OpenCode and Pi.',
+    ['opencode', 'pi'],
     (apiKey) => ({ MISTRAL_API_KEY: apiKey }),
   ),
   apiKeyProvider(
     'moonshot-api-key',
     'Moonshot (Kimi) API key',
-    'Moonshot key mapped to the Anthropic-compatible endpoint for Claude Code and `MOONSHOT_API_KEY` for OpenCode. Pass a Kimi model.',
-    ['claude', 'opencode'],
+    'Moonshot key mapped to the Anthropic-compatible endpoint for Claude Code and `MOONSHOT_API_KEY` for OpenCode and Pi. Pass a Kimi model.',
+    ['claude', 'opencode', 'pi'],
     (apiKey, _metadata, harness): Record<string, string> | null =>
       harness === 'claude'
         ? {
@@ -365,8 +365,8 @@ export const AGENT_CREDENTIAL_PROVIDERS: readonly AgentCredentialProviderDef[] =
   apiKeyProvider(
     'corevelos-ai-key',
     'Corevelos AI gateway key',
-    'Corevelos managed AI gateway key (`cv_…`). Requires `metadata.baseUrl` (the gateway OpenAI-compatible base URL, e.g. `https://api.example.com/api/v1/ai/v1`) and optionally `metadata.model`. Used by Codex and OpenCode; Claude requires the Corevelos Claude adapter template.',
-    ['codex', 'opencode'],
+    'Corevelos managed AI gateway key (`cv_…`). Requires `metadata.baseUrl` (the gateway OpenAI-compatible base URL, e.g. `https://api.example.com/api/v1/ai/v1`) and optionally `metadata.model`. Used by Codex, OpenCode and Pi; Claude requires the Corevelos Claude adapter template.',
+    ['codex', 'opencode', 'pi'],
     (apiKey, metadata) => {
       const baseUrl = safeHttpBaseUrl(metadata.baseUrl)
       if (baseUrl === null) return null
@@ -383,8 +383,8 @@ export const AGENT_CREDENTIAL_PROVIDERS: readonly AgentCredentialProviderDef[] =
   apiKeyProvider(
     'custom-api-key',
     'Custom Anthropic/OpenAI-compatible endpoint',
-    'Any API key + `metadata.baseUrl` (and optional `metadata.model`). For Claude the endpoint must speak the Anthropic Messages API (`ANTHROPIC_BASE_URL` + `ANTHROPIC_AUTH_TOKEN`); for Codex an OpenAI-compatible API (`OPENAI_BASE_URL` + `CODEX_API_KEY`/`OPENAI_API_KEY`).',
-    ['claude', 'codex'],
+    'Any API key + `metadata.baseUrl` (and optional `metadata.model`). For Claude the endpoint must speak the Anthropic Messages API (`ANTHROPIC_BASE_URL` + `ANTHROPIC_AUTH_TOKEN`); for Codex and Pi an OpenAI-compatible API (`OPENAI_BASE_URL` + `CODEX_API_KEY`/`OPENAI_API_KEY`).',
+    ['claude', 'codex', 'pi'],
     (apiKey, metadata, harness): Record<string, string> | null => {
       const baseUrl = safeHttpBaseUrl(metadata.baseUrl)
       if (baseUrl === null) return null
@@ -399,7 +399,7 @@ export const AGENT_CREDENTIAL_PROVIDERS: readonly AgentCredentialProviderDef[] =
     'github-token',
     'GitHub token',
     'Personal access token or fine-grained token for git/gh operations (`GH_TOKEN` + `GITHUB_TOKEN`). Injected for every harness alongside the model credential.',
-    ['claude', 'codex', 'opencode'],
+    ['claude', 'codex', 'opencode', 'pi'],
     (apiKey) => ({ GH_TOKEN: apiKey, GITHUB_TOKEN: apiKey }),
   ),
 ]
@@ -461,6 +461,19 @@ export const AGENT_CREDENTIAL_PRIORITY: Record<AgentHarness, readonly AgentCrede
     'moonshot-api-key',
     'aws-bedrock',
     'corevelos-ai-key',
+    'github-token',
+  ],
+  pi: [
+    'anthropic-api-key',
+    'openai-api-key',
+    'openrouter-api-key',
+    'deepseek-api-key',
+    'gemini-api-key',
+    'mistral-api-key',
+    'xai-api-key',
+    'moonshot-api-key',
+    'corevelos-ai-key',
+    'custom-api-key',
     'github-token',
   ],
 }

@@ -105,6 +105,46 @@ emit({
 emit({ type: 'step_finish', sessionID: sessionId, part: { type: 'step-finish', reason: 'stop' } })
 `
 
+const FAKE_PI = `#!/usr/bin/env node
+const fs = require('node:fs')
+const args = process.argv.slice(2)
+if (args.includes('--version') || args.includes('-v')) {
+  process.stdout.write('0.80.3\\n')
+  process.exit(0)
+}
+const configDir = process.env.PI_CODING_AGENT_DIR ?? ''
+let modelsJson = null
+try { modelsJson = JSON.parse(fs.readFileSync(configDir + '/models.json', 'utf8')) } catch {}
+fs.appendFileSync(process.env.FAKE_HARNESS_LOG, JSON.stringify({
+  harness: 'pi',
+  args,
+  env: {
+    PI_CODING_AGENT_DIR: configDir || null,
+    PI_CODING_AGENT_SESSION_DIR: process.env.PI_CODING_AGENT_SESSION_DIR ?? null,
+    COREVELOS_AI_API_KEY: process.env.COREVELOS_AI_API_KEY ?? null,
+  },
+  modelsJson,
+}) + '\\n')
+const prompt = args[args.length - 1] ?? ''
+const sidIndex = args.indexOf('--session-id')
+const sessionId = sidIndex !== -1 ? args[sidIndex + 1] : 'pi-generated-session'
+const emit = (value) => process.stdout.write(JSON.stringify(value) + '\\n')
+emit({ type: 'session', version: 3, id: sessionId, cwd: '/workspace' })
+emit({ type: 'agent_start' })
+if (prompt.includes('PIERR')) {
+  emit({ type: 'message_end', message: { role: 'assistant', content: [], stopReason: 'error', errorMessage: 'pi auth failed' } })
+  emit({ type: 'agent_end', messages: [] })
+  process.exit(0)
+}
+emit({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: prompt.includes('second pi turn') ? 'pi resumed' : 'pi says hi' } })
+if (prompt.includes('PITOOL')) {
+  emit({ type: 'message_update', assistantMessageEvent: { type: 'toolcall_end', toolCall: { type: 'toolCall', id: 'call_pi_1', name: 'bash', arguments: { command: 'echo ok' } } } })
+  emit({ type: 'tool_execution_end', toolCallId: 'call_pi_1', toolName: 'bash', result: { content: [{ type: 'text', text: 'ok\\n' }] }, isError: false })
+}
+emit({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'done' }], stopReason: 'stop' } })
+emit({ type: 'agent_end', messages: [] })
+`
+
 async function freePort(): Promise<number> {
   const server = createServer()
   await new Promise<void>((resolve, reject) => {
@@ -169,8 +209,10 @@ test('codex and opencode adapters translate env, resume sessions, normalize even
     mkdirSync(home, { recursive: true })
     writeFileSync(join(binDir, 'codex'), FAKE_CODEX)
     writeFileSync(join(binDir, 'opencode'), FAKE_OPENCODE)
+    writeFileSync(join(binDir, 'pi'), FAKE_PI)
     chmodSync(join(binDir, 'codex'), 0o755)
     chmodSync(join(binDir, 'opencode'), 0o755)
+    chmodSync(join(binDir, 'pi'), 0o755)
 
     child = spawn(
       'python3',
@@ -351,6 +393,98 @@ test('codex and opencode adapters translate env, resume sessions, normalize even
     const secondOpencode = opencodeLogs[1]!
     assert.equal(secondOpencode.args[secondOpencode.args.indexOf('--session') + 1], OPENCODE_SESSION_ID)
     assert.equal(secondOpencode.args[secondOpencode.args.length - 1], 'second opencode turn')
+
+    // ── Pi: gateway models.json, normalized tool/text events, resume, error ──
+    const piFirst = await api<Record<string, any>>('POST', '/v1/prompts', {
+      prompt: 'hello pi PITOOL',
+      harness: 'pi',
+      timeoutSeconds: 20,
+    })
+    assert.equal(piFirst.status, 202)
+    const piFirstSettled = await settle(String(piFirst.json.id))
+    assert.equal(piFirstSettled.status, 'completed')
+    assert.equal(piFirstSettled.summary, 'pi says hi')
+    assert.equal(piFirstSettled.model, 'mock-model')
+    const piConversationId = String(piFirst.json.conversationId)
+    const piEvents = (
+      await api<{ events: Array<Record<string, any>> }>(
+        'GET',
+        `/v1/events?conversationId=${piConversationId}&after=-1&limit=100&waitMs=0`,
+      )
+    ).json.events
+    assert.ok(piEvents.some((event) => event.type === 'session'))
+    assert.ok(piEvents.some((event) => event.type === 'text' && event.text === 'pi says hi'))
+    assert.ok(
+      piEvents.some(
+        (event) =>
+          event.type === 'tool_start' &&
+          event.tool?.name === 'bash' &&
+          event.tool?.input?.command === 'echo ok',
+      ),
+    )
+    assert.ok(
+      piEvents.some(
+        (event) =>
+          event.type === 'tool_result' &&
+          event.tool?.name === 'bash' &&
+          event.tool?.output === 'ok\n' &&
+          event.tool?.isError === false,
+      ),
+    )
+
+    const piSecond = await api<Record<string, any>>('POST', '/v1/prompts', {
+      prompt: 'second pi turn',
+      harness: 'pi',
+      conversationId: piConversationId,
+      timeoutSeconds: 20,
+    })
+    const piSecondSettled = await settle(String(piSecond.json.id))
+    assert.equal(piSecondSettled.status, 'completed')
+    assert.equal(piSecondSettled.summary, 'pi resumed')
+
+    const piError = await api<Record<string, any>>('POST', '/v1/prompts', {
+      prompt: 'PIERR please',
+      harness: 'pi',
+      conversationId: piConversationId,
+      timeoutSeconds: 20,
+    })
+    const piErrorSettled = await settle(String(piError.json.id))
+    assert.equal(piErrorSettled.status, 'failed')
+    assert.equal(piErrorSettled.error, 'pi auth failed')
+
+    const piLogs = readFileSync(logPath, 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as {
+        harness: string
+        args: string[]
+        env: Record<string, string | null>
+        modelsJson: Record<string, any> | null
+      })
+      .filter((entry) => entry.harness === 'pi')
+    assert.equal(piLogs.length, 3)
+    const firstPi = piLogs[0]!
+    assert.equal(firstPi.args[0], '--print')
+    assert.ok(firstPi.args.includes('--mode'))
+    assert.equal(firstPi.args[firstPi.args.indexOf('--mode') + 1], 'json')
+    assert.equal(firstPi.args[firstPi.args.indexOf('--provider') + 1], 'corevelos')
+    assert.equal(firstPi.args[firstPi.args.indexOf('--model') + 1], 'mock-model')
+    assert.equal(firstPi.args[firstPi.args.length - 1], 'hello pi PITOOL')
+    const piSessionId = firstPi.args[firstPi.args.indexOf('--session-id') + 1]
+    assert.ok(piSessionId)
+    assert.equal(firstPi.env.COREVELOS_AI_API_KEY, 'cv_test_gateway_key')
+    assert.ok(firstPi.env.PI_CODING_AGENT_DIR)
+    assert.ok(firstPi.env.PI_CODING_AGENT_SESSION_DIR)
+    const piProvider = firstPi.modelsJson?.providers?.corevelos
+    assert.equal(piProvider?.baseUrl, providerBaseUrl)
+    assert.equal(piProvider?.api, 'openai-completions')
+    assert.equal(piProvider?.apiKey, '$COREVELOS_AI_API_KEY')
+    assert.ok(piProvider?.models?.some((model: { id: string }) => model.id === 'mock-model'))
+
+    const secondPi = piLogs[1]!
+    assert.equal(secondPi.args[secondPi.args.indexOf('--session-id') + 1], piSessionId)
+    assert.equal(secondPi.args[secondPi.args.length - 1], 'second pi turn')
+    assert.equal(secondPi.args[secondPi.args.indexOf('--model') + 1], 'mock-model')
   } finally {
     if (child !== null) {
       child.kill('SIGTERM')

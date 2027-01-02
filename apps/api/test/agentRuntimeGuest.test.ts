@@ -299,11 +299,34 @@ test('corevelos-agent runtime drives a harness, streams events, resumes, steers,
     assert.ok(failedEvents.some((event) => event.type === 'error'))
     assert.ok(failedEvents.some((event) => event.type === 'turn_end' && event.status === 'failed'))
 
+    // 6b. An explicitly requested cwd that does not exist fails clearly instead of
+    // silently running the harness in HOME.
+    const invalidCwd = await api<Record<string, any>>('POST', '/v1/prompts', {
+      prompt: 'must not run',
+      conversationId,
+      cwd: '/nonexistent-agent-cwd',
+      timeoutSeconds: 30,
+    })
+    assert.equal(invalidCwd.status, 202)
+    const invalidCwdPrompt = await waitFor(async () => {
+      const res = await api<Record<string, any>>('GET', `/v1/prompts/${String(invalidCwd.json.id)}`)
+      return res.json.status === 'failed' ? res.json : null
+    }, 10_000, 'invalid cwd prompt settlement')
+    assert.match(String(invalidCwdPrompt.error ?? ''), /cwd does not exist in sandbox/)
+    const invalidCwdEvents = (
+      await api<{ events: Array<Record<string, any>> }>(
+        'GET',
+        `/v1/events?promptId=${String(invalidCwd.json.id)}&after=-1&limit=100&waitMs=0`,
+      )
+    ).json.events
+    assert.ok(invalidCwdEvents.some((event) => event.type === 'error' && /cwd does not exist/.test(String(event.error))))
+    assert.ok(invalidCwdEvents.some((event) => event.type === 'turn_end' && event.status === 'failed'))
+
     // 7. Conversations listing reflects both conversations (if any) and vehicle health stays green.
     const conversations = await api<{ conversations: Array<Record<string, any>> }>('GET', '/v1/conversations')
     assert.equal(conversations.status, 200)
     assert.ok(conversations.json.conversations.some((conv) => conv.id === conversationId))
-    assert.equal(conversations.json.conversations[0]?.promptCount, 6)
+    assert.equal(conversations.json.conversations[0]?.promptCount, 7)
   } finally {
     if (child !== null) {
       child.kill('SIGTERM')

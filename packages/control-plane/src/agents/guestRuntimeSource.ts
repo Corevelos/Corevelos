@@ -8,8 +8,8 @@
  *
  *  - conversations persisted under the state directory (survive pause/resume
  *    and full-VM forks; restart marks interrupted turns cleanly),
- *  - one harness process per turn (`claude`, `codex`, or `opencode`) with its
- *    native resume/session support,
+ *  - one harness process per turn (`claude`, `codex`, `opencode`, or `pi`) with
+ *    its native resume/session support,
  *  - a normalized append-only event log with monotonic cursors (`prompt`,
  *    `session`, `text`, `tool_start`, `tool_result`, `error`, `turn_end`),
  *  - steering (interrupt the active turn, then continue with the new prompt)
@@ -39,8 +39,8 @@ import urllib.request
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-HARNESS_ORDER = ("claude", "codex", "opencode")
-HARNESS_BINS = {"claude": "claude", "codex": "codex", "opencode": "opencode"}
+HARNESS_ORDER = ("claude", "codex", "opencode", "pi")
+HARNESS_BINS = {"claude": "claude", "codex": "codex", "opencode": "opencode", "pi": "pi"}
 MAX_BODY = 512 * 1024
 MAX_EVENTS_MEMORY = 50000
 MAX_SUMMARY = 32000
@@ -588,7 +588,191 @@ def _parse_opencode_line(line, ctx):
         if err:
             ctx["harness_error"] = str(err)
 
-PARSERS = {"claude": _parse_claude_line, "codex": _parse_codex_line, "opencode": _parse_opencode_line}
+def _pi_command(prompt, session_id, resume, model, cwd, provider):
+    cmd = ["pi", "--print", "--mode", "json", "--approve"]
+    if provider:
+        cmd += ["--provider", provider]
+    if model:
+        cmd += ["--model", model]
+    if session_id:
+        cmd += ["--session-id", session_id]
+    cmd += [prompt]
+    return cmd
+
+def _pi_configure(st, env, requested_model):
+    """Build a Pi models.json in an isolated config dir and return (provider, model)."""
+    base = (env.get("COREVELOS_AI_BASE_URL") or "").strip()
+    key = (env.get("COREVELOS_AI_API_KEY") or "").strip()
+    api_key_ref = "$COREVELOS_AI_API_KEY"
+    if not (base and key):
+        base = (env.get("OPENAI_BASE_URL") or "").strip()
+        key = (env.get("OPENAI_API_KEY") or "").strip()
+        api_key_ref = "$OPENAI_API_KEY"
+    if base and key:
+        original_dir = env.get("PI_CODING_AGENT_DIR") or os.path.join(env.get("HOME") or "/root", ".pi", "agent")
+        config = {}
+        try:
+            existing_path = os.path.join(original_dir, "models.json")
+            if os.path.isfile(existing_path):
+                with open(existing_path, "r", encoding="utf-8") as handle:
+                    parsed = json.load(handle)
+                if isinstance(parsed, dict):
+                    config = parsed
+        except Exception:
+            config = {}
+        providers = config.get("providers") if isinstance(config.get("providers"), dict) else {}
+        preferred = requested_model or env.get("COREVELOS_AI_MODEL") or None
+        if preferred and "/" in preferred and preferred.startswith("corevelos/"):
+            preferred = preferred.split("/", 1)[1]
+        models = _opencode_discover_models(base, key)
+        if not preferred and models:
+            preferred = models[0]
+        if not preferred:
+            preferred = "default"
+        if preferred not in models:
+            models = [preferred] + [m for m in models if m != preferred]
+        providers["corevelos"] = {
+            "baseUrl": base,
+            "api": "openai-completions",
+            "apiKey": api_key_ref,
+            "compat": {
+                "supportsDeveloperRole": False,
+                "supportsReasoningEffort": True,
+                "supportsUsageInStreaming": True,
+                "maxTokensField": "max_tokens",
+            },
+            "models": [
+                {
+                    "id": m,
+                    "name": m,
+                    "reasoning": True,
+                    "input": ["text"],
+                    "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
+                    "contextWindow": 128000,
+                    "maxTokens": 8192,
+                }
+                for m in models
+            ],
+        }
+        config["providers"] = providers
+        config_dir = os.path.join(st.dir, "pi-config")
+        os.makedirs(config_dir, mode=0o700, exist_ok=True)
+        try:
+            os.chmod(config_dir, 0o700)
+        except Exception:
+            pass
+        target = os.path.join(config_dir, "models.json")
+        tmp = target + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as handle:
+            json.dump(config, handle, separators=(",", ":"))
+        try:
+            os.chmod(tmp, 0o600)
+        except Exception:
+            pass
+        os.replace(tmp, target)
+        env["PI_CODING_AGENT_DIR"] = config_dir
+        env.setdefault("PI_CODING_AGENT_SESSION_DIR", os.path.join(original_dir, "sessions"))
+        env.setdefault("PI_SKIP_VERSION_CHECK", "1")
+        env.setdefault("PI_TELEMETRY", "0")
+        return "corevelos", preferred
+    mapping = [
+        ("ANTHROPIC_API_KEY", "anthropic"),
+        ("OPENAI_API_KEY", "openai"),
+        ("MISTRAL_API_KEY", "mistral"),
+        ("XAI_API_KEY", "xai"),
+        ("OPENROUTER_API_KEY", "openrouter"),
+        ("GEMINI_API_KEY", "google"),
+        ("GOOGLE_API_KEY", "google"),
+        ("DEEPSEEK_API_KEY", "deepseek"),
+        ("MOONSHOT_API_KEY", "moonshotai"),
+        ("KIMI_API_KEY", "kimi-coding"),
+    ]
+    for variable, provider in mapping:
+        if (env.get(variable) or "").strip():
+            model = requested_model
+            if model and model.startswith(provider + "/"):
+                model = model.split("/", 1)[1]
+            return provider, model
+    return None, requested_model
+
+def _pi_result_text(content):
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for part in content:
+            if isinstance(part, str):
+                parts.append(part)
+            elif isinstance(part, dict) and part.get("type") in ("text", "input_text", "output_text"):
+                text = part.get("text")
+                if isinstance(text, str):
+                    parts.append(text)
+        return "\n".join(parts)
+    return jsonable(content)
+
+def _parse_pi_line(line, ctx):
+    try:
+        obj = json.loads(line)
+    except Exception:
+        return
+    if not isinstance(obj, dict):
+        return
+    otype = obj.get("type")
+    if otype == "session":
+        sid = obj.get("id")
+        if isinstance(sid, str) and sid:
+            ctx["session_id"] = sid
+            ctx["emit"](type="session", sessionId=sid)
+        return
+    if otype == "message_update":
+        ev = obj.get("assistantMessageEvent")
+        if not isinstance(ev, dict):
+            return
+        etype = ev.get("type")
+        if etype == "text_delta":
+            delta = ev.get("delta")
+            if isinstance(delta, str) and delta:
+                ctx["text_parts"].append(delta)
+                ctx["emit"](type="text", text=delta)
+        elif etype == "toolcall_end":
+            tool_call = ev.get("toolCall")
+            if isinstance(tool_call, dict):
+                ctx["emit"](
+                    type="tool_start",
+                    tool={
+                        "id": tool_call.get("id"),
+                        "name": str(tool_call.get("name") or "tool"),
+                        "input": jsonable(tool_call.get("arguments")),
+                    },
+                )
+        return
+    if otype == "tool_execution_end":
+        result = obj.get("result")
+        content = result.get("content") if isinstance(result, dict) else result
+        is_error = bool(obj.get("isError") or (isinstance(result, dict) and result.get("isError")))
+        ctx["emit"](
+            type="tool_result",
+            tool={
+                "id": obj.get("toolCallId"),
+                "name": str(obj.get("toolName") or "tool"),
+                "output": _pi_result_text(content),
+                "isError": is_error,
+            },
+        )
+        return
+    if otype == "message_end":
+        msg = obj.get("message")
+        if isinstance(msg, dict) and msg.get("role") == "assistant" and msg.get("stopReason") == "error":
+            ctx["harness_error"] = str(msg.get("errorMessage") or "pi error")
+        return
+    if otype == "error":
+        err = obj.get("error") or obj.get("message")
+        if isinstance(err, dict):
+            err = err.get("message") or str(err)
+        if err:
+            ctx["harness_error"] = str(err)
+
+PARSERS = {"claude": _parse_claude_line, "codex": _parse_codex_line, "opencode": _parse_opencode_line, "pi": _parse_pi_line}
 
 # ── Conversation worker ─────────────────────────────────────────────────────
 
@@ -818,6 +1002,8 @@ def spawn_harness(st, conv, prompt, prompt_env):
     child_env.setdefault("HOME", os.environ.get("HOME") or "/root")
     cwd = prompt.get("cwd") or conv.get("cwd") or "/workspace"
     if not os.path.isdir(cwd):
+        if cwd != "/workspace":
+            raise ApiError(400, "invalid_cwd", "cwd does not exist in sandbox: " + str(cwd))
         fallback = child_env.get("HOME") or "/"
         cwd = fallback if os.path.isdir(fallback) else "/"
     model = prompt.get("model")
@@ -879,7 +1065,7 @@ def spawn_harness(st, conv, prompt, prompt_env):
         cmd = _codex_command(prompt["prompt"], session_id, resume, codex_model, cwd, help_text, codex_overrides)
         if cmd and len(cmd) > 1 and cmd[1] == "resume" and ctx.get("session_id") is None:
             resume = False
-    else:
+    elif harness == "opencode":
         base_url = child_env.get("COREVELOS_AI_BASE_URL")
         api_key = child_env.get("COREVELOS_AI_API_KEY")
         if base_url and api_key:
@@ -890,6 +1076,13 @@ def spawn_harness(st, conv, prompt, prompt_env):
                 model = "corevelos/" + chosen
                 prompt["model"] = chosen
         cmd = _opencode_command(prompt["prompt"], session_id, resume, model, cwd)
+    elif harness == "pi":
+        if not resume:
+            ctx["session_id"] = str(uuid.uuid4())
+        pi_provider, pi_model = _pi_configure(st, child_env, model)
+        if model is None and pi_model:
+            prompt["model"] = pi_model
+        cmd = _pi_command(prompt["prompt"], ctx["session_id"], resume, pi_model, cwd, pi_provider)
     if not resume and harness == "claude":
         cmd = _claude_command(prompt["prompt"], ctx["session_id"], False, model, cwd)
     proc = subprocess.Popen(
@@ -1027,7 +1220,7 @@ class Runtime:
         for item in info:
             if item["available"]:
                 return item["id"]
-        raise ApiError(501, "no_harness", "no coding-agent harness (claude, codex, opencode) is installed in this sandbox")
+        raise ApiError(501, "no_harness", "no coding-agent harness (claude, codex, opencode, pi) is installed in this sandbox")
 
     def submit_prompt(self, body):
         if not isinstance(body, dict):
@@ -1039,7 +1232,7 @@ class Runtime:
             raise ApiError(413, "prompt_too_large", "prompt exceeds %d characters" % MAX_PROMPT)
         harness = body.get("harness")
         if harness is not None and harness not in HARNESS_ORDER:
-            raise ApiError(400, "invalid_harness", "harness must be one of: claude, codex, opencode")
+            raise ApiError(400, "invalid_harness", "harness must be one of: claude, codex, opencode, pi")
         model = body.get("model")
         if model is not None and (not isinstance(model, str) or not model.strip()):
             raise ApiError(400, "invalid_model", "model must be a non-empty string")
