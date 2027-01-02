@@ -37,6 +37,7 @@ Load only the specific skill(s) needed for the next step:
 | App Hosting (`https`/`private`/`tcp`/`worker`), custom domains, VM binding, GitHub/OCI/template deploys, encrypted `.env` revisions, registries, rollbacks | `corevelos-hosting` |
 | Live Linux Desktop Studio (noVNC, screenshots, mouse/keyboard/AT-SPI2, approvals & audit) | `corevelos-desktop` |
 | Self-Serve BYOC Linux KVM compute nodes, enrollment tokens, draining, invoices, and BYOC sandboxes | `corevelos-byoc` |
+| Coding agents in sandboxes (Claude Code, Codex, OpenCode), parallel agent swarms with patch integration, API-key & subscription credential profiles and guided sign-in | `corevelos-agents` |
 | Recurring 5-field UTC cron schedules, signed HMAC-SHA256 webhooks, deliveries, secret rotation | `corevelos-automation` |
 | 10+ parallel sandboxes, RL/eval sweeps, multi-tenant SaaS SDKs, E2B facade, headless agent backends | `corevelos-evals-and-sdks` |
 | Identity, workspaces/projects, `get_limits`, `429`/`402`/`quota_exceeded` blockers, VM metrics/logs/cost, billing reads | `corevelos-account` |

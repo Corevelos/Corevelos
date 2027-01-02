@@ -55,6 +55,10 @@ export const OssEnvSchema = CoreEnvSchema.extend({
   VELOS_OPENROUTER_API_KEY: z.string().trim().default(''),
   VELOS_OLLAMA_BASE_URL: z.string().trim().default(''),
   VELOS_OLLAMA_MODEL: z.string().trim().default(''),
+  // Sandbox templates that ship the vendor CLIs for guided subscription sign-in.
+  // Empty disables the relay unless a caller passes `template` explicitly.
+  AGENT_LOGIN_TEMPLATE_CLAUDE: z.string().trim().default(''),
+  AGENT_LOGIN_TEMPLATE_CODEX: z.string().trim().default(''),
 })
 
 interface PersistedSecrets {

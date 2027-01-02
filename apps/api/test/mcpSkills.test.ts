@@ -115,7 +115,7 @@ test('OSS /mcp implements SEP-2640 (io.modelcontextprotocol/skills), exact SHA-2
     assert.equal(listed.result.ttlMs, 300_000)
     assert.equal(listed.result.cacheScope, 'public')
     assert.ok(Array.isArray(listed.result.skills))
-    assert.equal(listed.result.skills.length, 14)
+    assert.equal(listed.result.skills.length, 15)
     assert.ok(listed.result.skills.some((s: any) => s.frontmatter.name === 'corevelos'))
     assert.ok(listed.result.skills.some((s: any) => s.frontmatter.name === 'corevelos-ssh'))
     assert.ok(listed.result.skills.some((s: any) => s.frontmatter.name === 'corevelos-databases'))
@@ -197,7 +197,7 @@ test('OSS /mcp implements SEP-2640 (io.modelcontextprotocol/skills), exact SHA-2
     )
     assert.equal(fallbackList.result.isError, undefined)
     const fallbackListData = JSON.parse(fallbackList.result.content[0].text).data
-    assert.equal(fallbackListData.skills.length, 14)
+    assert.equal(fallbackListData.skills.length, 15)
 
     const fallbackGet = await rpc(
       reqId++,

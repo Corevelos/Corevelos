@@ -49,6 +49,9 @@ export const PUBLIC_OPENAPI_TAGS = [
   'feedback',
   'velos',
   'ci',
+  'agents',
+  'swarms',
+  'agent-credentials',
 ] as const
 
 const PUBLIC_TAG_SET = new Set<string>(PUBLIC_OPENAPI_TAGS)

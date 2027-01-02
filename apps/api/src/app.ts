@@ -29,6 +29,10 @@ import {
 import { PTY_BEARER_SUBPROTOCOL_PREFIX } from '@corevelos/contract'
 import {
   API_PREFIX,
+  AgentCredentialCipher,
+  AgentCredentialService,
+  AgentLoginSessionService,
+  AgentService,
   AppError,
   AuditService,
   ByocVelosModelProvider,
@@ -51,6 +55,7 @@ import {
   OpencodeClient,
   OtelService,
   parseOtlpHeaders,
+  PgAgentCredentialStore,
   PgAuditStore,
   PgIdempotencyStore,
   PgKeyStore,
@@ -61,6 +66,7 @@ import {
   PgScheduleStore,
   PgSshAccessStore,
   PgStorageResourceStore,
+  PgSwarmStore,
   PgTemplateStore,
   PgVelosCredentialsStore,
   PgVelosStore,
@@ -71,6 +77,8 @@ import {
   SandboxStartAdmission,
   SandboxWarmPool,
   SchedulesService,
+  SwarmSecretCipher,
+  SwarmService,
   VelosCipher,
   VelosIdleReaper,
   VelosMcpCredentials,
@@ -80,6 +88,8 @@ import {
   configureGuestHttpResponseBudget,
   createApiKeyMcpAuthenticator,
   createMcpDispatch,
+  agentCredentialRoutes,
+  agentRoutes,
   databaseRoutes,
   enterRequestContext,
   getAppDb,
@@ -111,6 +121,7 @@ import {
   singleWorkspaceMembershipProvider,
   snapshotRoutes,
   streamRoutes,
+  swarmRoutes,
   resolveTemplateCapture,
   templateRoutes,
   velosRoutes,
@@ -617,6 +628,39 @@ export async function createOssApp(opts: CreateOssAppOptions = {}) {
     maxSandboxTimeoutSeconds: config.MAX_SANDBOX_TIMEOUT_SECONDS,
   })
 
+  // In-sandbox coding agent runtime, credential profiles, guided logins & swarms
+  const agentCredentials = new AgentCredentialService({
+    store: new PgAgentCredentialStore({ db }),
+    cipher: new AgentCredentialCipher(config.VELOS_ENCRYPTION_KEY),
+    logger: app.log,
+  })
+  const agents = new AgentService({
+    sandboxes,
+    apiKeyPepper: config.API_KEY_PEPPER,
+    credentialResolver: agentCredentials,
+  })
+  const swarms = new SwarmService({
+    store: new PgSwarmStore({ db, sealer: new SwarmSecretCipher(config.VELOS_ENCRYPTION_KEY) }),
+    sandboxes,
+    agents,
+    logger: app.log,
+    defaultTemplate: effectiveDefaultTemplate,
+    projects,
+  })
+  const agentLoginSessions = new AgentLoginSessionService({
+    sandboxes,
+    credentials: agentCredentials,
+    logger: app.log,
+    templates: {
+      ...(config.AGENT_LOGIN_TEMPLATE_CLAUDE
+        ? { 'claude-subscription': config.AGENT_LOGIN_TEMPLATE_CLAUDE }
+        : {}),
+      ...(config.AGENT_LOGIN_TEMPLATE_CODEX
+        ? { 'chatgpt-subscription': config.AGENT_LOGIN_TEMPLATE_CODEX }
+        : {}),
+    },
+  })
+
   // Velos Agent with encrypted BYOC credentials + optional env fallbacks
   const velosCipher = new VelosCipher(config.VELOS_ENCRYPTION_KEY)
   const velosCredentialsStore = new PgVelosCredentialsStore({ db })
@@ -732,6 +776,10 @@ export async function createOssApp(opts: CreateOssAppOptions = {}) {
   app.decorate('otel', otel)
   app.decorate('webhooks', webhooks)
   app.decorate('schedules', schedules)
+  app.decorate('agents', agents)
+  app.decorate('swarms', swarms)
+  app.decorate('agentCredentials', agentCredentials)
+  app.decorate('agentLoginSessions', agentLoginSessions)
   app.decorate('velos', velos)
   app.decorate('velosReaper', velosReaper)
   app.decorate('idleReaper', idleReaper)
@@ -747,6 +795,8 @@ export async function createOssApp(opts: CreateOssAppOptions = {}) {
     idleReaper.stop()
     if (pgProxy) await pgProxy.close()
     await databaseReaper.close()
+    swarms.close()
+    agentLoginSessions.close()
     await schedules.close()
     await velosReaper.close()
     await velos.close()
@@ -792,6 +842,9 @@ export async function createOssApp(opts: CreateOssAppOptions = {}) {
   })
   await app.register(ptyRoutes, { prefix: `${API_PREFIX}/sandboxes`, limits })
   await app.register(streamRoutes, { prefix: `${API_PREFIX}/sandboxes`, limits })
+  await app.register(agentRoutes, { prefix: `${API_PREFIX}/sandboxes` })
+  await app.register(swarmRoutes, { prefix: `${API_PREFIX}/swarms` })
+  await app.register(agentCredentialRoutes, { prefix: `${API_PREFIX}/agent-credentials` })
   await app.register(snapshotRoutes, { prefix: `${API_PREFIX}/snapshots` })
   await app.register(templateRoutes, { prefix: `${API_PREFIX}/templates` })
   app.post(
@@ -913,6 +966,7 @@ export async function createOssApp(opts: CreateOssAppOptions = {}) {
     app.webhooks.start()
     app.otel.start()
     app.schedules.start()
+    app.swarms.start()
     app.velosReaper.start()
     if (config.IDLE_REAPER_INTERVAL_MS > 0) app.idleReaper.start()
     databaseReaper.start()

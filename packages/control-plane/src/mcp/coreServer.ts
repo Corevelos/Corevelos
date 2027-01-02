@@ -9,10 +9,12 @@ import { randomUUID } from 'node:crypto'
 import { McpServer } from '@modelcontextprotocol/server'
 import type { CallToolResult } from '@modelcontextprotocol/server'
 import {
+  AgentCredentialIdSchema,
   BindHostedServiceSchema,
   BulkKillSandboxesBodySchema,
   CatalogAppIdSchema,
   CreateHostedReleaseSchema,
+  CreateSwarmBodySchema,
   CreateHostedServiceSchema,
   CreatePreviewTokenBodySchema,
   CreateSshKeyBodySchema,
@@ -99,6 +101,15 @@ function isMcpRichResult(value: unknown): value is McpRichResult {
 
 function shellQuote(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`
+}
+
+function queryString(params: Record<string, unknown>): string {
+  const search = new URLSearchParams()
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined && value !== null && value !== '') search.set(key, String(value))
+  }
+  const text = search.toString()
+  return text.length > 0 ? `?${text}` : ''
 }
 
 async function preparePrivateGuestSecret(
@@ -2255,6 +2266,492 @@ const CORE_TOOLS: readonly CoreToolDef[] = [
     inputSchema: { scheduleId: z.string().min(1) },
     run: (args, callApi) =>
       callApi('DELETE', `/api/v1/schedules/${encodeURIComponent(String(args.scheduleId))}`),
+  },
+
+  // ── Coding agents inside sandboxes ───────────────────────────────────────
+  {
+    name: 'get_agent_capabilities',
+    description:
+      'Ensure the in-sandbox agent runtime is installed and running, then return its protocol capabilities and available coding-agent harnesses (claude, codex, opencode).',
+    readOnly: false,
+    profiles: ['agent', 'full'],
+    inputSchema: { sandboxId: z.string().min(1) },
+    run: (args, callApi) =>
+      callApi('GET', `/api/v1/sandboxes/${encodeURIComponent(String(args.sandboxId))}/agent`),
+  },
+  {
+    name: 'list_agent_conversations',
+    description: 'List persistent coding-agent conversations hosted inside a sandbox.',
+    readOnly: true,
+    profiles: ['agent', 'full'],
+    inputSchema: { sandboxId: z.string().min(1) },
+    run: (args, callApi) =>
+      callApi(
+        'GET',
+        `/api/v1/sandboxes/${encodeURIComponent(String(args.sandboxId))}/agent/conversations`,
+      ),
+  },
+  {
+    name: 'get_agent_conversation',
+    description: 'Get one persistent coding-agent conversation inside a sandbox.',
+    readOnly: true,
+    profiles: ['agent', 'full'],
+    inputSchema: {
+      sandboxId: z.string().min(1),
+      conversationId: z.string().min(1),
+    },
+    run: (args, callApi) =>
+      callApi(
+        'GET',
+        `/api/v1/sandboxes/${encodeURIComponent(String(args.sandboxId))}/agent/conversations/${encodeURIComponent(String(args.conversationId))}`,
+      ),
+  },
+  {
+    name: 'prompt_agent',
+    description:
+      'Prompt a coding agent (claude, codex or opencode) inside a sandbox. Starts a new conversation by default or continues `conversationId`; returns a queued prompt id immediately. Poll `agent_events` for streaming text/tool/status events, `get_agent_prompt` for status, `steer_agent` to redirect a running turn and `interrupt_agent` to stop it. `credentialProfile` selects which account-level credential profile supplies API keys / subscription logins (omit for the default profile, "none" disables profile injection; `env` is write-only and overrides profile env).',
+    readOnly: false,
+    profiles: ['agent', 'full'],
+    inputSchema: {
+      sandboxId: z.string().min(1),
+      prompt: z.string().min(1),
+      harness: z.enum(['claude', 'codex', 'opencode']).optional(),
+      model: z.string().min(1).optional(),
+      conversationId: z.string().min(1).optional(),
+      newConversation: z.boolean().optional(),
+      cwd: z.string().min(1).optional(),
+      env: z.record(z.string(), z.string()).optional(),
+      timeoutSeconds: z.number().int().min(1).max(86_400).optional(),
+      title: z.string().min(1).optional(),
+      credentialProfile: z.string().min(1).optional(),
+      idempotencyKey: z.string().min(8).optional(),
+    },
+    run: (args, callApi) => {
+      const { sandboxId, ...body } = args
+      return callApi(
+        'POST',
+        `/api/v1/sandboxes/${encodeURIComponent(String(sandboxId))}/agent/prompts`,
+        body,
+      )
+    },
+  },
+  {
+    name: 'get_agent_prompt',
+    description: 'Get the current status, summary, error and exit code of an agent prompt turn.',
+    readOnly: true,
+    profiles: ['agent', 'full'],
+    inputSchema: {
+      sandboxId: z.string().min(1),
+      promptId: z.string().min(1),
+    },
+    run: (args, callApi) =>
+      callApi(
+        'GET',
+        `/api/v1/sandboxes/${encodeURIComponent(String(args.sandboxId))}/agent/prompts/${encodeURIComponent(String(args.promptId))}`,
+      ),
+  },
+  {
+    name: 'agent_events',
+    description:
+      'Read cursor-paged normalized agent events (prompt status, session, text, tool_start, tool_result, error, turn_end) for a sandbox. Filter by conversationId/promptId; use after for cursors and waitMs for long-polling.',
+    readOnly: true,
+    profiles: ['agent', 'full'],
+    inputSchema: {
+      sandboxId: z.string().min(1),
+      conversationId: z.string().min(1).optional(),
+      promptId: z.string().min(1).optional(),
+      after: z.number().int().min(-1).optional(),
+      limit: z.number().int().min(1).max(200).optional(),
+      waitMs: z.number().int().min(0).max(30_000).optional(),
+    },
+    run: (args, callApi) => {
+      const { sandboxId, ...query } = args
+      return callApi(
+        'GET',
+        `/api/v1/sandboxes/${encodeURIComponent(String(sandboxId))}/agent/events${queryString(query)}`,
+      )
+    },
+  },
+  {
+    name: 'steer_agent',
+    description:
+      'Steer a running agent conversation: interrupts the current turn and queues the new prompt in the same conversation, preserving session history.',
+    readOnly: false,
+    profiles: ['agent', 'full'],
+    inputSchema: {
+      sandboxId: z.string().min(1),
+      conversationId: z.string().min(1),
+      prompt: z.string().min(1),
+      credentialProfile: z.string().min(1).optional(),
+    },
+    run: (args, callApi) => {
+      const { sandboxId, ...body } = args
+      return callApi(
+        'POST',
+        `/api/v1/sandboxes/${encodeURIComponent(String(sandboxId))}/agent/steer`,
+        body,
+      )
+    },
+  },
+  {
+    name: 'interrupt_agent',
+    description: 'Interrupt the running agent turn in a sandbox (optionally only one conversation).',
+    readOnly: false,
+    profiles: ['agent', 'full'],
+    inputSchema: {
+      sandboxId: z.string().min(1),
+      conversationId: z.string().min(1).optional(),
+    },
+    run: (args, callApi) => {
+      const { sandboxId, ...body } = args
+      return callApi(
+        'POST',
+        `/api/v1/sandboxes/${encodeURIComponent(String(sandboxId))}/agent/interrupt`,
+        body,
+      )
+    },
+  },
+
+  // ── Agent swarms (parallel agent fan-out) ────────────────────────────────
+  {
+    name: 'create_swarm',
+    description:
+      'Fan out 1–64 coding-agent tasks across sandboxes in one request. Workers are created from a template or forked from a running source sandbox (`sourceSandboxId`, prepare once then fork N copies), driven concurrently up to `concurrency`, and tracked in a durable event log. Optional `integration` collects each worker’s git patch, merges patches into an integration sandbox (`git apply --3way`), runs `verifyCommand` and exposes a `previewPort`. `credentialProfile` supplies provider keys/subscription logins. Returns the swarm detail; follow with `swarm_events`.',
+    readOnly: false,
+    profiles: ['agent', 'full'],
+    inputSchema: CreateSwarmBodySchema,
+    run: (args, callApi) => callApi('POST', '/api/v1/swarms', args),
+  },
+  {
+    name: 'list_swarms',
+    description: 'List agent swarms in the workspace, newest first.',
+    readOnly: true,
+    profiles: ['agent', 'full'],
+    inputSchema: {
+      limit: z.number().int().min(1).max(100).optional(),
+      status: z
+        .enum(['queued', 'provisioning', 'running', 'integrating', 'completed', 'failed', 'cancelled'])
+        .optional(),
+      beforeCreatedAt: z.number().int().positive().optional(),
+    },
+    run: (args, callApi) => callApi('GET', `/api/v1/swarms${queryString(args)}`),
+  },
+  {
+    name: 'get_swarm',
+    description: 'Get one swarm with its tasks (status, summaries, errors, diff stats, patch sizes).',
+    readOnly: true,
+    profiles: ['agent', 'full'],
+    inputSchema: { swarmId: z.string().min(1) },
+    run: (args, callApi) =>
+      callApi('GET', `/api/v1/swarms/${encodeURIComponent(String(args.swarmId))}`),
+  },
+  {
+    name: 'swarm_events',
+    description:
+      'Read cursor-paged swarm events: swarm status, task lifecycle, normalized agent events, integration results (patch apply, verify output, previewPath) and errors. Filter by taskId and comma-separated types (swarm,task,agent,integration,error); use waitMs for long-polling.',
+    readOnly: true,
+    profiles: ['agent', 'full'],
+    inputSchema: {
+      swarmId: z.string().min(1),
+      after: z.number().int().min(-1).optional(),
+      limit: z.number().int().min(1).max(200).optional(),
+      waitMs: z.number().int().min(0).max(30_000).optional(),
+      taskId: z.string().min(1).optional(),
+      types: z.string().min(1).optional(),
+    },
+    run: (args, callApi) => {
+      const { swarmId, ...query } = args
+      return callApi(
+        'GET',
+        `/api/v1/swarms/${encodeURIComponent(String(swarmId))}/events${queryString(query)}`,
+      )
+    },
+  },
+  {
+    name: 'get_swarm_task',
+    description: 'Get one swarm task.',
+    readOnly: true,
+    profiles: ['agent', 'full'],
+    inputSchema: {
+      swarmId: z.string().min(1),
+      taskId: z.string().min(1),
+    },
+    run: (args, callApi) =>
+      callApi(
+        'GET',
+        `/api/v1/swarms/${encodeURIComponent(String(args.swarmId))}/tasks/${encodeURIComponent(String(args.taskId))}`,
+      ),
+  },
+  {
+    name: 'get_swarm_task_patch',
+    description: 'Get the git diff collected from a completed swarm worker sandbox.',
+    readOnly: true,
+    profiles: ['agent', 'full'],
+    inputSchema: {
+      swarmId: z.string().min(1),
+      taskId: z.string().min(1),
+    },
+    run: (args, callApi) =>
+      callApi(
+        'GET',
+        `/api/v1/swarms/${encodeURIComponent(String(args.swarmId))}/tasks/${encodeURIComponent(String(args.taskId))}/patch`,
+      ),
+  },
+  {
+    name: 'steer_swarm_task',
+    description:
+      'Steer one running swarm task: interrupts its current turn and queues the new prompt in the same conversation; polling picks up the new turn automatically.',
+    readOnly: false,
+    profiles: ['agent', 'full'],
+    inputSchema: {
+      swarmId: z.string().min(1),
+      taskId: z.string().min(1),
+      prompt: z.string().min(1),
+    },
+    run: (args, callApi) => {
+      const { swarmId, taskId, ...body } = args
+      return callApi(
+        'POST',
+        `/api/v1/swarms/${encodeURIComponent(String(swarmId))}/tasks/${encodeURIComponent(String(taskId))}/steer`,
+        body,
+      )
+    },
+  },
+  {
+    name: 'interrupt_swarm_task',
+    description: 'Interrupt the running turn of one swarm task.',
+    readOnly: false,
+    profiles: ['agent', 'full'],
+    inputSchema: {
+      swarmId: z.string().min(1),
+      taskId: z.string().min(1),
+    },
+    run: (args, callApi) =>
+      callApi(
+        'POST',
+        `/api/v1/swarms/${encodeURIComponent(String(args.swarmId))}/tasks/${encodeURIComponent(String(args.taskId))}/interrupt`,
+        {},
+      ),
+  },
+  {
+    name: 'collect_swarm',
+    description:
+      'Collect worker git patches for completed tasks and, when integration is enabled and all tasks are terminal, apply patches to the integration sandbox, run the verify command and return the integration result and preview path.',
+    readOnly: false,
+    profiles: ['agent', 'full'],
+    inputSchema: { swarmId: z.string().min(1) },
+    run: (args, callApi) =>
+      callApi('POST', `/api/v1/swarms/${encodeURIComponent(String(args.swarmId))}/collect`, {}),
+  },
+  {
+    name: 'cancel_swarm',
+    description:
+      'Cancel a swarm: interrupts running workers, marks unfinished tasks cancelled and (by default) kills all worker sandboxes and deletes their fork snapshots.',
+    readOnly: false,
+    profiles: ['agent', 'full'],
+    inputSchema: {
+      swarmId: z.string().min(1),
+      killSandboxes: z.boolean().optional(),
+    },
+    run: (args, callApi) => {
+      const { swarmId, ...body } = args
+      return callApi(
+        'POST',
+        `/api/v1/swarms/${encodeURIComponent(String(swarmId))}/cancel`,
+        { killSandboxes: body.killSandboxes ?? true },
+      )
+    },
+  },
+  {
+    name: 'delete_swarm',
+    description: 'Cancel (killing workers) and delete a swarm and its event log.',
+    readOnly: false,
+    profiles: ['agent', 'full'],
+    inputSchema: { swarmId: z.string().min(1) },
+    run: (args, callApi) =>
+      callApi('DELETE', `/api/v1/swarms/${encodeURIComponent(String(args.swarmId))}`),
+  },
+
+  // ── Account-level agent credentials (API keys + subscription logins) ─────
+  {
+    name: 'list_agent_credential_providers',
+    description:
+      'List supported agent credential providers (Claude subscription / Anthropic API key, ChatGPT subscription / OpenAI API key, OpenCode login, OpenRouter, DeepSeek, xAI, Gemini, Mistral, Moonshot, AWS Bedrock, Corevelos AI gateway key, custom compatible endpoint, GitHub token) with harness mapping and accepted fields.',
+    readOnly: true,
+    profiles: ['agent', 'full'],
+    inputSchema: {},
+    run: (_args, callApi) => callApi('GET', '/api/v1/agent-credentials/providers'),
+  },
+  {
+    name: 'list_agent_credential_profiles',
+    description:
+      'List credential profiles (with accounts, never secrets). The default profile is used by agent prompts that do not name a profile.',
+    readOnly: true,
+    profiles: ['agent', 'full'],
+    inputSchema: {},
+    run: (_args, callApi) => callApi('GET', '/api/v1/agent-credentials/profiles'),
+  },
+  {
+    name: 'get_agent_credential_profile',
+    description: 'Get one credential profile and its accounts by profile id or name.',
+    readOnly: true,
+    profiles: ['agent', 'full'],
+    inputSchema: { profile: z.string().min(1) },
+    run: (args, callApi) =>
+      callApi(
+        'GET',
+        `/api/v1/agent-credentials/profiles/${encodeURIComponent(String(args.profile))}`,
+      ),
+  },
+  {
+    name: 'create_agent_credential_profile',
+    description:
+      'Create a named credential profile (e.g. per agent/team). `copyFrom` copies API-key accounts from an existing profile; subscription logins are not copied.',
+    readOnly: false,
+    profiles: ['agent', 'full'],
+    inputSchema: {
+      name: z.string().min(1),
+      copyFrom: z.string().min(1).optional(),
+    },
+    run: (args, callApi) => callApi('POST', '/api/v1/agent-credentials/profiles', args),
+  },
+  {
+    name: 'delete_agent_credential_profile',
+    description: 'Delete a non-default credential profile and its accounts.',
+    readOnly: false,
+    profiles: ['agent', 'full'],
+    inputSchema: { profile: z.string().min(1) },
+    run: (args, callApi) =>
+      callApi(
+        'DELETE',
+        `/api/v1/agent-credentials/profiles/${encodeURIComponent(String(args.profile))}`,
+      ),
+  },
+  {
+    name: 'list_agent_credential_accounts',
+    description: 'List accounts in a credential profile (default profile when omitted). Secrets are never returned.',
+    readOnly: true,
+    profiles: ['agent', 'full'],
+    inputSchema: { profile: z.string().min(1).optional() },
+    run: (args, callApi) =>
+      callApi(
+        'GET',
+        `/api/v1/agent-credentials/profiles/${encodeURIComponent(String(args.profile ?? 'default'))}/accounts`,
+      ),
+  },
+  {
+    name: 'add_agent_credential_account',
+    description:
+      'Add an agent credential account to a profile (default when omitted). Supply `apiKey` for API-key providers, or `loginFile` (Claude setup token or ~/.claude/.credentials.json; Codex ~/.codex/auth.json; OpenCode auth.json), or `secret` fields for multi-field providers (AWS Bedrock: accessKeyId + secretAccessKey + metadata.region, or bearerToken + metadata.region). `metadata` carries non-secret hints such as baseUrl/model/region. Stored encrypted; secrets are never returned. The first account for a credential is active automatically; `activate: true` switches to this one.',
+    readOnly: false,
+    profiles: ['agent', 'full'],
+    inputSchema: {
+      profile: z.string().min(1).optional(),
+      credentialId: AgentCredentialIdSchema,
+      label: z.string().min(1).optional(),
+      apiKey: z.string().min(1).optional(),
+      loginFile: z.string().min(1).optional(),
+      secret: z.record(z.string(), z.string()).optional(),
+      metadata: z.record(z.string(), z.string()).optional(),
+      activate: z.boolean().optional(),
+    },
+    run: (args, callApi) => callApi('POST', '/api/v1/agent-credentials/accounts', args),
+  },
+  {
+    name: 'activate_agent_credential_account',
+    description: 'Make one credential account the active account for its credential in its profile.',
+    readOnly: false,
+    profiles: ['agent', 'full'],
+    inputSchema: { accountId: z.string().min(1) },
+    run: (args, callApi) =>
+      callApi(
+        'POST',
+        `/api/v1/agent-credentials/accounts/${encodeURIComponent(String(args.accountId))}/activate`,
+        {},
+      ),
+  },
+  {
+    name: 'test_agent_credential_account',
+    description:
+      'Verify a stored account decrypts and inspect which env variable names and login file paths it maps to (no secret values, no vendor call).',
+    readOnly: true,
+    profiles: ['agent', 'full'],
+    inputSchema: { accountId: z.string().min(1) },
+    run: (args, callApi) =>
+      callApi(
+        'POST',
+        `/api/v1/agent-credentials/accounts/${encodeURIComponent(String(args.accountId))}/test`,
+        {},
+      ),
+  },
+  {
+    name: 'delete_agent_credential_account',
+    description:
+      'Delete a credential account. If it was the active one, the oldest remaining account for the same credential becomes active.',
+    readOnly: false,
+    profiles: ['agent', 'full'],
+    inputSchema: { accountId: z.string().min(1) },
+    run: (args, callApi) =>
+      callApi(
+        'DELETE',
+        `/api/v1/agent-credentials/accounts/${encodeURIComponent(String(args.accountId))}`,
+      ),
+  },
+  {
+    name: 'start_agent_login',
+    description:
+      'Start a guided subscription sign-in (claude-subscription or chatgpt-subscription) inside a short-lived sandbox running the official CLI. Poll with get_agent_login_session for the authorization URL / device code; submit the pasted verification code with submit_agent_login for Claude; the resulting account is stored automatically when the CLI completes. Requires a sandbox template with the vendor CLI (pass `template` or rely on deployment defaults).',
+    readOnly: false,
+    profiles: ['agent', 'full'],
+    inputSchema: {
+      credentialId: z.enum(['claude-subscription', 'chatgpt-subscription']),
+      profile: z.string().min(1).optional(),
+      label: z.string().min(1).optional(),
+      template: z.string().min(1).optional(),
+    },
+    run: (args, callApi) => callApi('POST', '/api/v1/agent-credentials/login-sessions', args),
+  },
+  {
+    name: 'get_agent_login_session',
+    description: 'Poll a guided subscription sign-in session for URL, device code, status and resulting account.',
+    readOnly: true,
+    profiles: ['agent', 'full'],
+    inputSchema: { sessionId: z.string().min(1) },
+    run: (args, callApi) =>
+      callApi(
+        'GET',
+        `/api/v1/agent-credentials/login-sessions/${encodeURIComponent(String(args.sessionId))}`,
+      ),
+  },
+  {
+    name: 'submit_agent_login',
+    description: 'Forward the pasted verification code (or other input) to a waiting guided sign-in CLI.',
+    readOnly: false,
+    profiles: ['agent', 'full'],
+    inputSchema: {
+      sessionId: z.string().min(1),
+      input: z.string().min(1),
+    },
+    run: (args, callApi) => {
+      const { sessionId, ...body } = args
+      return callApi(
+        'POST',
+        `/api/v1/agent-credentials/login-sessions/${encodeURIComponent(String(sessionId))}/submit`,
+        body,
+      )
+    },
+  },
+  {
+    name: 'cancel_agent_login',
+    description: 'Cancel a guided sign-in session and destroy its sandbox.',
+    readOnly: false,
+    profiles: ['agent', 'full'],
+    inputSchema: { sessionId: z.string().min(1) },
+    run: (args, callApi) =>
+      callApi(
+        'DELETE',
+        `/api/v1/agent-credentials/login-sessions/${encodeURIComponent(String(args.sessionId))}`,
+      ),
   },
 
   // ── Managed PostgreSQL ───────────────────────────────────────────────────

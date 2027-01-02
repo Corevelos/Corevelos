@@ -212,6 +212,9 @@ export * from './schedules.js'
 export * from './templates.js'
 export * from './requests.js'
 export * from './responses.js'
+export * from './agents.js'
+export * from './swarms.js'
+export * from './agentCredentials.js'
 
 /**
  * The request schemas bound to the documented default budgets.

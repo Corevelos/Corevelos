@@ -15,6 +15,7 @@ Corevelos ships production [Agent Skills](https://agentskills.io) from a single 
 | [`corevelos-hosting`](../skills/corevelos-hosting/SKILL.md) | App Hosting (`https`/`private`/`tcp`/`worker`), GitHub/OCI/template deploys, build/runtime logs, encrypted `.env` revisions, rollbacks |
 | [`corevelos-automation`](../skills/corevelos-automation/SKILL.md) | 5-field UTC cron schedules, signed HMAC-SHA256 webhooks, delivery inspection, replay, and secret rotation |
 | [`corevelos-evals-and-sdks`](../skills/corevelos-evals-and-sdks/SKILL.md) | 10–250+ parallel sandboxes (`AsyncSandbox`, `Sandbox.bulkKill`), multi-tenant SaaS (`Tenants`, `files.watch`), E2B facade, headless agent backends |
+| [`corevelos-agents`](../skills/corevelos-agents/SKILL.md) | Coding agents in sandboxes (Claude Code, Codex, OpenCode), parallel agent swarms with git patch integration/verify/preview, API-key & subscription credential profiles and guided sign-in relay |
 | [`corevelos-account`](../skills/corevelos-account/SKILL.md) | Identity, workspaces/projects, `get_limits`, structured `429`/`402`/`quota_exceeded` blockers, VM metrics/logs/cost, billing reads |
 | [`corevelos-self-hosting`](../skills/corevelos-self-hosting/SKILL.md) | Deploying and operating self-hosted Corevelos Control Plane + Runtime, Caddy HTTPS, Redis, auth modes, `/mcp`, and BYOC Velos |
 
