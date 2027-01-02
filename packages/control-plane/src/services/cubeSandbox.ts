@@ -2732,11 +2732,15 @@ export class CubeSandboxService {
    * sandbox id that 502s on the very first envd request, so discard dead
    * candidates and fall through to the next warm entry or a cold boot.
    */
-  private async claimLiveWarmSandbox(template: string, autoPause: boolean): Promise<DriverSandboxInfo | undefined> {
+  private async claimLiveWarmSandbox(
+    template: string,
+    autoPause: boolean,
+    resources?: { cpuMilli?: number; memoryMib?: number },
+  ): Promise<DriverSandboxInfo | undefined> {
     if (this.warmPool === undefined) return undefined
     const maxAttempts = Math.max(1, this.warmPool.stats().targetSize)
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
-      const candidate = this.warmPool.claim(template, autoPause)
+      const candidate = this.warmPool.claim(template, autoPause, resources)
       if (candidate === undefined) return undefined
       try {
         const live = await this.driver.getInfo(candidate.sandboxId)
@@ -2972,6 +2976,7 @@ export class CubeSandboxService {
     if (
       this.billing.enforcesEntitlements ||
       this.startAdmission ||
+      this.warmPool?.targetResources !== undefined ||
       body.cpu !== undefined ||
       body.memory !== undefined ||
       body.rootfsSize !== undefined ||
@@ -3173,8 +3178,8 @@ export class CubeSandboxService {
           !piAgentTemplate &&
           exposure === 'restricted' &&
           effectiveTimeoutSeconds > 0 &&
-          body.cpu === undefined &&
-          body.memory === undefined &&
+          (this.warmPool.targetResources !== undefined ||
+            (body.cpu === undefined && body.memory === undefined)) &&
           body.rootfsSize === undefined &&
           body.backend === undefined &&
           body.envs === undefined &&
@@ -3186,7 +3191,12 @@ export class CubeSandboxService {
           body.autoPauseMemory === undefined &&
           body.autoResume !== true
 
-        const claimedWarm = canUseWarmPool ? await this.claimLiveWarmSandbox(template, autoPause) : undefined
+        const claimedWarm = canUseWarmPool
+          ? await this.claimLiveWarmSandbox(template, autoPause, {
+              ...(requestedCpuMilli === undefined ? {} : { cpuMilli: requestedCpuMilli }),
+              ...(requestedMemoryMib === undefined ? {} : { memoryMib: requestedMemoryMib }),
+            })
+          : undefined
         const claimedFromWarmPool = claimedWarm !== undefined
         if (claimedWarm !== undefined) {
           const claimedIso = new Date().toISOString()

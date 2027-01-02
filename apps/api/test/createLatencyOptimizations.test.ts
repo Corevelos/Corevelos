@@ -401,6 +401,205 @@ test('SandboxWarmPool serves virgin pre-warmed VMs instantaneously, strips pool 
   assert.equal(remaining.length, 0, `expected 0 leftover warm-pool VMs after shutdown, found ${remaining.length}`)
 })
 
+test('SandboxWarmPool boots exact configured 8 vCPU / 16 GiB VMs and claims only exact resource matches', async () => {
+  const schema = await createOssSchemaDb({ connectionString: TEST_DB_URL })
+  const driver = new InMemorySandboxDriver()
+  let createCalls = 0
+  let setTimeoutCalls = 0
+  const origCreate = driver.create.bind(driver)
+  driver.create = async (options) => {
+    createCalls++
+    return origCreate(options)
+  }
+  const origSetTimeout = driver.setTimeout.bind(driver)
+  driver.setTimeout = async (sandboxId, timeoutMs) => {
+    setTimeoutCalls++
+    return origSetTimeout(sandboxId, timeoutMs)
+  }
+  const cube = await startInMemoryCubeDouble(driver, [
+    {
+      templateID: 'base',
+      status: 'ready',
+      public: true,
+      aliases: ['base'],
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    },
+  ])
+  cube.templateDetails.set('base', {
+    templateID: 'base',
+    status: 'ready',
+    public: true,
+    aliases: ['base'],
+    createRequest: {
+      containers: [{ resources: { cpu: '1000m', mem: '2048Mi' } }],
+      annotations: {
+        'cube.master.vm.max_cpu': '16',
+        'cube.master.vm.max_memory_mb': '32768',
+      },
+    },
+  })
+
+  const env: NodeJS.ProcessEnv = {
+    NODE_ENV: 'test',
+    COREVELOS_AUTH_MODE: 'local',
+    DATABASE_URL: TEST_DB_URL,
+    DATABASE_SCHEMA: schema.schema,
+    E2B_API_URL: cube.baseUrl,
+    E2B_API_KEY: 'oss-test-cube-key',
+    PUBLIC_API_URL: 'http://localhost:8787',
+    SANDBOX_WARM_POOL_SIZE: '2',
+    SANDBOX_WARM_POOL_CPU_MILLI: '8000',
+    SANDBOX_WARM_POOL_MEMORY_MIB: '16384',
+  }
+
+  const config = parseOssConfig(env)
+  assert.equal(config.SANDBOX_WARM_POOL_CPU_MILLI, 8000)
+  assert.equal(config.SANDBOX_WARM_POOL_MEMORY_MIB, 16384)
+  const app = await createOssApp({
+    config,
+    env,
+    db: schema.db,
+    ownsDb: false,
+    driver,
+    cubeApi: cube.client,
+    logger: false,
+  })
+
+  try {
+    const boot = await runOssBootstrap({ db: schema.db, keys: app.keys, projects: app.projects, config })
+    const headers = { authorization: `Bearer ${boot.bootstrapApiKey}` }
+
+    for (let i = 0; i < 40 && createCalls < 2; i++) {
+      await new Promise((r) => setTimeout(r, 15))
+    }
+    assert.equal(createCalls, 2, 'sized warm pool should pre-boot 2 virgin VMs')
+    const pooled = (await driver.list()).filter(
+      (sb) => sb.metadata[WARM_POOL_METADATA_KEY] === 'true',
+    )
+    assert.equal(pooled.length, 2)
+    const pooledIds = new Set(pooled.map((vm) => vm.sandboxId))
+    for (const vm of pooled) {
+      assert.equal(vm.cpuCount, 8, 'each warm-pool VM must expose exactly 8 vCPU')
+      assert.equal(vm.cpuMilli, 8000)
+      assert.equal(vm.memoryMB, 16384, 'each warm-pool VM must expose exactly 16 GiB')
+    }
+    const warmCreates = driver.createOptions.filter((options) => options.metadata?.[WARM_POOL_METADATA_KEY] === 'true')
+    assert.equal(warmCreates.length, 2)
+    for (const options of warmCreates) {
+      assert.equal(options.cpu, 8000)
+      assert.equal(options.memory, 16384)
+    }
+
+    // A different ceiling must cold-boot, never receive a mismatched warm VM.
+    const mismatched = await app.inject({
+      method: 'POST',
+      url: '/api/v1/sandboxes',
+      headers,
+      payload: { timeoutSeconds: 180, cpu: 4000, memory: 8192 },
+    })
+    assert.equal(mismatched.statusCode, 201, mismatched.body)
+    const mismatchedCreated = mismatched.json() as { sandboxId: string; cpuCount: number; memoryMB: number }
+    assert.equal(pooledIds.has(mismatchedCreated.sandboxId), false, '4 vCPU / 8 GiB request must not claim an 8 vCPU / 16 GiB warm VM')
+    assert.equal(mismatchedCreated.cpuCount, 4)
+    assert.equal(mismatchedCreated.memoryMB, 8192)
+
+    // A default template-baseline create must also cold-boot rather than claim a larger VM.
+    const baseline = await app.inject({
+      method: 'POST',
+      url: '/api/v1/sandboxes',
+      headers,
+      payload: { timeoutSeconds: 180 },
+    })
+    assert.equal(baseline.statusCode, 201, baseline.body)
+    const baselineCreated = baseline.json() as { sandboxId: string }
+    assert.equal(pooledIds.has(baselineCreated.sandboxId), false, 'default baseline request must not claim an 8 vCPU / 16 GiB warm VM')
+
+    // Exact 8 vCPU / 16 GiB request claims a warm VM synchronously.
+    const createsBeforeClaim = createCalls
+    const matched = await app.inject({
+      method: 'POST',
+      url: '/api/v1/sandboxes',
+      headers,
+      payload: {
+        timeoutSeconds: 180,
+        cpu: 8000,
+        memory: 16384,
+        metadata: { run: 'sized-warm-test' },
+      },
+    })
+    assert.equal(matched.statusCode, 201, matched.body)
+    const created = matched.json() as {
+      sandboxId: string
+      cpuCount: number
+      memoryMB: number
+      timeoutSeconds: number
+      metadata: Record<string, string>
+    }
+    assert.equal(pooledIds.has(created.sandboxId), true, 'exact 8 vCPU / 16 GiB request must claim a pre-warmed VM')
+    assert.equal(created.cpuCount, 8)
+    assert.equal(created.memoryMB, 16384)
+    assert.equal(created.timeoutSeconds, 180)
+    assert.equal(created.metadata.run, 'sized-warm-test')
+    assert.equal(created.metadata[WARM_POOL_METADATA_KEY], undefined, 'warm-pool metadata must be stripped')
+    assert.equal(created.metadata[WARM_POOL_SYSTEM_METADATA_KEY], undefined, 'warm-pool system marker must be stripped')
+    assert.ok(setTimeoutCalls >= 1, 'claimed warm-pool sandbox should sync caller timeout upstream')
+    assert.ok(createCalls >= createsBeforeClaim, 'claiming must not boot a fresh VM synchronously')
+
+    for (const sandboxId of [mismatchedCreated.sandboxId, baselineCreated.sandboxId, created.sandboxId]) {
+      const del = await app.inject({ method: 'DELETE', url: `/api/v1/sandboxes/${sandboxId}`, headers })
+      assert.equal(del.statusCode, 204, del.body)
+    }
+  } finally {
+    await app.close()
+    await cube.close()
+    await schema.drop()
+  }
+  const remaining = await driver.list()
+  assert.equal(remaining.length, 0, `expected 0 leftover warm-pool VMs after shutdown, found ${remaining.length}`)
+})
+
+test('SandboxWarmPool rejects unpaired resource options and refuses to pool mismatched VMs', async () => {
+  const driver = new InMemorySandboxDriver()
+  assert.throws(
+    () => new SandboxWarmPool({ driver, templateId: 'base', size: 1, defaultAutoPause: true, cpuMilli: 8000 }),
+    /configured together/,
+  )
+  assert.throws(
+    () => new SandboxWarmPool({ driver, templateId: 'base', size: 1, defaultAutoPause: true, memoryMib: 16384 }),
+    /configured together/,
+  )
+
+  const origCreate = driver.create.bind(driver)
+  let createCalls = 0
+  driver.create = async (options) => {
+    createCalls++
+    const info = await origCreate(options)
+    // Simulate a runtime silently ignoring the cpu/memory request.
+    return { ...info, cpuCount: 1, cpuMilli: 1000, memoryMB: 2048 }
+  }
+  const pool = new SandboxWarmPool({
+    driver,
+    templateId: 'base',
+    size: 1,
+    defaultAutoPause: true,
+    cpuMilli: 8000,
+    memoryMib: 16384,
+  })
+  pool.start()
+  try {
+    for (let i = 0; i < 60 && !(createCalls > 0 && pool.stats().inFlight === 0); i++) {
+      await new Promise((r) => setTimeout(r, 10))
+    }
+    assert.equal(createCalls, 1)
+    assert.equal(pool.stats().ready, 0, 'mismatched VM must never enter the ready pool')
+    assert.equal((await driver.list()).length, 0, 'mismatched VM must be killed immediately')
+    assert.equal(await pool.claim('base', true, { cpuMilli: 8000, memoryMib: 16384 }), undefined)
+  } finally {
+    await pool.stop()
+  }
+})
+
 test('SandboxWarmPool direct unit check: never double-claims and reaps stale unclaimed VMs without racing an overlapping deploy', async () => {
   const driver = new InMemorySandboxDriver()
   // Seed warm-pool VMs from a previous boot: one old enough that its owner

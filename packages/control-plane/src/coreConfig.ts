@@ -189,6 +189,32 @@ export const CoreEnvSchema = z.object({
   SANDBOX_MINING_POOL_BLOCK_ENABLED: booleanish(false),
   /** Number of virgin pre-warmed MicroVMs to keep ready for the default template (0 disables). */
   SANDBOX_WARM_POOL_SIZE: z.coerce.number().int().min(0).max(64).default(0),
+  /**
+   * Optional exact CPU ceiling (millicores, whole-vCPU multiple) for each warm-pool VM.
+   * Set together with SANDBOX_WARM_POOL_MEMORY_MIB so the pool serves only creates that
+   * resolve to the same ceiling; unset inherits the template baseline.
+   */
+  SANDBOX_WARM_POOL_CPU_MILLI: z.preprocess(
+    (value) => (value === '' || value === undefined ? undefined : value),
+    z.coerce
+      .number()
+      .int()
+      .min(1_000)
+      .max(64_000)
+      .refine((v) => v % 1_000 === 0, 'SANDBOX_WARM_POOL_CPU_MILLI must be a whole vCPU multiple (e.g. 8000)')
+      .optional(),
+  ),
+  /** Optional exact memory ceiling (MiB, 128 MiB multiple) for each warm-pool VM. */
+  SANDBOX_WARM_POOL_MEMORY_MIB: z.preprocess(
+    (value) => (value === '' || value === undefined ? undefined : value),
+    z.coerce
+      .number()
+      .int()
+      .min(128)
+      .max(262_144)
+      .refine((v) => v % 128 === 0, 'SANDBOX_WARM_POOL_MEMORY_MIB must be a 128 MiB multiple (e.g. 16384)')
+      .optional(),
+  ),
   GUEST_BUFFER_BUDGET_MIB: z.coerce.number().int().min(128).max(8_192).default(1_024),
   GUEST_RESPONSE_BUDGET_MIB: z.coerce.number().int().min(128).max(8_192).default(512),
   MAX_SANDBOXES_PER_USER: z.coerce.number().int().positive().default(10_000),

@@ -38,6 +38,15 @@ export interface SandboxWarmPoolOptions {
   size: number
   /** Platform default `autoPause` disposition (receives majority of pool slots). */
   defaultAutoPause: boolean
+  /**
+   * Optional exact CPU ceiling (millicores) for every pre-warmed VM. Must be
+   * paired with `memoryMib`; unset inherits the template baseline. When set,
+   * the pool only serves creates whose resolved effective CPU/memory match
+   * this ceiling exactly, so a caller never receives a differently sized VM.
+   */
+  cpuMilli?: number
+  /** Optional exact memory ceiling (MiB) for every pre-warmed VM; must be paired with `cpuMilli`. */
+  memoryMib?: number
   /** Max idle lifetime before an unclaimed pool VM is rotated (defaults to 12m). */
   maxIdleMs?: number
   /**
@@ -61,6 +70,8 @@ export interface SandboxWarmPoolStats {
   targetSize: number
   ready: number
   inFlight: number
+  cpuMilli?: number
+  memoryMib?: number
 }
 
 export class SandboxWarmPool {
@@ -70,6 +81,8 @@ export class SandboxWarmPool {
   private readonly maxIdleMs: number
   private readonly staleReapGraceMs: number
   private readonly poolTimeoutSeconds: number
+  private readonly cpuMilli?: number
+  private readonly memoryMib?: number
   private readonly getClaimedSandboxIds?: () => Promise<Set<string>>
   private readonly logger?: FastifyBaseLogger
   private readonly now: () => number
@@ -95,6 +108,21 @@ export class SandboxWarmPool {
       options.staleReapGraceMs ?? this.maxIdleMs + 2 * MAINTENANCE_INTERVAL_MS,
     )
     this.poolTimeoutSeconds = Math.max(120, options.poolTimeoutSeconds ?? DEFAULT_POOL_TIMEOUT_SECONDS)
+    if ((options.cpuMilli === undefined) !== (options.memoryMib === undefined)) {
+      throw new Error('SandboxWarmPool requires cpuMilli and memoryMib to be configured together')
+    }
+    if (options.cpuMilli !== undefined) {
+      if (!Number.isInteger(options.cpuMilli) || options.cpuMilli <= 0) {
+        throw new Error('SandboxWarmPool cpuMilli must be a positive integer')
+      }
+      this.cpuMilli = options.cpuMilli
+    }
+    if (options.memoryMib !== undefined) {
+      if (!Number.isInteger(options.memoryMib) || options.memoryMib <= 0) {
+        throw new Error('SandboxWarmPool memoryMib must be a positive integer')
+      }
+      this.memoryMib = options.memoryMib
+    }
     if (options.getClaimedSandboxIds !== undefined) this.getClaimedSandboxIds = options.getClaimedSandboxIds
     if (options.logger !== undefined) this.logger = options.logger
     this.now = options.now ?? (() => Date.now())
@@ -119,6 +147,12 @@ export class SandboxWarmPool {
     return this.targetByAutoPause.true + this.targetByAutoPause.false > 0
   }
 
+  /** Configured exact VM ceiling, or undefined when the pool inherits the template baseline. */
+  get targetResources(): { cpuMilli: number; memoryMib: number } | undefined {
+    if (this.cpuMilli === undefined || this.memoryMib === undefined) return undefined
+    return { cpuMilli: this.cpuMilli, memoryMib: this.memoryMib }
+  }
+
   stats(): SandboxWarmPoolStats {
     return {
       enabled: this.enabled,
@@ -126,6 +160,8 @@ export class SandboxWarmPool {
       targetSize: this.targetByAutoPause.true + this.targetByAutoPause.false,
       ready: this.ready.true.length + this.ready.false.length,
       inFlight: this.inFlight.true + this.inFlight.false,
+      ...(this.cpuMilli === undefined ? {} : { cpuMilli: this.cpuMilli }),
+      ...(this.memoryMib === undefined ? {} : { memoryMib: this.memoryMib }),
     }
   }
 
@@ -146,11 +182,23 @@ export class SandboxWarmPool {
   }
 
   /**
-   * Synchronously claims a virgin pre-warmed VM matching `(templateId, autoPause)`.
+   * Synchronously claims a virgin pre-warmed VM matching
+   * `(templateId, autoPause, resolved effective cpuMilli/memoryMib)`.
    * Returns `undefined` on miss so caller seamlessly falls back to cold boot.
    */
-  claim(templateId: string, autoPause: boolean): DriverSandboxInfo | undefined {
+  claim(
+    templateId: string,
+    autoPause: boolean,
+    resources?: { cpuMilli?: number; memoryMib?: number },
+  ): DriverSandboxInfo | undefined {
     if (!this.enabled || this.stopped || templateId !== this.templateId) return undefined
+    const target = this.targetResources
+    if (
+      target !== undefined &&
+      (resources?.cpuMilli !== target.cpuMilli || resources?.memoryMib !== target.memoryMib)
+    ) {
+      return undefined
+    }
     const key = autoPause ? 'true' : 'false'
     const bucket = this.ready[key]
     const current = this.now()
@@ -191,6 +239,8 @@ export class SandboxWarmPool {
       try {
         const info = await this.driver.create({
           template: this.templateId,
+          ...(this.cpuMilli === undefined ? {} : { cpu: this.cpuMilli }),
+          ...(this.memoryMib === undefined ? {} : { memory: this.memoryMib }),
           timeoutMs: this.poolTimeoutSeconds * 1000,
           exposure: 'restricted',
           autoPause,
@@ -203,6 +253,14 @@ export class SandboxWarmPool {
         if (this.stopped) {
           await this.killQuietly(info.sandboxId, 'stopped_during_boot')
           return
+        }
+        if (!this.matchesConfiguredResources(info)) {
+          await this.killQuietly(info.sandboxId, 'resource_mismatch')
+          throw new Error(
+            `warm-pool VM ${info.sandboxId} reported cpuMilli=${info.cpuMilli ?? 'unset'} ` +
+              `cpuCount=${info.cpuCount ?? 'unset'} memoryMB=${info.memoryMB ?? 'unset'}, ` +
+              `expected cpuMilli=${this.cpuMilli} memoryMib=${this.memoryMib}`,
+          )
         }
         this.backoffMs = 0
         if (this.ready[key].length >= this.targetByAutoPause[key]) {
@@ -234,6 +292,13 @@ export class SandboxWarmPool {
         this.replenish()
       }
     })
+  }
+
+  private matchesConfiguredResources(info: DriverSandboxInfo): boolean {
+    const target = this.targetResources
+    if (target === undefined) return true
+    const observedCpuMilli = info.cpuMilli ?? (info.cpuCount === undefined ? undefined : info.cpuCount * 1_000)
+    return observedCpuMilli === target.cpuMilli && info.memoryMB === target.memoryMib
   }
 
   private evictExpired(): void {

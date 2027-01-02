@@ -547,6 +547,12 @@ export async function createOssApp(opts: CreateOssAppOptions = {}) {
         templateId: effectiveDefaultTemplate,
         size: config.SANDBOX_WARM_POOL_SIZE,
         defaultAutoPause: config.SANDBOX_AUTOPAUSE_DEFAULT,
+        ...(config.SANDBOX_WARM_POOL_CPU_MILLI === undefined
+          ? {}
+          : { cpuMilli: config.SANDBOX_WARM_POOL_CPU_MILLI }),
+        ...(config.SANDBOX_WARM_POOL_MEMORY_MIB === undefined
+          ? {}
+          : { memoryMib: config.SANDBOX_WARM_POOL_MEMORY_MIB }),
         getClaimedSandboxIds: async () => new Set((await tokenStore.all()).map((row) => row.sandboxId)),
         logger: app.log,
       })
